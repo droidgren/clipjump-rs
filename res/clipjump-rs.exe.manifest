@@ -2,7 +2,7 @@
 <!-- Template: build.rs replaces @VERSION4@ and embeds the result. -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity type="win32" name="clipjump-rs" version="@VERSION4@" processorArchitecture="amd64"/>
-  <description>Clipjump-rs</description>
+  <description>Clipjump Rust</description>
   <dependency>
     <dependentAssembly>
       <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0"

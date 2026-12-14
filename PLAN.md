@@ -1,4 +1,4 @@
-# Clipjump-rs — Plan
+# Clipjump Rust — Plan
 
 Status: plan approved 2026-12-14 (decisions in §10). M0 (toolchain and skeleton) done 2026-12-14.
 
@@ -26,7 +26,7 @@ I read only the structure of clip data: file names, sizes, clipboard-format IDs 
 - License clipjump-rs under Apache-2.0.
 - Draw a new icon, so it isn't mistaken for the original.
 - English only. No translation files.
-- Add a `NOTICE` that reads: "Clipjump-rs is an unofficial Rust port of Clipjump by Avi Aryan (https://github.com/aviaryan/Clipjump, http://clipjump.sourceforge.net). Not affiliated with or endorsed by the original author."
+- Add a `NOTICE` that reads: "Clipjump Rust is an unofficial Rust port of Clipjump by Avi Aryan (https://github.com/aviaryan/Clipjump, http://clipjump.sourceforge.net). Not affiliated with or endorsed by the original author."
 - The README opens with the same sentence and links.
 - Apache-2.0 §6 grants no trademark rights. The "-rs" suffix plus the "unofficial" wording keeps the name honest.
 
@@ -359,7 +359,7 @@ CREATE TABLE history (
 
 The cleanup query compares this *local* time against `date('now')`, which is UTC. That is a small timezone bug in the original.
 
-**No import.** Clipjump-rs does not import an existing Clipjump folder (decided). The storage notes above are reference only.
+**No import.** Clipjump Rust does not import an existing Clipjump folder (decided). The storage notes above are reference only.
 
 ---
 
@@ -375,7 +375,7 @@ The cleanup query compares this *local* time against `date('now')`, which is UTC
    - A and 1..9 navigation.
    - `PreserveClipPos` behavior.
    - A preview popup with text (first N characters, with type and index header) or an image thumbnail. It appears immediately, as in the original (`preview_delay_ms = 0`).
-4. **Tray icon** with the tooltip `Clipjump-rs {Default} — n clips`. Menu items:
+4. **Tray icon** with the tooltip `Clipjump Rust {Default} — n clips`. Menu items:
    - Disable / Enable;
    - Incognito (a stub until history exists);
    - Run at startup;
@@ -446,7 +446,7 @@ Milestone order follows daily use: paste formats come first after v0.1.
 | Preview popup | Layered topmost window: `WS_EX_LAYERED \| WS_EX_TOPMOST \| WS_EX_TOOLWINDOW \| WS_EX_NOACTIVATE \| WS_EX_TRANSPARENT`, shown with `SW_SHOWNOACTIVATE`. Focus never leaves the target app. Drawn with GDI `DrawTextW` and a WIC bitmap through `UpdateLayeredWindow` (32-bit DIB, rounded corners, alpha). |
 | Preview placement and DPI | Near the mouse (`GetCursorPos`) as in the original, with a `preview_anchor = mouse \| caret \| fixed` option. Caret position comes from `GetGUIThreadInfo`. Clamp to `MonitorFromPoint`/`GetMonitorInfoW` work area. Size and fonts scale with `GetDpiForMonitor`. The manifest declares PerMonitorV2. |
 | Tray icon | `Shell_NotifyIconW` (`NIM_ADD`, `NIF_MESSAGE\|NIF_ICON\|NIF_TIP`, `NOTIFYICON_VERSION_4`). It uses a `uID`, not a GUID, because a GUID is bound to the exe path, which breaks portability. It is re-added on `RegisterWindowMessageW("TaskbarCreated")`. The menu uses `CreatePopupMenu` + `TrackPopupMenuEx` with the `SetForegroundWindow` fix. |
-| Copy toast ("Transferred to Clipjump-rs {Default}") | The same layered popup class, auto-hidden after 600 ms by a timer. No notification-center toasts. |
+| Copy toast ("Transferred to Clipjump Rust {Default}") | The same layered popup class, auto-hidden after 600 ms by a timer. No notification-center toasts. |
 | Run at startup | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value (`RegSetValueExW`), rewritten with the current exe path at each start, which keeps it portable. |
 | Single instance | `CreateMutexW("Local\\clipjump-rs")`. A second start finds the window (`FindWindowW` by class), posts it a message to show the tray menu or a toast, and exits. |
 | Settings dialog | A dialog template in the `.rc` file (`DialogBoxParamW`), Common Controls v6, with `WM_DPICHANGED` handling. OK writes `clipjump-rs.toml` and applies the change at once (for example a new trigger key) without a restart. |
@@ -726,3 +726,4 @@ All open questions are answered. Kept here so the reasons stay with the plan.
 9. **Preview timing: immediate, as in the original** (`preview_delay_ms = 0`). A delay stays available as a setting.
 10. **Import from Clipjump: dropped.**
 11. **Milestone order: paste formats move to v0.2**, because they are the feature you use daily. Channels follow in v0.3, history in v0.4.
+12. **Display name: "Clipjump Rust"** (decided after M0). It is used wherever people read the name: UI text, tray tooltip, About, version resource, README and NOTICE. Technical identifiers stay `clipjump-rs`: the exe name (decision 1), the crate, the GitHub repo, `clipjump-rs.toml`, `%APPDATA%\clipjump-rs`, the mutex and the window class. Where this plan says "clipjump-rs" in prose, it means the project.

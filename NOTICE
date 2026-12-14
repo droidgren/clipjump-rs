@@ -1,9 +1,9 @@
-Clipjump-rs
+Clipjump Rust
 Copyright 2026 clipjump-rs contributors
 
-Clipjump-rs is an unofficial Rust port of Clipjump by Avi Aryan
+Clipjump Rust is an unofficial Rust port of Clipjump by Avi Aryan
 (https://github.com/aviaryan/Clipjump, http://clipjump.sourceforge.net).
 Not affiliated with or endorsed by the original author.
 
-Clipjump-rs is a clean-room reimplementation: it contains no code, text,
+Clipjump Rust is a clean-room reimplementation: it contains no code, text,
 translations, icons or other files from Clipjump or Clipjump-plus.

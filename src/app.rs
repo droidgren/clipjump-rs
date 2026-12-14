@@ -85,7 +85,7 @@ pub fn run(paths: Paths) -> windows::core::Result<i32> {
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW,
             CLASS_NAME,
-            w!("Clipjump-rs"),
+            w!("Clipjump Rust"),
             WS_POPUP,
             0,
             0,

@@ -1,4 +1,4 @@
-//! Clipjump-rs: an unofficial Rust port of Clipjump by Avi Aryan.
+//! Clipjump Rust: an unofficial Rust port of Clipjump by Avi Aryan.
 //! See PLAN.md for the design.
 
 #![windows_subsystem = "windows"]
@@ -65,7 +65,7 @@ fn main() {
         Ok(c) => c,
         Err(e) => {
             dlog!("fatal: {e}");
-            error_box(&format!("Clipjump-rs could not start:\n{e}"));
+            error_box(&format!("Clipjump Rust could not start:\n{e}"));
             1
         }
     };
@@ -79,7 +79,7 @@ fn main() {
 fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         dlog!("PANIC: {info}");
-        error_box(&format!("Clipjump-rs stopped because of an internal error:\n\n{info}"));
+        error_box(&format!("Clipjump Rust stopped because of an internal error:\n\n{info}"));
     }));
 }
 

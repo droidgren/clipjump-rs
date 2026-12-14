@@ -7,10 +7,10 @@ Build first: `cargo build --release`. The exe is `target\release\clipjump-rs.exe
 
 | # | Step | Expected |
 |---|---|---|
-| 1 | Run `clipjump-rs.exe`. | The teal clipboard icon appears in the notification area (it may be in the overflow flyout). Hovering shows "Clipjump-rs". |
-| 2 | Right-click the icon. | A menu with **About Clipjump-rs** (bold) and **Exit**. Clicking elsewhere closes it. |
+| 1 | Run `clipjump-rs.exe`. | The teal clipboard icon appears in the notification area (it may be in the overflow flyout). Hovering shows "Clipjump Rust". |
+| 2 | Right-click the icon. | A menu with **About Clipjump Rust** (bold) and **Exit**. Clicking elsewhere closes it. |
 | 3 | Choose About, or double-click the icon. | A dialog with the version, the "unofficial Rust port of Clipjump by Avi Aryan" sentence, two working links, and "Show file locations" that lists the mode, settings path and data path. Double-clicking again while it is open doesn't open a second one. |
-| 4 | Run `clipjump-rs.exe` a second time. | A message "Clipjump-rs is already running." Only one icon in the tray; Task Manager shows one `clipjump-rs.exe`. |
+| 4 | Run `clipjump-rs.exe` a second time. | A message "Clipjump Rust is already running." Only one icon in the tray; Task Manager shows one `clipjump-rs.exe`. |
 | 5 | Restart Explorer (Task Manager > Windows Explorer > Restart). | The icon comes back within a few seconds. |
 | 6 | Exit from the menu. | The icon disappears and the process ends. |
 | 7 | Run `clipjump-rs.exe --debug`, open About, exit. | `data\clipjump-rs.log` next to the exe has lines for start, tray icon added, command About, exit. |
