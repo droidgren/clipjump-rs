@@ -1,0 +1,67 @@
+//! Command-line parsing (pure).
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Args {
+    /// `--debug`: write a log file.
+    pub debug: bool,
+    /// `--data <dir>`: overrides the portable / %APPDATA% choice.
+    pub data_dir: Option<PathBuf>,
+}
+
+impl Args {
+    pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Args, String> {
+        let mut out = Args::default();
+        let mut it = args.into_iter();
+        while let Some(arg) = it.next() {
+            let s = arg.to_string_lossy();
+            if s == "--debug" {
+                out.debug = true;
+            } else if s == "--data" {
+                let dir = it.next().ok_or("--data needs a folder")?;
+                out.data_dir = Some(non_empty(dir.into())?);
+            } else if let Some(dir) = s.strip_prefix("--data=") {
+                out.data_dir = Some(non_empty(dir.into())?);
+            } else {
+                return Err(format!("Unknown option: {s}"));
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn non_empty(p: PathBuf) -> Result<PathBuf, String> {
+    if p.as_os_str().is_empty() { Err("--data needs a folder".into()) } else { Ok(p) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(v: &[&str]) -> Result<Args, String> {
+        Args::parse(v.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn empty() {
+        assert_eq!(parse(&[]).unwrap(), Args::default());
+    }
+
+    #[test]
+    fn debug_and_data() {
+        let a = parse(&["--debug", "--data", r"C:\x y"]).unwrap();
+        assert!(a.debug);
+        assert_eq!(a.data_dir, Some(PathBuf::from(r"C:\x y")));
+        let b = parse(&["--data=rel"]).unwrap();
+        assert_eq!(b.data_dir, Some(PathBuf::from("rel")));
+    }
+
+    #[test]
+    fn errors() {
+        assert!(parse(&["--data"]).is_err());
+        assert!(parse(&["--data="]).is_err());
+        assert!(parse(&["--nope"]).is_err());
+    }
+}

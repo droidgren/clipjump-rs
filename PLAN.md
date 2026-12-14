@@ -1,0 +1,728 @@
+# Clipjump-rs — Plan
+
+Status: plan approved 2026-12-14 (decisions in §10). M0 (toolchain and skeleton) done 2026-12-14.
+
+**Sources read**
+- `aviaryan/Clipjump` at `6777987` (2016-04-22, v12.5). This is the original. Paths below without a prefix refer to this repo.
+- `telppa/Clipjump-plus` at `d41f39a` (2024-02-11, v12.6). Paths for this repo are prefixed `plus:`.
+- The installed reference at `D:\Tools\Clipjump_12.5_x64\`. Its `Clipjump.ahk` is byte-identical to the original repo's HEAD.
+
+I read only the structure of clip data: file names, sizes, clipboard-format IDs and the DB schema. No clip contents were opened or copied.
+
+---
+
+## 0. Licensing and attribution
+
+| Repo | License | Notes |
+|---|---|---|
+| aviaryan/Clipjump | Apache-2.0 | Stated in `NOTICE.txt` and in the header of `Clipjump.ahk`. There is no `LICENSE` file, so GitHub shows "no license". `NOTICE.txt` asks that it "remains intact" on redistribution. |
+| telppa/Clipjump-plus | No license of its own | Derived from Apache-2.0 code. telppa's own additions (for example `plus:lib/BTT.ahk`, the new Chinese translation and the bug fixes) carry no grant, so treat them as all rights reserved. |
+
+**What a clean-room port owes legally.** Behavior and ideas are not copyrightable, so if we copy no code, text or assets, Apache-2.0 places no obligations on our code. We will still credit the original as a courtesy and because the README must.
+
+**We reuse no files** from either repo: no translations, icons or help text, and nothing from Clipjump-plus. If that ever changes for an Apache-2.0 file from the original, we keep its copyright line ("Copyright (C) 2013 Avi Aryan"), include its `NOTICE.txt` text in our `NOTICE` and mark the files we changed.
+
+**Plan** (decided)
+- License clipjump-rs under Apache-2.0.
+- Draw a new icon, so it isn't mistaken for the original.
+- English only. No translation files.
+- Add a `NOTICE` that reads: "Clipjump-rs is an unofficial Rust port of Clipjump by Avi Aryan (https://github.com/aviaryan/Clipjump, http://clipjump.sourceforge.net). Not affiliated with or endorsed by the original author."
+- The README opens with the same sentence and links.
+- Apache-2.0 §6 grants no trademark rights. The "-rs" suffix plus the "unofficial" wording keeps the name honest.
+
+---
+
+## 1. Feature inventory
+
+Hotkeys are the defaults from `save_Default()` (`lib/Settings GUI Plug.ahk:394`). "PM" means paste mode.
+
+### 1.1 Clipboard capture (`Clipjump.ahk:401-542`, `762-849`)
+
+**Trigger and capture.** Clipjump uses AHK's `OnClipboardChange` and stores all formats as one AHK `ClipboardAll` blob per clip (a `.avc` file).
+
+**Changes that are skipped:**
+- Changes less than 200 ms after the previous change are dropped as "machine-made". Note that this drops the second event, not the first.
+- When `monitorClipboard=0`, only copies made with Ctrl+C or Ctrl+X are recorded. The `nativeCopy`/`nativeCut` hotkeys set a flag that lasts 1 s (`Clipjump.ahk:638-683`).
+- Copies made while a window in `ignoreWindows` (a `|`-separated list of window classes) is active.
+
+**Duplicates.** A clip identical to the last one is skipped if both its text and its format list match. However, `is_duplicate_copied=1` (the default) clears the last-clip memory on a manual Ctrl+C, so manual duplicates are stored.
+
+**Clip kinds.**
+- Text (`A_EventInfo=1`).
+- Non-text (`=2`, such as images). For these a JPEG thumbnail is written to `cache\thumbs\N.jpg` with quality `Quality_of_Thumbnail_Previews=90`.
+
+**After a capture:**
+- A tooltip "Transferred to Clipjump {Channel}" shows for 500 ms (`Show_Copy_Message=1`).
+- An optional beep (`CopyBeep=0`, `beepFrequency=1500`).
+- A history entry is added unless incognito is on or the channel is named `pit`. Images are only added to history if `Store_Images=1`.
+
+**Other capture rules:**
+- **Cut = delete:** after a cut in `cut_equalto_delete` windows (`XLMAIN QWidget`: Excel, Kingsoft), Clipjump also sends Del.
+- **Excel hacks:** it avoids opening the clipboard while Excel is active and uses a "fool GUI" to steal focus (`Clipjump.ahk:434-453`, `775-781`).
+- **Protected channels** (name starts with `_`): before each capture it beeps and asks Y / N / Insert, where Insert sends the clip to channel 0 instead (`Clipjump.ahk:785-804`, `website/docs/channels.html`).
+- **Size limit, channel 0 only:** when the count reaches `Minimum_No_Of_Clips_to_be_Active (20) + Threshold (10)`, the oldest `Threshold` clips are deleted (`compacter`, `Clipjump.ahk:1146`). Other channels are unlimited (`lib/multi.ahk:94`).
+- **Keep_Session=0** empties channel 0 at startup (`validate_Settings`).
+- At startup Clipjump sets the system clipboard to empty (`Clipjump.ahk:95`).
+
+### 1.2 Paste mode (Ctrl+V): the core state machine
+
+Sources: `Clipjump.ahk` `paste:` 320-399, `moveBack:` 544, `cancel:`…`deleteall:` 605-636, `ctrlCheck:` 881-1001, `hkZ_pasteMode` 1046, `PasteModeTooltip` 858, `showPreview` 1227. Key list: `languages/english.txt` `TIP_help` and `website/docs/shortcuts.html`.
+
+**Model.** Clips in a channel are numbered by file, 1..N, where N is the newest. The UI shows "Clip k of N" with k=1 for the newest. The cursor is `TEMPSAVE`.
+
+**Entering paste mode.** Ctrl+V is registered as the `$^V` hotkey with exactly Ctrl held. Alt, Shift and AltGr do not trigger it.
+- If the active window is in the ignore list, Clipjump sends a native Ctrl+V and stops.
+- It saves the current clipboard (`oldclip_data := ClipboardAll`).
+- If the channel is empty, it shows "{Default} Clip 0 of 0 / Clipjump is empty / Release Ctrl to exit". Only Up and Down (switch channel) work.
+- Otherwise it loads clip `TEMPSAVE` onto the system clipboard and shows a tooltip near the mouse, or at `pstMode_X/Y` if set. The tooltip contains:
+  - `{Channel} Clip k of N`
+  - the type, `[Text]` or `[File/Folder]`
+  - the paste format, `[fmt]`
+  - the tags, `(tags)`
+  - `[FIXED]` if the clip is pinned
+  - the first 200 characters, followed by `[More]` if longer
+- Image clips get a borderless topmost picture window instead. It shows the thumbnail, halved if larger than half the screen, placed below the mouse.
+- After showing a clip the cursor moves one older, wrapping from the oldest back to the newest. Each further V press repeats this.
+- `IScurCBACTIVE`: if the newest clip is still the live clipboard, the first V press does not reload it from file.
+
+**Start position** (`ini_PreserveClipPos=1`, the default). After a paste, the cursor stays on the pasted clip, so the next Ctrl+V starts there. A new capture resets the cursor to the newest clip. With the setting off, paste mode always starts at the newest clip.
+
+**Keys while Ctrl is held** (all customizable in `ClipjumpCustom.ini` through `pastemodekey.*`):
+
+| Key | Action | Source |
+|---|---|---|
+| V | Next (one older), with wrap-around | `paste:` |
+| C | Previous (one newer), with wrap-around | `moveBack:` |
+| X | Cycle the sub-mode: Cancel → Delete → Move → Copy → Delete All → Cancel. Entering Cancel **disables all other PM keys**, leaving only X active. | `cancel:` 605 |
+| Z | Cycle the paste format (pformat plugins). The preview is re-rendered if the format is "previewable". | `Formatting:` 685 |
+| Space | Toggle "fixed" (pin the clip at its position) | `fixate:` 715 |
+| S | End paste mode and put the clip on the system clipboard ("System clipboard has clip N") | `Ssuspnd:` 1026 |
+| E | End paste mode and export the clip to `My Documents\exportN.cj` (raw ClipboardAll) | `export:` 1468 |
+| Up / Down | Channel +1 / −1, with wrap-around. Each channel remembers its own cursor. | `channel_up:` 1071 |
+| A | Jump to the newest clip | `navigate_to_first:` 746 |
+| Q | Move the current clip to position 1, then jump there | `move_to_first:` 741 |
+| 1..9 | Jump n clips ahead. `-` toggles the direction. | `AddjumpClip:` 728 |
+| F | Search-paste mode (§1.3) | `lib/searchPasteMode.ahk` |
+| H | Edit the clip in `default_editor` (Notepad), or in `default_image_editor` (mspaint) for images. Clipjump waits for the editor to exit; Esc cancels. | `editClip()` 1483 |
+| T | Tag prompt with space-separated tags. Ends paste mode. | `setClipTag:` 753 |
+| Enter | Multi-paste: paste now and stay in PM. Releasing Ctrl afterwards *cancels* instead of pasting again. | `multiPaste:` 588, 889 |
+| Shift (held at release) | "Pop": paste, then delete the clip | 936, 967 |
+| F1 | Help tooltip listing the keys | `pstMode_Help:` 1031 |
+
+**On Ctrl release** (polled every 50 ms by `ctrlCheck`), the action depends on the sub-mode:
+- **paste:**
+  - Apply the paste format, if any, to the clipboard.
+  - Send `^{vk56}` (Ctrl+V). If `Show_pasting_tip=1`, show "Pasting…".
+  - If Shift was held, delete the clip (pop).
+- **cancel:** show "Cancelled" and restore the original clipboard.
+- **delete:** delete the clip, renumber the rest and restore the original clipboard.
+- **move / copy:** show a modal "choose channel" listbox, then move or copy the clip (`API.manageClip`).
+- **delete all:** show a Y/N console tooltip and empty the channel if confirmed.
+- **After every action:**
+  - Reset the cursor, unless `PreserveClipPos` is set.
+  - Revert to the default paste format if `revFormat2def=1`.
+  - Save the per-channel `prefs.ini`.
+
+**Fixed clips** (`manageFIXATE`, 820). When a new clip is added, every fixed clip is swapped one slot older. This keeps its *position counted from the newest* unchanged.
+
+**Variants**
+- `WinForPasteMode=1`: the hold key is LWin instead of Ctrl, so the trigger is Win+V (`lib/settingsHelper.ahk`).
+- `winClipjump=1`:
+  - Ctrl+C and Ctrl+X bypass Clipjump: monitoring is blocked while they run.
+  - Win+C and Win+X copy into Clipjump (`copyCutShortcuts`, 1433).
+- `startSearch=1`: paste mode opens directly in search mode.
+
+### 1.3 Search-paste mode (`lib/searchPasteMode.ahk`)
+
+- **Opening it.** F in PM opens a one-line edit box above the tooltip, with an "n/m" match counter beside it.
+- **Search.** It searches clip text and tags across **all channels**. Search terms are space-separated and all must match (AND, case-insensitive). The preview jumps to the match, switching channel if needed.
+- **Keys:**
+  - Up / Down: next / previous result.
+  - Enter: paste.
+  - Home or Esc: cancel.
+  - Ctrl+F: back to plain PM.
+  - Ctrl+Enter: multi-paste without leaving the search.
+  - Releasing Ctrl does **not** end search mode.
+
+### 1.4 Channels (`lib/multi.ahk`, `website/docs/channels.html`)
+
+- Channel IDs are 0..n with names in `settings.ini [Channels]`. Channel 0 is "Default", and it alone is size-limited and affected by `Keep_Session`.
+- **Switching channel** works three ways:
+  - Up/Down in PM.
+  - The number keys 0-9 in Action Mode.
+  - The Channel Organizer.
+- **Special names:**
+  - A name starting with `_` makes a protected channel (§1.1).
+  - A channel named `pit` is never written to history.
+- **PitSwap** toggles between the current channel and the `pit` channel. Its hotkey `pitswap_K` is unset by default; Action Mode uses P.
+- **Channel Organizer** (`lib/channelOrganizer.ahk`) has a channel listbox and a clip list.
+  - **Channel operations:** new, rename (F2), delete, move up/down, set active.
+  - **Clip operations:** preview (Enter), paste (Space), properties (Alt+Enter), open in paste mode (Ctrl+O), edit (Ctrl+H), move up/down (Alt+Up/Down), move (Alt+X), copy (Alt+C), delete (Del), new clip (Ctrl+N).
+  - **Other:** search (Ctrl+F), refresh (F5), new channel (Ctrl+Shift+N).
+
+### 1.5 Action Mode (Ctrl+Shift+A) (`Clipjump.ahk:1282-1331`)
+
+A key-driven menu drawn as a tooltip (`TT_Console`). Each entry is one key:
+
+| Key | Action | Key | Action |
+|---|---|---|---|
+| 0-9 | Switch to that channel | M | Plugin manager |
+| H | History tool | O | Channel organizer |
+| C | Copy file path(s) | P | PitSwap |
+| X | Copy active folder path | T | One-time stop |
+| F | Copy file data | E | Settings |
+| D | Disable/enable Clipjump | L | Ignore-windows manager |
+| B | Hold clip | U | Sync Clipjump clipboard |
+| F1 | Help | F2 | PM shortcuts help |
+| Esc | Close the menu | | |
+
+What these actions do:
+- **Copy file path(s):** the Explorer selection, through `Shell.Application`. In other windows it sends Ctrl+C.
+- **Copy active folder path:** the path of the Explorer window, or the Desktop. In other windows it sends Alt+D, Ctrl+C.
+- **Copy file data** (`CopyFileData:` 1351):
+  - an image file becomes an image clip;
+  - a `.cj` or `.avc` file is loaded as a clip (not carried over to clipjump-rs);
+  - any other file becomes its text contents.
+- **Disable:** turns off capture, the PM hotkey and the copy/cut hotkeys, and switches to the grey tray icon.
+- **One-time stop:** ignores the next clipboard change.
+- **Hold clip** (`holdClip:` 1098): copies the selection *without* recording it and shows it in a popup.
+  - While the popup is open, Ctrl+V pastes natively.
+  - Insert records the clip.
+  - F2 runs the Common Formats chooser.
+  - Esc discards.
+- **Sync Clipjump clipboard:** re-sets the clipboard to its own contents so the change is captured.
+
+### 1.6 History tool (`lib/History GUI Plug.ahk`)
+
+- **Storage.** SQLite `cache\data.db` (schema in §2). Every text capture is added; images only when `Store_Images=1`.
+- **Retention.** Entries older than `Days_to_store=30` are deleted at startup. Setting `Days_to_store=0` turns history off entirely (it sets incognito, see `validate_Settings`).
+- **Window** (hotkey `history_k`, unset by default; Action Mode H):
+  - ListView with Clip | Date | Size columns.
+  - Search box with a "partial" checkbox.
+  - Buttons: Preview, Delete, Clear all.
+- **Shortcuts:**
+  - Ctrl+C: copy.
+  - Space or middle-click: insta-paste. The window closes afterwards if `HisCloseOnInstaPaste=1`.
+  - Alt+C: hold clip.
+  - Ctrl+H: edit.
+  - Ctrl+E: export.
+  - Del: delete.
+  - F5: refresh.
+  - Ctrl+F: search.
+- **Preview window.** A text view with a find box, or an image view.
+
+### 1.7 Paste formats (pformat plugins, `plugins/pformat.*`)
+
+- **Common Formats** opens a chooser at paste time. Its formats: None, HTMLList, BBCodeList, TrimFormatting, NumberedList, lowercase, UPPERCASE, TrimWhiteSpace, DeHTML, UnHTML, RegexReplace (with two input lines, needle and replacement). Users can add their own in `user.ahk`.
+- **Trim Formatting** (`pformat.noformatting`) keeps plain text only and strips trailing CR/LF.
+- **SentenceCase.**
+- **Settings:** `default_pformat` and `revFormat2def`.
+
+### 1.8 Tray menu and icons (`lib/aboutGUI.ahk:79`)
+
+**Menu items:**
+- About (the default item).
+- Action Mode.
+- Maintenance:
+  - Delete [File/Folder] clips (a plugin);
+  - Check for updates (SourceForge `version.txt`).
+- Options:
+  - Incognito (no history);
+  - Disable Clipjump;
+  - Run at startup (a `Startup\Clipjump.lnk` shortcut, refreshed with the current path at each start, which keeps it portable).
+- Tools: Organizer, History, Ignore-windows manager, Plugin manager, Settings.
+- Help: PM shortcuts, FAQ, CHM.
+- Reload customizer, Restart, Exit.
+
+**Tooltip** reads `Clipjump {Channel}`.
+
+**Icons:** normal, `no_history.ico` (incognito) and `no_monitoring.ico` (disabled or one-time stop).
+
+### 1.9 Settings GUI (`lib/Settings GUI Plug.ahk`)
+
+- **Main:** limit max clips, max clips (20), threshold (10), thumbnail quality (90), start PM in search, revert format, copy beep, copy message, keep session, preserve clip position, Win-based copy/cut, default pformat.
+- **History:** days to store (30), store images (0).
+- **Shortcuts:** paste key letter (V), Action Mode, History, Organizer, copy file path, copy folder path, copy file data, hold clip, plugin manager, PitSwap.
+- **Other:**
+  - an "Advanced" link that opens `settings.ini` in Notepad;
+  - a link to the ignore-windows manager.
+- INI-only keys are listed in §2.
+
+### 1.10 Extensibility (I'd drop most of this, see §3)
+
+- **`ClipjumpCustom.ini`** (`lib/customizer.ahk`, `website/docs/custom.html`). Each section is a mini-script:
+  - commands: `bind=<hotkey>`, `run=<label|func()>`, `tip=`, `send=` (AHK send syntax), `sleep=`, `noautorun=`;
+  - `var=value` sets internal variables, which is also how PM keys are remapped.
+  - Sections without a `bind` auto-run at startup. "Reload customizer" is in the tray menu.
+- **Plugins** (`lib/pluginManager.ahk`): AHK files compiled into the script through `plugins/_registry.ahk`, with `;@Plugin-*` metadata headers. The bundled plugins:
+  - hotPaste (hotstrings that paste a given clip);
+  - noformatting_paste;
+  - deleteFileFolder;
+  - updateClipjumpClipboard;
+  - `external.*` tools: ignore-windows manager, INI editor, translation cleaner, history path cleaner.
+- **Public API** (`lib/API.ahk`, `publicAPI.ahk`, `ClipjumpCommunicator.ahk`). Other AHK scripts call it through `WM_COPYDATA` with `API:` strings. Functions include `paste(ch, clip)`, `getClipAt`, `addClip`, `deleteClip`, `manageClip`, `emptyChannel`, `pasteText`, `IncognitoMode`, `disable` and `blockMonitoring`. The reply goes back through `%TEMP%\clipjumpcom.txt`.
+
+### 1.11 Other features
+
+- **Languages:** 7 language files (§2). Dropped: clipjump-rs is English only.
+- **Portable by design:** `SetWorkingDir %A_ScriptDir%`, so everything is relative to the exe.
+- **CHM help.**
+- **Process priority** setting (`[System] Priority`).
+- **`RAM_Flush`** calls `EmptyWorkingSet`.
+
+### 1.12 What Clipjump-plus changes (`plus:Readme.md`)
+
+- Version 12.6, x64 only.
+- All tooltips go through BTT, its own tooltip library.
+- Fixes:
+  - History GUI control positions and highlighting;
+  - the image-preview position in PM, plus `-DPIScale`;
+  - a copy failure in Excel (it waits for `A_EventInfo`).
+- New Chinese translation and aligned Action Mode text.
+
+It adds no new user-facing features. Its fixes point at real pain spots: DPI, Excel and tooltip glitches.
+
+---
+
+## 2. Reference install (`D:\Tools\Clipjump_12.5_x64\`)
+
+```
+Clipjump_x64.exe     481 KB  compiled AHK v1 x64, v12.5
+Clipjump.ahk                 source, identical to the original repo HEAD
+Clipjump_x64.ahk             2-line launcher (#NoTrayIcon; run Clipjump.ahk)
+Clipjump.chm                 help
+ClipjumpCustom.ini           customizer (1 section: Ctrl+Alt+Shift+F12 -> disable_clipjump)
+publicAPI.ahk                API include for other AHK scripts
+settings.ini                 configuration (UTF-16LE with BOM)
+sqlite3.dll        1.6 MB    byte-identical to Clipjump-plus's copy (the original ships a 418 KB one)
+icons/                       no_history.Ico, no_monitoring.ico, octicons-local.ttf (icon font for Organizer buttons)
+languages/                   english, german, swedish, Nederlands, PortugueseBR, Russian, 简体中文 (.txt)
+lib/                         18 .ahk + SQLiteDB/Class_SQLiteDB.ahk
+plugins/                     11 .ahk + _registry.ahk + pformat.commonformats.lib/{unhtml,user}.ahk
+cache/
+  clips/      channel 0:  12 *.avc
+  clips1/     channel 1: 490 *.avc (137 MB) + prefs.ini
+  thumbs/, thumbs1/       JPEG thumbnails <n>.jpg for image clips (80 files, 4 MB)
+  history/    empty (holds history images when Store_Images=1)
+  data.db     4 MB, history table with 1424 rows
+  edit.txt, prev.html     temp files for edit (H) and the history preview
+```
+
+Ten files in `lib/`, `plugins/` and `languages/` differ from the repo. These are local edits or a different build, and the main script is unchanged.
+
+Clipjump_x64.exe is **currently running** (PID 29684). I have not touched it.
+
+**settings.ini**
+- **Encoding:** INI in UTF-16LE with a BOM, read and written with AHK `IniRead`/`IniWrite`.
+- **Sections and keys:**
+  - `[Main]`: limit_MaxClips, Minimum_No_Of_Clips_to_be_Active, Threshold, Show_Copy_Message, Quality_of_Thumbnail_Previews, Keep_Session, CopyBeep, default_pformat, ini_PreserveClipPos, startSearch, revFormat2def, winClipjump, monitorClipboard.
+  - `[Clipboard_History]`: Days_to_store, Store_Images.
+  - `[System]`: Version, Priority, default_editor, default_image_editor, RAM_Flush, and optionally lang.
+  - `[Shortcuts]`: Copyfilepath_K, Copyfolderpath_K, Copyfiledata_K, onetime_k, paste_k (a single letter), actionmode_k, pluginManager_K, holdClip_K, chOrg_K, history_k.
+  - `[Channels]`: pitswap_K plus `<id>=<name>` lines.
+  - `[Advanced]`: instapaste_write_clipboard, Show_pasting_tip, windows_copy_shortcut, windows_cut_shortcut, is_duplicate_copied, beepFrequency, ignoreWindows, cut_equalto_delete, pstMode_X/Y, HisCloseOnInstaPaste, WinForPasteMode.
+  - `[Clipboard_history_window]` and `[Organizer]`: window geometry.
+- **Hotkey syntax.** Hotkeys use AHK modifier symbols (`^` Ctrl, `+` Shift, `!` Alt, `#` Win), for example `+^a`. The customizer `bind=` uses the readable form `Ctrl+Alt+Shift+F12`, parsed by `lib/HotkeyParser.ahk`.
+
+clipjump-rs does not read this file. Its own settings file is a separate design (§6).
+
+**ClipjumpCustom.ini.** A UTF-8 INI where each section is a script (§1.10).
+
+**Language files** (`lib/translations.ahk`): plain-text `KEY = value` files with about 340 keys, English as the fallback. Not used by clipjump-rs.
+
+**Clip storage**
+- **Layout:** one folder per channel, `cache\clips<id>` (no suffix for channel 0). File `<n>.avc` is clip n, where a higher n is newer, numbered 1..N with no gaps. Thumbnails live in the matching `cache\thumbs<id>\<n>.jpg`.
+- **`prefs.ini` per channel:** UTF-8 INI with sections `[<n>]` and keys `fixed = 1` and `Tags = a b c`.
+- **`.avc` format** (AHK v1 `ClipboardAll`), which I verified from headers on 502 files:
+
+  ```
+  repeat { u32 format_id; u64 size  (u32 on 32-bit builds); u8 data[size] }
+  u32 0                       terminator; 271 of the 490 files in clips1 have 1 extra trailing byte
+  ```
+
+  Fixed IDs that occur: 13 CF_UNICODETEXT, 16 CF_LOCALE, 8 CF_DIB, 15 CF_HDROP.
+
+  **Registered formats** (IDs ≥ 0xC000, such as HTML or RTF) are stored **by number only**. Those numbers are assigned per Windows session. The channel 0 and channel 1 folders show different IDs for what are clearly the same formats, so the format names are lost.
+
+**History DB** (`cache\data.db`: page size 1024, journal=delete, user_version 0)
+
+```sql
+CREATE TABLE history (
+  id     INTEGER PRIMARY KEY AUTOINCREMENT,
+  data   TEXT,     -- clip text, or "[IMAGE]"
+  type   INTEGER,  -- 0 text, 1 image
+  fileid TEXT,     -- image only: relative path cache\history\<15 random chars>.jpg
+  time   TEXT,     -- local time 'YYYY-MM-DD HH:MM:SS'
+  size   INTEGER   -- strlen+3 for text; file bytes for images
+);  -- plus sqlite_sequence
+```
+
+The cleanup query compares this *local* time against `date('now')`, which is UTC. That is a small timezone bug in the original.
+
+**No import.** Clipjump-rs does not import an existing Clipjump folder (decided). The storage notes above are reference only.
+
+---
+
+## 3. MVP scope (v0.1) and later milestones
+
+**v0.1, "it replaces Clipjump for daily copy/paste"**
+1. Clipboard monitoring: text (Unicode, plus HTML and RTF kept alongside), images (DIB/PNG) and file lists (CF_HDROP). It skips our own writes and content that apps mark as excluded, such as password managers.
+2. Persistent storage of clips in channel 0. The size limit is configurable and unlimited by default. A clip identical to the newest one is not stored again.
+3. **Paste mode:**
+   - Ctrl+V; V / C to cycle with wrap-around; Ctrl release pastes.
+   - X cycles Cancel / Delete. Move, Copy and Delete-all come in v0.3 with channels.
+   - Shift for pop.
+   - A and 1..9 navigation.
+   - `PreserveClipPos` behavior.
+   - A preview popup with text (first N characters, with type and index header) or an image thumbnail. It appears immediately, as in the original (`preview_delay_ms = 0`).
+4. **Tray icon** with the tooltip `Clipjump-rs {Default} — n clips`. Menu items:
+   - Disable / Enable;
+   - Incognito (a stub until history exists);
+   - Run at startup;
+   - Open data folder, Edit settings, Reload settings;
+   - About, Exit.
+5. **Settings:** a native Settings dialog, backed by `clipjump-rs.toml` next to the exe (§6). A tray item "Edit settings file" opens it in Notepad, and the app reloads it automatically after hand edits.
+6. Portable data location, single instance, logging behind `--debug`.
+
+Milestone order follows daily use: paste formats come first after v0.1.
+
+**v0.2: paste formats and the rest of paste mode**
+- Paste formats: Z cycles them in PM; formats that can be previewed re-render the preview.
+  - Common Formats chooser.
+  - Trim formatting, Sentence case, UPPER/lower, Trim whitespace.
+  - Numbered/HTML/BBCode list, DeHTML/UnHTML.
+  - Regex replace (`regex-lite`).
+  - Settings: default format, revert to default after paste.
+- Paste mode extras within one channel:
+  - fixed clips (Space), tags (T), Q, S, E (export);
+  - multi-paste (Enter), F1 help.
+
+**v0.3: channels and Action Mode**
+- Channels:
+  - Up/Down in PM;
+  - Move/Copy to a channel through a small chooser;
+  - Delete-all with confirmation;
+  - protected `_` channels, `pit`, PitSwap.
+- Action Mode and One-time stop.
+
+**v0.4: history and search**
+- History DB with retention.
+- History window: ListView, search, preview, insta-paste, delete, clear.
+- Search-paste mode (F).
+
+**v0.5: tools and polish**
+- Edit clip (H) in an external editor.
+- Copy file path, folder path and file data. Hold clip.
+- Ignore-windows UI with a "pick window" option, and per-app ignore lists by exe name as well as class.
+- Channel Organizer.
+- Win-based shortcuts option.
+
+**Drop**
+- AHK plugins and the plugin manager.
+- `ClipjumpCustom.ini` scripting. Replace it with plain `[hotkeys]` entries in the TOML file, such as `disable = "Ctrl+Alt+Shift+F12"`, bound to built-in actions.
+- Importing an existing Clipjump folder (clips, channels, history, settings).
+- Translations.
+- The `WM_COPYDATA` API. Maybe add a tiny CLI later, such as `clipjump-rs.exe --paste 0 3`.
+- Update checker (SourceForge), CHM help, Priority, RAM_Flush, the Clipjump Controller, the INI editor, translation cleaner and history-path cleaner.
+- The hotPaste hotstrings, which would need a text-expansion engine and are out of scope.
+- The Excel-specific hacks, unless testing shows they are still needed on current Office.
+
+---
+
+## 4. Win32 mapping (MVP)
+
+| Feature | API / approach |
+|---|---|
+| Hidden app window | `RegisterClassExW` + `CreateWindowExW` as a hidden top-level `WS_POPUP`, not message-only, because message-only windows miss the `TaskbarCreated` broadcast. |
+| Clipboard change notification | `AddClipboardFormatListener(hwnd)` → `WM_CLIPBOARDUPDATE`. Debounce with `SetTimer` (~60 ms) and read the final state. |
+| Read clipboard | `OpenClipboard` with retry and backoff (~10 tries, 10→80 ms), `EnumClipboardFormats`, `GetClipboardFormatNameW`, `GetClipboardData` + `GlobalLock`/`GlobalSize`, then `CloseClipboard` right away. |
+| Write clipboard | `OpenClipboard(hwnd)`, `EmptyClipboard`, `GlobalAlloc(GMEM_MOVEABLE)` + `SetClipboardData` per format, `CloseClipboard`. Then record `GetClipboardSequenceNumber()`. |
+| Recognize our own writes | The sequence number recorded at write time, plus `GetClipboardOwner() == our hwnd` (see §5.4). |
+| Respect "don't record" markers | Formats `ExcludeClipboardContentFromMonitorProcessing`, `Clipboard Viewer Ignore`, and `CanIncludeInClipboardHistory` = 0 (DWORD) are checked with `IsClipboardFormatAvailable`. |
+| Images | WIC (`IWICImagingFactory`): DIB/DIBV5 → PNG for storage, PNG → DIB for pasting, plus thumbnails. Zero added crates. |
+| Paste-mode trigger and keys | A **`WH_KEYBOARD_LL` hook** on a dedicated thread (`SetWindowsHookExW`). Not `RegisterHotKey`. The hook can swallow V/C/X/… only while in PM, see Ctrl key-up instantly, skip our own injected keys (`LLKHF_INJECTED` + our `dwExtraInfo` tag), and leave AltGr alone (`Ctrl+RAlt` never triggers). `RegisterHotKey` can't see the Ctrl release. Registering Ctrl+C or Ctrl+X to read in-mode keys would break copy, and our own `SendInput` Ctrl+V would re-trigger the hotkey. |
+| Detecting Ctrl release | In the hook: `WM_KEYUP` for `VK_LCONTROL`/`VK_RCONTROL` when neither Ctrl key is still down. Safety net: a 100 ms `SetTimer` checks `GetAsyncKeyState(VK_CONTROL)` while PM is open (this covers the secure desktop, lock and missed events), and `WTSRegisterSessionNotification` cancels PM on session lock. |
+| Pasting | `SendInput` of Ctrl↓ V↓ V↑ Ctrl↑ with VK 0x56 and the scan code from `MapVirtualKeyW`, tagged with our `dwExtraInfo`. Any Shift, Alt or Win still held is released with injected key-ups first, so the app gets a clean Ctrl+V, not Ctrl+Shift+V (which means "paste plain" in some apps). |
+| Preview popup | Layered topmost window: `WS_EX_LAYERED \| WS_EX_TOPMOST \| WS_EX_TOOLWINDOW \| WS_EX_NOACTIVATE \| WS_EX_TRANSPARENT`, shown with `SW_SHOWNOACTIVATE`. Focus never leaves the target app. Drawn with GDI `DrawTextW` and a WIC bitmap through `UpdateLayeredWindow` (32-bit DIB, rounded corners, alpha). |
+| Preview placement and DPI | Near the mouse (`GetCursorPos`) as in the original, with a `preview_anchor = mouse \| caret \| fixed` option. Caret position comes from `GetGUIThreadInfo`. Clamp to `MonitorFromPoint`/`GetMonitorInfoW` work area. Size and fonts scale with `GetDpiForMonitor`. The manifest declares PerMonitorV2. |
+| Tray icon | `Shell_NotifyIconW` (`NIM_ADD`, `NIF_MESSAGE\|NIF_ICON\|NIF_TIP`, `NOTIFYICON_VERSION_4`). It uses a `uID`, not a GUID, because a GUID is bound to the exe path, which breaks portability. It is re-added on `RegisterWindowMessageW("TaskbarCreated")`. The menu uses `CreatePopupMenu` + `TrackPopupMenuEx` with the `SetForegroundWindow` fix. |
+| Copy toast ("Transferred to Clipjump-rs {Default}") | The same layered popup class, auto-hidden after 600 ms by a timer. No notification-center toasts. |
+| Run at startup | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value (`RegSetValueExW`), rewritten with the current exe path at each start, which keeps it portable. |
+| Single instance | `CreateMutexW("Local\\clipjump-rs")`. A second start finds the window (`FindWindowW` by class), posts it a message to show the tray menu or a toast, and exits. |
+| Settings dialog | A dialog template in the `.rc` file (`DialogBoxParamW`), Common Controls v6, with `WM_DPICHANGED` handling. OK writes `clipjump-rs.toml` and applies the change at once (for example a new trigger key) without a restart. |
+| Settings file reload | After hand edits: reloaded on the "Reload" menu item, and by a 2 s timer when the file's `GetFileTime` changes. That avoids a watcher thread. A parse error keeps the previous settings and shows a toast with the line number. |
+| Resources | Icon, version info and manifest (PerMonitorV2, Common Controls v6, `asInvoker`, Win10/11 `supportedOS`, UTF-8 active code page, longPathAware), compiled by the `embed-resource` build-dependency. |
+
+---
+
+## 5. Architecture
+
+### 5.1 Crates and expected size
+
+These are **estimates** for an x86_64-pc-windows-msvc release build with `opt-level="z"`, `lto`, `codegen-units=1`, `panic="abort"`, `strip` and `+crt-static`. I can't build here because no Rust toolchain is installed. M0 measures the real numbers and puts them in a table in the README.
+
+| Crate | Purpose | Expected size |
+|---|---|---|
+| (baseline) std + static CRT | | ~150–200 KB |
+| `windows` (feature-gated: Foundation, WindowsAndMessaging, DataExchange, Memory, KeyboardAndMouse, Shell, Gdi, Imaging, Com, HiDpi, Registry, Threading, RemoteDesktop) | All Win32/COM | +30–80 KB. It is bindings only, so only the calls we use get linked. |
+| SQLite via **Windows' own `winsqlite3.dll`**, loaded at runtime (see §6) | Clip store and history | ~+20–40 KB for our own thin FFI layer. The engine is the OS's. |
+| `libsqlite3-sys` with `bundled`, **only behind the cargo feature `bundled-sqlite`** | Fallback if winsqlite3 proves unusable | +700–900 KB. Justified only as a fallback. |
+| `serde` (derive) + `toml_edit` (serde feature) | Settings file (§6) | +150–250 KB. Typed settings with defaults, errors with line numbers, and saves from the dialog that keep the user's comments and key order. |
+| `embed-resource` | Build-dependency only | 0 KB at runtime, plus the icon (~20–40 KB). |
+| later: `regex-lite` (v0.2, Regex replace format) | | +60–120 KB. The full `regex` crate (+400 KB–1 MB) is not justified. |
+
+**Expected total:** about **500–850 KB for v0.1** and about **0.9–1.3 MB with everything through v0.5**.
+
+**Measured at M0** (table in the README): the skeleton is 272.5 KB, including the icon (PNG-compressed, 15 KB). std + static CRT alone is 201 KB. The winsqlite3 FFI adds 12 KB. Bundled SQLite adds 1,098 KB, more than the estimate above, which confirms it stays a fallback.
+
+**Not used, and why:**
+- `image`: +300 KB–1 MB. WIC is free.
+- `chrono`: Win32 time functions are enough.
+- `log`/`env_logger`: a 50-line file logger is enough.
+- UPX: it shrinks the exe but makes AV false positives much more likely.
+
+**Lightweight UI crates I considered and rejected:**
+- `native-windows-gui`: +300–600 KB, unmaintained since 2021.
+- `winsafe`: +100–300 KB. It duplicates `windows` and is still a thin wrapper.
+- `egui`/`iced`/`slint`: 2–10 MB, and they need GPU or software rendering.
+
+Plain Win32 with a few dialog templates in the `.rc` file (Settings, Channel chooser) is enough. If v0.4's History window proves too painful, `winsafe` is the fallback, and I'd ask you first.
+
+### 5.2 Modules
+
+```
+src/
+  main.rs          entry: paths, single instance, logger, start threads, message loop
+  paths.rs         portable detection: exe dir writable? else %APPDATA%\clipjump-rs
+  settings.rs      typed Settings struct (serde, defaults, validation) + TOML load/save via toml_edit
+  settings_dlg.rs  native Settings dialog
+  hotkey.rs        "Ctrl+Shift+A" <-> (mods, vk) (pure)
+  app.rs           App state + hidden window proc; owns everything on the UI thread
+  clipboard.rs     read/write formats, retries, exclusion markers, ownership checks
+  capture.rs       classify (text/image/files), dedupe hash, build NewClip (pure where possible)
+  hook.rs          LL keyboard hook thread; atomics shared with app
+  pastemode.rs     PURE state machine: (State, Event) -> (State, Vec<Effect>)
+  paste.rs         SendInput sequences, modifier release
+  preview.rs       layered popup window: text + image rendering, placement, DPI
+  tray.rs          Shell_NotifyIcon + menu
+  store/
+    mod.rs         Store API (narrow): add, list_channel, get_formats, delete, move, set_fixed, ...
+    sqlite.rs      ~20-function FFI table (winsqlite3 via LoadLibraryExW, or bundled)
+    schema.rs      migrations (PRAGMA user_version)
+  imaging.rs       WIC: DIB<->PNG, thumbnails
+  strings.rs       English UI strings in one place
+  formats.rs       (v0.2) paste formats - pure text transforms
+  model.rs         Clip, ClipMeta, Channel, ChannelState (cursor, fixed positions) - pure
+```
+
+### 5.3 Threading model
+
+1. **UI thread (main).** Runs the hidden window, the message loop, clipboard listener, tray, preview, timers, `SendInput` and the paste-mode state machine. All mutable app state lives here, single-threaded and without locks.
+2. **Hook thread.** Runs `SetWindowsHookExW(WH_KEYBOARD_LL)` plus its own `GetMessage` loop. The callback reads only atomics: `mode` (Idle / PasteMode / Disabled), the trigger VK, a 256-bit "consumed keys" mask, and a cached "foreground is ignored" flag that the UI thread refreshes on `EVENT_SYSTEM_FOREGROUND` through `SetWinEventHook`. It decides to swallow or pass in O(1), posts a `WM_APP` message to the UI window, and returns. It never takes a lock, allocates, or does I/O. The thread runs at `THREAD_PRIORITY_TIME_CRITICAL`.
+3. **Worker thread** (std thread + `mpsc`). Handles clipboard **reads**, PNG encoding, thumbnails, DB writes and retention cleanup, all off the UI thread.
+   - Reads happen here because `GetClipboardData` blocks while the source app renders delayed formats (Excel can take seconds).
+   - The UI thread keeps an in-memory `Vec<ClipMeta>` per channel, holding the id, kind, size, fixed flag, tags, a 300-character preview and the thumbnail id. Paste-mode navigation therefore never touches the disk. Full formats are loaded only at commit, from a second read-only DB connection (WAL allows it).
+
+### 5.4 Ignoring changes we caused
+
+- **Sequence number.** After every clipboard write, the UI thread records `GetClipboardSequenceNumber()`. A `WM_CLIPBOARDUPDATE` whose sequence equals that value is ours and is skipped.
+- **Owner check.** If `GetClipboardOwner()` is our hwnd, skip.
+- **Paste-time writes.** In paste mode we **do not touch the clipboard while browsing**. This differs from the original, which loads every visited clip. We write once at commit. If the chosen clip is the newest one and the live clipboard sequence is still the one we captured, we don't write at all and just send Ctrl+V. That preserves every format of the live clipboard, including delayed-rendered ones. Cancel therefore needs no restore.
+- **Pause flag.** A `suppress_until` tick covers internal operations such as "S" (to the system clipboard) and Sync.
+
+### 5.5 Data model
+
+```rust
+struct Channel { id: u32, name: String, position: u32, max_clips: Option<u32> }   // name "_x" = protected, "pit" = no history
+struct ClipMeta {
+  id: i64, channel: u32, created_utc: i64,
+  kind: Kind /* Text | Image | Files | Other */, size: u64,
+  preview: String /* first ~300 chars, or file names */, fixed: bool, tags: String,
+  hash: [u8; 16] /* dedupe */, source_exe: Option<String>,
+}
+struct ClipFormat { name: String /* registered name or "CF_13" */, data: Vec<u8> }  // names, never raw IDs
+struct ChannelState { clips: Vec<ClipMeta> /* index 0 = newest */, cursor: usize }  // fixed clips keep their index on insert
+```
+
+**Paste-mode state machine** (pure, unit-tested):
+
+```
+State: Idle | Active { ch, cursor, sub: Paste|Cancel|Delete|Move|Copy|DeleteAll, pop: bool, fmt: usize, multi: bool }
+Events: Trigger, Key(vk), ShiftChanged(bool), Release, Timeout
+Effects: ShowPreview(clip), HidePreview, SetSubmodeTip, Paste{clip, fmt}, Delete{clip}, Restore, ChooseChannel{...}, ...
+```
+
+---
+
+## 6. Storage
+
+| | SQLite, bundled (`rusqlite`/`libsqlite3-sys`) | **SQLite via Windows `winsqlite3.dll`** | Own format (files + append-only index) |
+|---|---|---|---|
+| Size cost | +700–900 KB | **~+30 KB** (own FFI), engine from the OS | ~+20–40 KB |
+| Robustness | ACID, WAL, crash-safe | Same engine | We would have to write it: tmp+rename, CRC'd journal, recovery, compaction. Risk of subtle bugs. |
+| Search | `LIKE`/`instr`, FTS5 trigram | Same. This machine has **3.53.4 with FTS5**. | Linear scan in memory, which is fine at our scale |
+| Reorder, move, fixed, tags | One `UPDATE` in a transaction | Same | Index rewrite |
+| Version control | We pin it | **The OS decides.** Every Win10/11 has it, but its version varies and it is not documented as a public API (it does ship with an import library in the Windows SDK). | n/a |
+
+**Decided: SQLite through `winsqlite3.dll`.**
+- **Loading:** `LoadLibraryExW(L"winsqlite3.dll", LOAD_LIBRARY_SEARCH_SYSTEM32)` plus `GetProcAddress` for the ~20 functions we use: `open_v2`, `prepare_v2`, `bind_*`, `step`, `column_*`, `finalize`, `exec`, `errmsg`, `close_v2`, `busy_timeout`, `changes`, `last_insert_rowid` and `libversion`.
+- **Graceful failure:** a missing DLL or export gives a clear error message instead of an exe that won't start. Linking an import library would fail at load time.
+- **Fallback:** the same function table can be filled from `libsqlite3-sys` (bundled) under the `bundled-sqlite` cargo feature.
+- **SQL features:** only boring ones — no `localtime` (it is compiled out: `OMIT_LOCALTIME`) and no reliance on FTS5. Search filters in Rust first and moves to FTS5 trigram only if it proves slow.
+- **Minimum version (fixed in M0): 3.24.0.** It is a feature floor, not a measured Windows 11 21H2 value: WAL, `user_version`, `sqlite3_close_v2` and UPSERT are all older. Don't use `RETURNING` (3.35), `STRICT` tables (3.37) or the `->`/`->>` JSON operators (3.38). M1 checks `sqlite3_libversion_number()` at startup and shows a clear error below the minimum. Measured here: 3.53.4 on Windows 11 24H2.
+- **Bundled fallback note:** `libsqlite3-sys` 0.41's bindings don't export `sqlite3_close_v2`, so the bundled table maps `close_v2` to `sqlite3_close`. We finalize all statements before closing, which makes the two equivalent.
+
+Schema sketch (`PRAGMA journal_mode=WAL; user_version=1`):
+
+```sql
+channel(id INTEGER PRIMARY KEY, name TEXT NOT NULL, position INTEGER, max_clips INTEGER);
+clip(id INTEGER PRIMARY KEY, channel_id INTEGER, ord INTEGER, created_utc INTEGER, kind INTEGER,
+     size INTEGER, preview TEXT, text TEXT, fixed INTEGER DEFAULT 0, tags TEXT, hash BLOB, source_exe TEXT);
+clip_format(clip_id INTEGER, name TEXT, data BLOB, PRIMARY KEY(clip_id, name));
+thumb(clip_id INTEGER PRIMARY KEY, png BLOB);
+history(id INTEGER PRIMARY KEY, created_utc INTEGER, kind INTEGER, text TEXT, thumb_png BLOB, size INTEGER, source_exe TEXT); -- v0.4
+```
+
+History stays separate from clips, as in the original, so deleting a clip doesn't erase history. Large payloads stay in the database for now. If file bloat becomes a problem (Clipjump's channel 1 holds 137 MB), payloads over 1 MB move to `data\blobs\<id>.bin`, which is a contained change.
+
+**Data location (portable, decided)**
+- If `<exe dir>\clipjump-rs.toml` exists, or the exe directory is writable (tested by creating and deleting a temporary file), settings and data go next to the exe: `clipjump-rs.toml` and `data\clipjump-rs.db`.
+- Otherwise they go to `%APPDATA%\clipjump-rs\`.
+- A `--data <dir>` flag overrides both, for tests.
+
+**Settings file (decided)**
+
+The settings file is our own design, not a copy of Clipjump's `settings.ini`.
+- **Format:** TOML in UTF-8, read and written with `toml_edit` (serde feature) into one typed `Settings` struct.
+- **Defaults:** every section is `#[serde(default)]`, so missing keys get defaults. Unknown keys are logged as warnings, not errors. The first run writes a commented default file.
+- **Saving from the dialog** keeps the user's comments and key order.
+- **Style:** sections by feature, snake_case keys, real booleans and enums, readable hotkeys (`"Ctrl+Shift+A"`) instead of AHK symbols.
+
+```toml
+[capture]
+max_clips = 0             # 0 = unlimited
+store_duplicates = false  # skip a clip identical to the newest one
+copy_toast = true
+copy_beep = false
+ignore_windows = []       # exe names or window classes
+
+[paste_mode]
+trigger = "Ctrl+V"
+preserve_position = true
+preview_delay_ms = 0      # 0 = show at once, as in the original
+preview_anchor = "mouse"  # mouse | caret | fixed
+default_format = "none"   # v0.2
+revert_format = true      # v0.2
+
+[hotkeys]
+action_mode = "Ctrl+Shift+A"  # v0.3
+
+[startup]
+run_at_login = false
+```
+
+---
+
+## 7. Risks and unknowns
+
+| Risk | Mitigation |
+|---|---|
+| **The LL hook is silently removed** after it exceeds `LowLevelHooksTimeout` (Windows 7 and later). | The hook does O(1) work on atomics; all real work happens on the UI thread. A watchdog compares `GetLastInputInfo().dwTime` with the last hook callback tick every 2 s; if input happened and the hook saw none, it reinstalls the hook and logs it. |
+| **Elevated (admin) windows.** UIPI hides their keystrokes from our medium-integrity hook, and `SendInput` into them fails. | Document it. Offer "Run elevated at logon" later through Task Scheduler (`schtasks /RL HIGHEST`); the original also recommends running as admin. `uiAccess=true` needs signing plus Program Files, which conflicts with portable, so no. When the foreground window is elevated and we are not (checked with `OpenProcessToken`/`TokenElevation`), the hook passes Ctrl+V through untouched so paste still works. |
+| **Secure desktop, lock screen, Ctrl+Alt+Del** while PM is open, so the Ctrl key-up is never seen. | `GetAsyncKeyState` poll plus `WTS_SESSION_LOCK` cancel PM. |
+| **Clipboard locked** by another app (`OpenClipboard` fails). | Retry with backoff on the worker thread. Never hold the clipboard open while encoding. If all retries fail, log it and skip; never block. |
+| **Delayed rendering.** Reading a format makes the source app render it (Excel or a big Photoshop selection can take seconds), or the source app exits mid-read. | Read only an allowlist (CF_UNICODETEXT, CF_LOCALE, CF_HDROP + `Preferred DropEffect`, CF_DIBV5/CF_DIB, PNG, `HTML Format`, `Rich Text Format`), with a per-format size cap (default 64 MB). Read on the worker thread. A "store all formats" option comes later. |
+| **Rich formats on paste.** A wrong mix can make apps pick the wrong one. | Paste exactly the stored set, with no synthesis except PNG→CF_DIB for images. Tests cover Word, Outlook, Chrome, VS Code, Excel, Explorer and Terminal. |
+| **Excel quirks** (marching ants, clipboard ownership; Clipjump has two hacks and Clipjump-plus a fix). | The test matrix includes Excel early, in M3. Add special cases only when a test shows the need. |
+| **DPI and multi-monitor.** | PerMonitorV2 manifest, `WM_DPICHANGED`, and placement per monitor. Test at 100/150/200 % with mixed monitors. |
+| **AV and SmartScreen false positives.** A keyboard hook plus clipboard reading plus `SendInput` looks like a keylogger. Rust binaries already get "Wacatac"-style hits. **Smart App Control** on Windows 11 blocks unsigned apps without reputation outright. | No UPX, a full version-info resource, no obfuscation. Code signing later: Azure Trusted Signing (~$10/month) or SignPath (free for open source). Submit releases to Microsoft Defender for analysis. Document the SAC limitation. |
+| **Running side by side with the original.** Both hook Ctrl+V, and the most recently installed hook runs first; AHK re-installs its hook on some actions, so the order can flip. Both record each other's clipboard writes. The original writes every visited clip to the clipboard and clears the clipboard at startup. | Don't run both with the same trigger. The default ignore-owner list contains `Clipjump.exe` and `Clipjump_x64.exe`, keyed on the process that owns the clipboard. For comparison runs, alternate between them: I exit your Clipjump after asking, and restart it afterwards. Coexistence checks give clipjump-rs a different trigger (`trigger`). See §8. |
+| **AltGr layouts** (AltGr = LCtrl + RAlt) and IMEs. | Trigger only when Ctrl is down and Alt and Win are not. Ignore `VK_PROCESSKEY`. |
+| **Injected input** from AutoHotkey, on-screen keyboards or remote tools. | By default we act only on physical keys and pass injected ones through. A setting can turn on handling of injected keys from other processes. |
+| **Swallowed keys left "stuck"** in the target app. | Swallow a key's up event only if we swallowed its down event. Never swallow modifiers. |
+| **winsqlite3 drift** (version or exports differ on older Windows 11 builds). | Load at runtime, check the version against a minimum fixed in M0, and keep the bundled fallback feature. Test in Windows Sandbox and on the oldest Windows 11 we can get (21H2). |
+| **Privacy.** Passwords copied from password managers. | Exclusion markers are respected by default. Incognito and `pit` channel. |
+| **The toolchain isn't installed on this machine** (no `rustc`/`cargo`). | M0 installs rustup and the MSVC build tools through `winget` (approved). |
+
+---
+
+## 8. Testing strategy
+
+**Unit tests** (`cargo test`, pure code, no Win32):
+- `pastemode.rs`: table-driven key sequences mirroring the original. Examples:
+  - `Trigger,V,V,Release` → Paste clip 3;
+  - `X,X,Release` → Delete;
+  - `Enter` then `Release` → paste once, then cancel;
+  - wrap-around at both ends;
+  - empty channel;
+  - Shift pop;
+  - `1..9` with `-`;
+  - `PreserveClipPos` on and off.
+- `model.rs`: insertion with fixed clips (positions preserved), compaction (fixed clips survive), delete and renumber, move/copy between channels, cursor reset on capture.
+- `settings.rs` / `hotkey.rs`: TOML load ↔ save round-trips that keep comments and key order, defaults for missing keys, warnings for unknown keys, errors with line numbers for invalid values, hotkey string parsing.
+- `capture.rs`: classification, dedupe, exclusion-marker detection on synthetic format lists.
+- `store/`: a DB in a temp dir; migrations; add/list/delete/move; reopen after a simulated crash (kill mid-transaction in a child process).
+- `formats.rs` (v0.2): sentence case, trim, lists, DeHTML, regex replace, with Unicode cases.
+
+**Integration tests on Windows** (`--ignored`, run on demand; they overwrite the real clipboard, so they save and restore it):
+- clipboard read/write round-trip for each format;
+- WIC PNG ↔ DIB;
+- our-own-write detection;
+- exclusion markers;
+- hook install and uninstall;
+- `SendInput` into a test window we create, which records the `WM_KEYDOWN`/`WM_PASTE` it receives.
+
+**Manual checklist** (in `docs/manual-tests.md`, run per milestone). Notepad, Word, Chrome, VS Code, Windows Terminal, Excel, Explorer (files), Snipping Tool (images). Also:
+- an elevated Notepad;
+- 150 %+ DPI on a second monitor;
+- the lock screen during PM;
+- Explorer restart (the tray icon must come back);
+- two instances started.
+
+**"No runtime dependencies" check.** Run the release exe in **Windows Sandbox** (a clean OS with no VC++ redist) and check `dumpbin /dependents` (system DLLs only).
+
+**Side-by-side comparison against the original.**
+- **Hard rule:** I only stop or start your `Clipjump_x64.exe` after asking each time, and nothing under `D:\Tools\Clipjump_12.5_x64\` is ever written.
+- **Setup:** copy the program files **without `cache\` and `settings.ini`** (exe, ahk, lib, plugins, icons, languages) to a scratch folder such as `%TEMP%\cj-ref\`. That gives a fresh reference instance with empty data, separate from your real one.
+- **Procedure:**
+  - Run a scripted scenario, written down in `docs/compare.md`: copy A/B/C; Ctrl+V×n; X cycles; Shift-pop; channel switch.
+  - Run it **alternately**: reference Clipjump alone, then clipjump-rs alone.
+  - Record the tooltip text, the resulting clip order and the pasted text.
+  - At the start of a session I ask, then exit your real Clipjump. At the end I start it again from its install folder.
+- **Simultaneous runs** are possible with clipjump-rs set to a different trigger. They are useful only to check that the two coexist, not to compare behavior.
+
+---
+
+## 9. Milestones
+
+Each milestone ends with a runnable `target\release\clipjump-rs.exe` and a check you can do in under 5 minutes.
+
+| # | Delivers | How you check it |
+|---|---|---|
+| **M0** Toolchain and skeleton | rustup + MSVC build tools; `cargo new`; release profile; manifest/icon/version resource; README (unofficial-port statement and links), LICENSE, NOTICE; single instance; tray icon with About/Exit; portable path detection; `--debug` log; git repo. **Measured size table** for the skeleton and for winsqlite3 FFI vs bundled. | Run the exe and see the tray icon. A second launch shows "already running". Explorer restart: the icon comes back. In Windows Sandbox, the exe runs with no redist. `dumpbin /dependents` lists only system DLLs. Size is in the README. |
+| **M1** Capture text and persist | Clipboard listener; worker thread; SQLite store; text clips with dedupe; own-write and exclusion skipping; tray tooltip `{Default} n clips`; copy toast; `clipjump-rs --list` (prints metadata only). | Copy 3 texts: the tooltip says 3 and a toast appears each time. Copy the same text again: still 3. Copy a password from KeePass/Bitwarden: not recorded. Restart: still 3. |
+| **M2** Paste mode, text | LL hook thread; pure state machine; text preview popup; V/C cycle with wrap; release pastes; X cycle Cancel/Delete; Shift pop; A and 1-9; PreserveClipPos; hook watchdog. | In Notepad: Ctrl+V tap = normal paste. Hold Ctrl, V,V, release: the 3rd-newest clip is pasted. X then release: nothing pasted, clipboard unchanged. X,X then release: clip deleted (count −1). AltGr+V on a Polish/German layout is unaffected. Ctrl+V into an elevated Notepad still does a normal paste. |
+| **M3** Images, files, rich text | WIC PNG/DIB; thumbnails; image preview; CF_HDROP; HTML/RTF kept and pasted; DPI-correct popup. | Snip a screenshot, then Ctrl+V,V: the thumbnail shows and pastes into Paint. Copy 2 files in Explorer and paste them into another folder. Copy bold text from Word and paste it back bold. Move the popup to a 150 % monitor: sharp, correct size. |
+| **M4** Settings and tray → **v0.1** | `clipjump-rs.toml` with typed defaults and validation; native Settings dialog; "Edit settings file" + auto-reload; Disable/Enable (icon change), Run at startup, Open data folder; optional channel-0 limit and compaction; `preview_anchor`; `trigger`. | In the Settings dialog, set the trigger to Ctrl+B and press OK: Ctrl+B is now the trigger, without restarting, and comments in the TOML file are still there. Put a typo in the file by hand: a toast names the line and the old settings stay. Disable: copies are no longer recorded and Ctrl+V is native. Startup: log off and on, and it is running. |
+| **M5** → v0.2 | Paste formats (Z cycle, Common Formats chooser, all formats in §3 v0.2, default format, revert to default); fixed, tags, Q/S/E, multi-paste, F1 help. | Z cycles formats in PM; the preview shows the result; it pastes formatted. Regex replace turns `a-b` into `a_b`. The single-channel steps of `docs/compare.md` match the reference Clipjump. |
+| **M6** → v0.3 | Channels (Up/Down, move/copy chooser, delete-all, protected, pit, PitSwap), Action Mode, one-time stop. | The channel steps of `docs/compare.md` match the reference Clipjump step by step. |
+| **M7** → v0.4 | History DB, retention, History window, search-paste mode. | Copy 5 items, find one by search, insta-paste it. Set retention to 0 days and restart: history is empty. |
+| **M8** → v0.5 | Edit clip, copy path/folder/file data, hold clip, ignore-windows UI, organizer, Win-shortcut option. | Edit a clip with H and paste the edited text. Add Notepad to the ignore list with "pick window": copies there aren't recorded. Reorder clips in the Organizer and see the new order in PM. |
+
+---
+
+## 10. Decisions (settled 2026-12-14)
+
+All open questions are answered. Kept here so the reasons stay with the plan.
+
+1. **Exe name: `clipjump-rs.exe`.** On case-insensitive Windows, `clipjump.exe` would collide with the original's `Clipjump.exe` in Task Manager, Startup entries and per-exe AV or firewall rules. The name also signals "unofficial port", and it is cargo's default for the crate name.
+2. **Storage: SQLite through Windows' `winsqlite3.dll`**, with a `bundled-sqlite` fallback feature (+~800 KB). The database lives next to the exe (`data\clipjump-rs.db`), with `%APPDATA%\clipjump-rs\` as the fallback when the exe folder isn't writable (§6).
+3. **Channel 0 size limit: unlimited by default.** `max_clips` (0 = unlimited) and the compaction batch stay available as settings.
+4. **Settings: a native dialog in v0.1**, backed by our own TOML file (`clipjump-rs.toml`, §6). It is not a copy of Clipjump's `settings.ini`.
+5. **Consecutive duplicates: skipped** (`store_duplicates = false`). Re-copying the same thing doesn't push older clips down.
+6. **Comparison runs: I exit your running Clipjump after asking each time**, run a fresh copy of the program files (no `cache\`, no settings) from a scratch folder as the reference, alternate with clipjump-rs, and restart your Clipjump at the end.
+7. **License and assets: Apache-2.0, a new icon, English only.** No translations and nothing reused from either repo.
+8. **Toolchain: approved.** Install rustup (stable, x86_64-pc-windows-msvc) and Visual Studio 2022 Build Tools (C++ workload + Windows 11 SDK) through `winget`, and run `git init` in `d:\clipjump-rs` at M0. No GitHub remote until you create one.
+9. **Preview timing: immediate, as in the original** (`preview_delay_ms = 0`). A delay stays available as a setting.
+10. **Import from Clipjump: dropped.**
+11. **Milestone order: paste formats move to v0.2**, because they are the feature you use daily. Channels follow in v0.3, history in v0.4.

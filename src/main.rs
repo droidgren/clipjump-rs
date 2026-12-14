@@ -1,0 +1,92 @@
+//! Clipjump-rs: an unofficial Rust port of Clipjump by Avi Aryan.
+//! See PLAN.md for the design.
+
+#![windows_subsystem = "windows"]
+
+mod about;
+mod app;
+mod args;
+mod instance;
+mod logger;
+mod paths;
+mod res;
+mod strings;
+mod tray;
+mod wide;
+
+use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW};
+use windows::core::PCWSTR;
+
+use crate::wide::to_wide;
+
+fn main() {
+    install_panic_hook();
+
+    let args = match args::Args::parse(std::env::args_os().skip(1)) {
+        Ok(a) => a,
+        Err(e) => {
+            error_box(&format!("{e}\n\n{}", strings::USAGE));
+            std::process::exit(2);
+        }
+    };
+
+    // Before touching the disk: a second instance only notifies and exits.
+    let instance = match instance::acquire() {
+        instance::Acquire::First(guard) => guard,
+        instance::Acquire::AlreadyRunning => {
+            instance::notify_running();
+            return;
+        }
+    };
+
+    let paths = match paths::resolve(args.data_dir.as_deref()) {
+        Ok(p) => p,
+        Err(e) => {
+            error_box(&e);
+            std::process::exit(1);
+        }
+    };
+
+    if args.debug
+        && let Err(e) = logger::init(&paths.log_file())
+    {
+        error_box(&format!("Cannot open the log file {}:\n{e}", paths.log_file().display()));
+    }
+    dlog!(
+        "{} {} starting (pid {}); mode {:?}, root {}",
+        strings::APP_NAME,
+        strings::VERSION,
+        std::process::id(),
+        paths.mode,
+        paths.root.display()
+    );
+
+    let code = match app::run(paths) {
+        Ok(c) => c,
+        Err(e) => {
+            dlog!("fatal: {e}");
+            error_box(&format!("Clipjump-rs could not start:\n{e}"));
+            1
+        }
+    };
+    dlog!("exiting with code {code}");
+    drop(instance);
+    std::process::exit(code);
+}
+
+/// Release builds use panic=abort, so without this a panic would vanish
+/// silently. Log it (with --debug) and tell the user.
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        dlog!("PANIC: {info}");
+        error_box(&format!("Clipjump-rs stopped because of an internal error:\n\n{info}"));
+    }));
+}
+
+fn error_box(text: &str) {
+    let text = to_wide(text);
+    let caption = to_wide(strings::ERR_TITLE);
+    unsafe {
+        MessageBoxW(None, PCWSTR(text.as_ptr()), PCWSTR(caption.as_ptr()), MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    }
+}

@@ -1,0 +1,21 @@
+[package]
+name = "clipjump-rs"
+version = "0.1.0-dev"
+edition = "2024"
+description = "Unofficial Rust port of Clipjump, a clipboard manager for Windows"
+license = "Apache-2.0"
+publish = false
+build = "build.rs"
+
+[dependencies]
+windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Controls", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_Diagnostics_Debug", "Win32_Graphics_Gdi", "Win32_Security"] }
+
+[build-dependencies]
+embed-resource = "3.0.12"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

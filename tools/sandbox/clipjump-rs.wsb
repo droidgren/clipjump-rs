@@ -1,0 +1,20 @@
+<!--
+  Windows Sandbox config for the "no runtime dependencies" check (docs/manual-tests.md, M0 #13).
+  Needs the "Windows Sandbox" optional feature. Build first: cargo build --release.
+  The host path is absolute because .wsb files don't support relative paths; edit it if
+  the repo lives elsewhere. The folder is mapped read-only, so the app falls back to
+  %APPDATA%\clipjump-rs inside the sandbox.
+-->
+<Configuration>
+  <Networking>Disable</Networking>
+  <MappedFolders>
+    <MappedFolder>
+      <HostFolder>D:\clipjump-rs\target\release</HostFolder>
+      <SandboxFolder>C:\clipjump-rs</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+  </MappedFolders>
+  <LogonCommand>
+    <Command>C:\clipjump-rs\clipjump-rs.exe --debug</Command>
+  </LogonCommand>
+</Configuration>

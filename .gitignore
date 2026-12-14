@@ -1,0 +1,4 @@
+/target
+# Runtime files created next to the exe in portable mode.
+/clipjump-rs.toml
+/data/
