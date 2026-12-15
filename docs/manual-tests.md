@@ -23,7 +23,16 @@ Build first: `cargo build --release`. The exe is `target\release\clipjump-rs.exe
 
 ## M1: capture text and persist
 
-Exit the original Clipjump first, or it will record these test copies too. Start from an empty data folder: `clipjump-rs.exe --data %TEMP%\cjrs-m1 --debug`.
+Exit the original Clipjump first, or it will record these test copies too. Start from an empty data folder:
+
+```bat
+:: cmd
+clipjump-rs.exe --data %TEMP%\cjrs-m1 --debug
+```
+```powershell
+# PowerShell
+.\clipjump-rs.exe --data $env:TEMP\cjrs-m1 --debug
+```
 
 | # | Step | Expected |
 |---|---|---|
@@ -34,7 +43,18 @@ Exit the original Clipjump first, or it will record these test copies too. Start
 | 5 | Copy a password from KeePass (or KeePassXC). | No note; the count doesn't change. The log says `skipped (Excluded)`. |
 | 6 | In Explorer, copy a file; in Paint, copy a selection. | No note, no new clip (images and files come in M3). The log says `skipped (Unsupported)`. |
 | 7 | Move the mouse to the right or bottom edge of a screen and copy something. | The note flips to stay on that screen. On a monitor with a different scale (150 %), its text is sharp and the same physical size. |
-| 8 | PowerShell: `.\clipjump-rs.exe --data $env:TEMP\cjrs-m1 --list \| Out-Host` while it runs. | A table of the clips, newest first: number, id, date and time, `text`, size, source exe (`notepad.exe`). No clip text is shown. |
+| 8 | While it runs, list the clips with the `--list` command below this table. | A table of the clips, newest first: number, id, date and time, `text`, size, source exe (`notepad.exe`). No clip text is shown. |
 | 9 | Exit from the tray menu and start it again with the same `--data`. | The tooltip shows the same count. `--list` shows the same clips. |
 | 10 | Start the original Clipjump alongside, copy something, then hold Ctrl, tap V twice to browse its clips, and release Ctrl (it pastes). | Clipjump Rust records your copy once; Clipjump's own clipboard writes while browsing are not recorded (log: `IgnoredApp`). |
 | 11 | `data\clipjump-rs.log` | Lines like `capture seq 123: clip 4 text 24 B from notepad.exe`. Clip contents never appear in the log. |
+
+The `--list` command for step 8 (use the same `--data` folder as at the start):
+
+```bat
+:: cmd: start /wait makes cmd wait for the output
+start /wait clipjump-rs.exe --data %TEMP%\cjrs-m1 --list
+```
+```powershell
+# PowerShell: the pipe makes PowerShell wait for the output
+.\clipjump-rs.exe --data $env:TEMP\cjrs-m1 --list | Out-Host
+```
