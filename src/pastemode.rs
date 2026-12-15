@@ -155,6 +155,15 @@ impl PasteMode {
         PasteMode { preserve, saved: 0, session: None }
     }
 
+    /// Changes PreserveClipPos (settings reloaded). Turning it off forgets the
+    /// saved position.
+    pub fn set_preserve(&mut self, preserve: bool) {
+        self.preserve = preserve;
+        if !preserve {
+            self.saved = 0;
+        }
+    }
+
     pub fn is_active(&self) -> bool {
         self.session.is_some()
     }

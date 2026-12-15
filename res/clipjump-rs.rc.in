@@ -34,3 +34,47 @@ BEGIN
         VALUE "Translation", 0x409, 1200
     END
 END
+
+// The Settings dialog (src/settings_dlg.rs). Units are dialog units, so it
+// scales with the font and the monitor's DPI.
+#include <windows.h>
+
+101 DIALOGEX 0, 0, 286, 264
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "Clipjump Rust Settings"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    GROUPBOX        "Copying", -1, 7, 4, 272, 100
+    LTEXT           "&Keep at most", -1, 15, 19, 48, 8
+    EDITTEXT        1001, 64, 17, 38, 12, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "clips; the oldest are deleted first (0 = no limit)", -1, 107, 19, 166, 8
+    AUTOCHECKBOX    "Record a copy that is &identical to the newest clip", 1002, 15, 34, 256, 10
+    AUTOCHECKBOX    "Show a &note after each copy", 1003, 15, 47, 256, 10
+    AUTOCHECKBOX    "Play a &sound after each copy", 1004, 15, 60, 256, 10
+    LTEXT           "Don't record copies from these &programs (exe names, separated by commas):", -1, 15, 75, 256, 8
+    EDITTEXT        1005, 15, 86, 256, 12, ES_AUTOHSCROLL
+
+    GROUPBOX        "Paste mode", -1, 7, 108, 272, 100
+    LTEXT           "&Open paste mode with", -1, 15, 123, 78, 8
+    LTEXT           "Ctrl +", -1, 95, 123, 20, 8
+    COMBOBOX        1006, 117, 121, 52, 160, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    AUTOCHECKBOX    "S&tart on the clip pasted last, until something new is copied", 1007, 15, 139, 256, 10
+    LTEXT           "Show the p&review", -1, 15, 156, 62, 8
+    COMBOBOX        1008, 79, 154, 96, 60, CBS_DROPDOWNLIST | WS_TABSTOP
+    LTEXT           "&X", 1014, 183, 156, 8, 8
+    EDITTEXT        1009, 193, 154, 32, 12, ES_AUTOHSCROLL
+    LTEXT           "&Y", 1015, 231, 156, 8, 8
+    EDITTEXT        1010, 241, 154, 30, 12, ES_AUTOHSCROLL
+    LTEXT           "Preview &delay", -1, 15, 173, 62, 8
+    EDITTEXT        1011, 79, 171, 38, 12, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "milliseconds (0 = at once)", -1, 122, 173, 150, 8
+    LTEXT           "A fixed position is in screen pixels, from the top-left corner of the main monitor.", -1, 15, 189, 256, 16
+
+    GROUPBOX        "Startup", -1, 7, 212, 272, 26
+    AUTOCHECKBOX    "R&un Clipjump Rust when you log on to Windows", 1012, 15, 223, 256, 10
+
+    PUSHBUTTON      "&Edit settings file", 1013, 7, 244, 76, 14
+    DEFPUSHBUTTON   "OK", IDOK, 175, 244, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 229, 244, 50, 14
+END

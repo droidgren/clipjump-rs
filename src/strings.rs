@@ -139,6 +139,92 @@ pub fn preview_body(preview: &str, more: bool) -> String {
 
 pub const MENU_ABOUT: &str = "&About Clipjump Rust";
 pub const MENU_EXIT: &str = "E&xit";
+pub const MENU_SETTINGS: &str = "&Settings...";
+pub const MENU_EDIT_SETTINGS_FILE: &str = "&Edit settings file";
+pub const MENU_RELOAD_SETTINGS: &str = "&Reload settings";
+pub const MENU_OPEN_DATA_FOLDER: &str = "Open &data folder";
+pub const MENU_RUN_AT_STARTUP: &str = "Run at &startup";
+pub const MENU_DISABLE: &str = "&Disable";
+
+/// The tray tooltip while disabled.
+pub fn tray_tip_disabled(channel: &str, n: usize) -> String {
+    format!("{} (disabled)", tray_tip(channel, n))
+}
+
+pub const TOAST_DISABLED: &str = "Clipjump Rust is disabled.\nCopies aren't recorded and Ctrl+V pastes as usual.";
+pub const TOAST_ENABLED: &str = "Clipjump Rust is enabled again.";
+
+// Settings.
+
+pub const TOAST_SETTINGS_RELOADED: &str = "Settings reloaded";
+
+/// After a reload that found errors: nothing was applied. `first` is the first
+/// problem ("line 3: ..."), `more` how many others there are.
+pub fn settings_rejected_toast(first: &str, more: usize) -> String {
+    format!("Settings file, {first}{}\nThe previous settings stay in effect.", more_problems(more))
+}
+
+/// At startup, with errors: the wrong values keep their defaults, or all of
+/// them if the file couldn't be read (`all`).
+pub fn settings_defaults_toast(first: &str, more: usize, all: bool) -> String {
+    let what = match (all, more) {
+        (true, _) => "All settings are at their defaults.",
+        (false, 0) => "That setting keeps its default.",
+        (false, _) => "Those settings keep their defaults.",
+    };
+    format!("Settings file, {first}{}\n{what}", more_problems(more))
+}
+
+/// Settings applied, but some keys are unknown and were ignored.
+pub fn settings_warning_toast(first: &str, more: usize) -> String {
+    format!("Settings file, {first}{}", more_problems(more))
+}
+
+fn more_problems(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1 => " (and 1 more problem)".into(),
+        n => format!(" (and {n} more problems)"),
+    }
+}
+
+pub fn settings_save_failed(err: &str) -> String {
+    format!("{APP_NAME} could not save its settings:\n{err}")
+}
+
+pub fn startup_failed_toast(err: &str) -> String {
+    format!("{APP_NAME} could not change Run at startup:\n{err}")
+}
+
+pub fn open_failed_toast(what: &str, err: &str) -> String {
+    format!("{APP_NAME} could not open {what}:\n{err}")
+}
+
+pub const SETTINGS_TITLE: &str = "Clipjump Rust Settings";
+pub const ANCHOR_MOUSE: &str = "By the mouse";
+pub const ANCHOR_CARET: &str = "Below the text cursor";
+pub const ANCHOR_FIXED: &str = "At a fixed position";
+
+/// The dialog asks before a lower limit deletes clips.
+pub fn confirm_trim(clips: usize, limit: u32) -> String {
+    let n = clips - limit as usize;
+    let which = if n == 1 { "the oldest clip".to_string() } else { format!("the {n} oldest clips") };
+    format!(
+        "There are {} now. Keeping at most {limit} deletes {which}.\n\nDelete them and save the settings?",
+        clip_count(clips)
+    )
+}
+
+/// A value in the dialog that isn't allowed; `what` names the field.
+pub fn invalid_field(what: &str, err: &str) -> String {
+    format!("{what} {err}.")
+}
+
+pub const FIELD_MAX_CLIPS: &str = "The number of clips to keep";
+pub const FIELD_DELAY: &str = "The preview delay";
+pub const FIELD_X: &str = "The preview's X position";
+pub const FIELD_Y: &str = "The preview's Y position";
+pub const FIELD_IGNORE_APPS: &str = "The list of programs";
 
 pub const ALREADY_RUNNING: &str =
     "Clipjump Rust is already running.\n\nIts icon is in the notification area of the taskbar.";

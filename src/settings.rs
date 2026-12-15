@@ -1,0 +1,643 @@
+//! The settings file, `clipjump-rs.toml` (PLAN.md §6), as one typed struct.
+//!
+//! - **Reading** is by hand over `toml_edit`, key by key: a missing key keeps
+//!   its default, a wrong value is an error that names its line, and an
+//!   unknown key is a warning (a misspelt key name would otherwise be ignored
+//!   without a word).
+//! - **Saving** edits the user's file in place: only values that changed are
+//!   rewritten, and they keep the comment after them, so comments, key order
+//!   and blank lines survive.
+//! - The first run writes `DEFAULT_FILE`, which explains every key.
+//!
+//! Pure apart from `read_file`, `write_file` and `stamp`.
+
+use std::path::Path;
+use std::time::SystemTime;
+
+use toml_edit::{Array, Document, DocumentMut, Item, Table, Value};
+
+use crate::hotkey::Trigger;
+use crate::pastemode;
+
+/// Where the paste-mode preview appears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Anchor {
+    /// Below and right of the mouse pointer, as in the original.
+    Mouse,
+    /// Below the text cursor, or by the mouse where there is none.
+    Caret,
+    /// At `preview_x`, `preview_y`.
+    Fixed,
+}
+
+impl Anchor {
+    pub const ALL: [Anchor; 3] = [Anchor::Mouse, Anchor::Caret, Anchor::Fixed];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Anchor::Mouse => "mouse",
+            Anchor::Caret => "caret",
+            Anchor::Fixed => "fixed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    // [capture]
+    /// Most clips kept in channel 0; 0 = no limit.
+    pub max_clips: u32,
+    pub store_duplicates: bool,
+    pub copy_toast: bool,
+    pub copy_beep: bool,
+    /// Exe file names whose clipboard changes are never recorded.
+    pub ignore_apps: Vec<String>,
+    // [paste_mode]
+    pub trigger: Trigger,
+    pub preserve_position: bool,
+    pub preview_delay_ms: u32,
+    pub preview_anchor: Anchor,
+    /// Screen position of the preview with `Anchor::Fixed`, in pixels.
+    pub preview_x: i32,
+    pub preview_y: i32,
+    // [startup]
+    pub run_at_login: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            max_clips: 0,
+            store_duplicates: false,
+            copy_toast: true,
+            copy_beep: false,
+            // The original Clipjump writes every clip it shows in paste mode to
+            // the clipboard; recording those would copy its history.
+            ignore_apps: vec!["Clipjump.exe".into(), "Clipjump_x64.exe".into()],
+            trigger: Trigger::DEFAULT,
+            preserve_position: true,
+            preview_delay_ms: 0,
+            preview_anchor: Anchor::Mouse,
+            preview_x: 0,
+            preview_y: 0,
+            run_at_login: false,
+        }
+    }
+}
+
+pub const MAX_CLIPS_LIMIT: u32 = 1_000_000;
+pub const MAX_DELAY_MS: u32 = 5000;
+pub const MAX_COORD: i32 = 100_000;
+
+/// Written on the first run. Parses to `Settings::default()` (tested).
+pub const DEFAULT_FILE: &str = r#"# Clipjump Rust settings.
+#
+# Clipjump Rust reloads this file a few seconds after you save it. If a value
+# is wrong, it names the line and keeps the settings it had. Delete a line to
+# get its default back. The Settings dialog (tray menu) changes the same
+# values and keeps your comments.
+
+[capture]
+# The most clips to keep; the oldest are deleted first. 0 = no limit.
+max_clips = 0
+# Record a copy that is identical to the newest clip.
+store_duplicates = false
+# Show "Transferred to Clipjump Rust" by the mouse after each copy.
+copy_toast = true
+# Play a short tone after each copy, even with no Windows sound scheme.
+copy_beep = false
+# Programs whose copies are never recorded, by exe file name. The original
+# Clipjump is listed so that running both doesn't record its paste mode.
+ignore_apps = ["Clipjump.exe", "Clipjump_x64.exe"]
+
+[paste_mode]
+# Hold Ctrl and tap this key to open paste mode: "Ctrl+" and a letter, a
+# digit, F1 to F24 or Insert. C, X, A and 1-9 are paste-mode keys.
+trigger = "Ctrl+V"
+# Start on the clip pasted last, until something new is copied.
+preserve_position = true
+# Milliseconds to wait before showing the preview; 0 = at once.
+preview_delay_ms = 0
+# Where the preview appears: "mouse", "caret" (below the text cursor, or by
+# the mouse where there is none) or "fixed" (at preview_x, preview_y, in
+# screen pixels).
+preview_anchor = "mouse"
+preview_x = 0
+preview_y = 0
+
+[startup]
+# Start Clipjump Rust when you log on to Windows.
+run_at_login = false
+"#;
+
+/// Something wrong in the file, with its line when known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    pub line: Option<usize>,
+    pub message: String,
+}
+
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.line {
+            Some(l) => write!(f, "line {l}: {}", self.message),
+            None => f.write_str(&self.message),
+        }
+    }
+}
+
+/// The result of reading a file.
+#[derive(Debug, Clone)]
+pub struct Loaded {
+    /// The base settings with every valid value from the file applied.
+    pub settings: Settings,
+    /// Values that are wrong; they kept the base value. Sorted by line.
+    pub errors: Vec<Problem>,
+    /// Unknown keys and sections, which are ignored. Sorted by line.
+    pub warnings: Vec<Problem>,
+    /// False if the file isn't valid TOML: then nothing in it was read.
+    pub parsed: bool,
+}
+
+/// One key: where it lives, how to read it into `Settings` (validating) and
+/// how to write it out.
+struct Field {
+    section: &'static str,
+    key: &'static str,
+    /// Err is the end of a sentence that starts with the key name.
+    read: fn(&mut Settings, &Item) -> Result<(), String>,
+    write: fn(&Settings) -> Value,
+}
+
+const SECTIONS: [&str; 3] = ["capture", "paste_mode", "startup"];
+
+const FIELDS: &[Field] = &[
+    Field {
+        section: "capture",
+        key: "max_clips",
+        read: |s, i| int(i, 0, MAX_CLIPS_LIMIT as i64).map(|v| s.max_clips = v as u32),
+        write: |s| Value::from(s.max_clips as i64),
+    },
+    Field {
+        section: "capture",
+        key: "store_duplicates",
+        read: |s, i| boolean(i).map(|v| s.store_duplicates = v),
+        write: |s| Value::from(s.store_duplicates),
+    },
+    Field {
+        section: "capture",
+        key: "copy_toast",
+        read: |s, i| boolean(i).map(|v| s.copy_toast = v),
+        write: |s| Value::from(s.copy_toast),
+    },
+    Field {
+        section: "capture",
+        key: "copy_beep",
+        read: |s, i| boolean(i).map(|v| s.copy_beep = v),
+        write: |s| Value::from(s.copy_beep),
+    },
+    Field {
+        section: "capture",
+        key: "ignore_apps",
+        read: |s, i| {
+            let list = string_list(i)?;
+            for app in &list {
+                check_app_name(app)?;
+            }
+            s.ignore_apps = list;
+            Ok(())
+        },
+        write: |s| Value::Array(s.ignore_apps.iter().map(String::as_str).collect::<Array>()),
+    },
+    Field {
+        section: "paste_mode",
+        key: "trigger",
+        read: |s, i| check_trigger(string(i)?).map(|v| s.trigger = v),
+        write: |s| Value::from(s.trigger.to_string()),
+    },
+    Field {
+        section: "paste_mode",
+        key: "preserve_position",
+        read: |s, i| boolean(i).map(|v| s.preserve_position = v),
+        write: |s| Value::from(s.preserve_position),
+    },
+    Field {
+        section: "paste_mode",
+        key: "preview_delay_ms",
+        read: |s, i| int(i, 0, MAX_DELAY_MS as i64).map(|v| s.preview_delay_ms = v as u32),
+        write: |s| Value::from(s.preview_delay_ms as i64),
+    },
+    Field {
+        section: "paste_mode",
+        key: "preview_anchor",
+        read: |s, i| {
+            let name = string(i)?;
+            s.preview_anchor = Anchor::ALL
+                .into_iter()
+                .find(|a| a.name().eq_ignore_ascii_case(name))
+                .ok_or("must be \"mouse\", \"caret\" or \"fixed\"")?;
+            Ok(())
+        },
+        write: |s| Value::from(s.preview_anchor.name()),
+    },
+    Field {
+        section: "paste_mode",
+        key: "preview_x",
+        read: |s, i| int(i, -MAX_COORD as i64, MAX_COORD as i64).map(|v| s.preview_x = v as i32),
+        write: |s| Value::from(s.preview_x as i64),
+    },
+    Field {
+        section: "paste_mode",
+        key: "preview_y",
+        read: |s, i| int(i, -MAX_COORD as i64, MAX_COORD as i64).map(|v| s.preview_y = v as i32),
+        write: |s| Value::from(s.preview_y as i64),
+    },
+    Field {
+        section: "startup",
+        key: "run_at_login",
+        read: |s, i| boolean(i).map(|v| s.run_at_login = v),
+        write: |s| Value::from(s.run_at_login),
+    },
+];
+
+fn boolean(i: &Item) -> Result<bool, String> {
+    i.as_bool().ok_or_else(|| "must be true or false".into())
+}
+
+fn int(i: &Item, lo: i64, hi: i64) -> Result<i64, String> {
+    i.as_integer().filter(|v| (lo..=hi).contains(v)).ok_or_else(|| format!("must be a whole number from {lo} to {hi}"))
+}
+
+fn string(i: &Item) -> Result<&str, String> {
+    i.as_str().ok_or_else(|| "must be text in quotes".into())
+}
+
+fn string_list(i: &Item) -> Result<Vec<String>, String> {
+    let bad = || "must be a list of names in quotes, such as [\"KeePass.exe\"]".to_string();
+    let a = i.as_array().ok_or_else(bad)?;
+    a.iter().map(|v| v.as_str().map(|s| s.trim().to_string()).ok_or_else(bad)).collect()
+}
+
+/// A program name for `ignore_apps`: an exe file name without a folder.
+pub fn check_app_name(name: &str) -> Result<(), String> {
+    let n = name.trim();
+    if n.len() <= 4 || !n.to_ascii_lowercase().ends_with(".exe") || n.contains(['\\', '/', ':']) {
+        return Err(format!("must hold exe file names without a folder, such as \"KeePass.exe\", not {n:?}"));
+    }
+    Ok(())
+}
+
+/// A trigger that parses and isn't one of the keys paste mode itself uses.
+pub fn check_trigger(s: &str) -> Result<Trigger, String> {
+    let t = Trigger::parse(s)?;
+    if is_paste_mode_key(t.vk) {
+        return Err(format!("can't be Ctrl+{}: {} is a paste-mode key", t.key_name(), t.key_name()));
+    }
+    Ok(t)
+}
+
+/// True for the keys paste mode reacts to (other than the trigger).
+pub fn is_paste_mode_key(vk: u32) -> bool {
+    pastemode::key_for_vk(vk, 0).is_some()
+}
+
+/// 1-based line of a byte offset.
+fn line_of(text: &str, offset: usize) -> usize {
+    text.as_bytes()[..offset.min(text.len())].iter().filter(|&&b| b == b'\n').count() + 1
+}
+
+fn syntax_problem(text: &str, e: &toml_edit::TomlError) -> Problem {
+    let message = e.message().lines().next().unwrap_or("invalid TOML").trim_end().to_string();
+    Problem { line: e.span().map(|s| line_of(text, s.start)), message: format!("not valid TOML ({message})") }
+}
+
+/// Reads `text` over `base`.
+pub fn parse(text: &str, base: &Settings) -> Loaded {
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let mut out = Loaded { settings: base.clone(), errors: Vec::new(), warnings: Vec::new(), parsed: false };
+    let doc = match Document::parse(text) {
+        Ok(d) => d,
+        Err(e) => {
+            out.errors.push(syntax_problem(text, &e));
+            return out;
+        }
+    };
+    out.parsed = true;
+    let at = |span: Option<std::ops::Range<usize>>| span.map(|s| line_of(text, s.start));
+    let root = doc.as_table();
+    for (name, item) in root.iter() {
+        let line = at(root.key(name).and_then(|k| k.span()).or_else(|| item.span()));
+        if !SECTIONS.contains(&name) {
+            out.warnings.push(Problem { line, message: format!("unknown section [{name}] is ignored") });
+            continue;
+        }
+        let Some(table) = item.as_table_like() else {
+            out.errors.push(Problem { line, message: format!("{name} must be a section, [{name}]") });
+            continue;
+        };
+        for (key, value) in table.iter() {
+            let line = at(table.key(key).and_then(|k| k.span()).or_else(|| value.span()));
+            let Some(field) = FIELDS.iter().find(|f| f.section == name && f.key == key) else {
+                out.warnings.push(Problem { line, message: format!("unknown setting {key:?} in [{name}] is ignored") });
+                continue;
+            };
+            if let Err(e) = (field.read)(&mut out.settings, value) {
+                let line = at(value.span()).or(line);
+                out.errors.push(Problem { line, message: format!("{key} {e}") });
+            }
+        }
+    }
+    out.errors.sort_by_key(|p| p.line);
+    out.warnings.sort_by_key(|p| p.line);
+    out
+}
+
+/// `text` (the current file, or "" for none) with `s` written into it. Keys
+/// whose value is already right are left exactly as they are, and a missing
+/// key is added only if its value isn't the default.
+pub fn save(text: &str, s: &Settings) -> Result<String, Problem> {
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let source = if text.trim().is_empty() { DEFAULT_FILE } else { text };
+    let mut doc: DocumentMut = source.parse().map_err(|e| syntax_problem(source, &e))?;
+    let defaults = Settings::default();
+    for f in FIELDS {
+        let value = (f.write)(s);
+        let current = doc.get(f.section).and_then(Item::as_table_like).and_then(|t| t.get(f.key));
+        match current {
+            Some(item) => {
+                let mut probe = s.clone();
+                if (f.read)(&mut probe, item).is_ok() && probe == *s {
+                    continue;
+                }
+            }
+            None if value.to_string() == (f.write)(&defaults).to_string() => continue,
+            None => {}
+        }
+        let root = doc.as_table_mut();
+        if !root.get(f.section).is_some_and(Item::is_table_like) {
+            root.insert(f.section, Item::Table(Table::new()));
+        }
+        let table = root.get_mut(f.section).and_then(Item::as_table_like_mut).expect("just made a table");
+        match table.get_mut(f.key) {
+            // In place, so the key keeps the comment lines above it, and the
+            // value keeps its spacing and the comment after it.
+            Some(old) => {
+                let mut value = value;
+                if let Some(v) = old.as_value() {
+                    *value.decor_mut() = v.decor().clone();
+                }
+                *old = Item::Value(value);
+            }
+            None => {
+                table.insert(f.key, Item::Value(value));
+            }
+        }
+    }
+    Ok(doc.to_string())
+}
+
+/// The file's text; Ok(None) if there is no file.
+pub fn read_file(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| "the file is not UTF-8 text".to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Writes `s` into the file at `path`, keeping its comments. Writes a temporary
+/// file and renames it over the old one, so a failed write leaves the old file.
+pub fn write_file(path: &Path, s: &Settings) -> Result<(), String> {
+    let old = read_file(path)?.unwrap_or_default();
+    let new = save(&old, s).map_err(|p| format!("the settings file has an error ({p}); fix it first"))?;
+    if new == old {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, new).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+/// When the file was last changed, and its size; None if it doesn't exist.
+pub type Stamp = Option<(SystemTime, u64)>;
+
+pub fn stamp(path: &Path) -> Stamp {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load(text: &str) -> Loaded {
+        parse(text, &Settings::default())
+    }
+
+    #[test]
+    fn default_file_is_the_defaults() {
+        let l = load(DEFAULT_FILE);
+        assert_eq!(l.errors, []);
+        assert_eq!(l.warnings, []);
+        assert_eq!(l.settings, Settings::default());
+        // Every key is in it.
+        for f in FIELDS {
+            assert!(DEFAULT_FILE.contains(&format!("\n{} = ", f.key)), "{}", f.key);
+        }
+    }
+
+    #[test]
+    fn missing_keys_keep_their_defaults() {
+        let l = load("");
+        assert_eq!((l.settings, l.errors.len(), l.warnings.len()), (Settings::default(), 0, 0));
+        let l = load("[capture]\nmax_clips = 20\n");
+        assert_eq!(l.settings, Settings { max_clips: 20, ..Settings::default() });
+    }
+
+    #[test]
+    fn reads_every_key() {
+        let text = r#"
+[capture]
+max_clips = 50
+store_duplicates = true
+copy_toast = false
+copy_beep = true
+ignore_apps = ["KeePass.exe", " a.EXE "]
+[paste_mode]
+trigger = "ctrl+b"
+preserve_position = false
+preview_delay_ms = 250
+preview_anchor = "Fixed"
+preview_x = -1900
+preview_y = 40
+[startup]
+run_at_login = true
+"#;
+        let l = load(text);
+        assert_eq!(l.errors, []);
+        let s = l.settings;
+        assert_eq!(
+            s,
+            Settings {
+                max_clips: 50,
+                store_duplicates: true,
+                copy_toast: false,
+                copy_beep: true,
+                ignore_apps: vec!["KeePass.exe".into(), "a.EXE".into()],
+                trigger: Trigger { vk: 0x42 },
+                preserve_position: false,
+                preview_delay_ms: 250,
+                preview_anchor: Anchor::Fixed,
+                preview_x: -1900,
+                preview_y: 40,
+                run_at_login: true,
+            }
+        );
+    }
+
+    #[test]
+    fn wrong_values_are_errors_with_lines_and_keep_the_base() {
+        let text = "[capture]\nmax_clips = \"ten\"\ncopy_toast = false\n\n[paste_mode]\ntrigger = \"Ctrl+X\"\n";
+        let l = load(text);
+        let msgs: Vec<String> = l.errors.iter().map(|p| p.to_string()).collect();
+        assert_eq!(
+            msgs,
+            [
+                "line 2: max_clips must be a whole number from 0 to 1000000",
+                "line 6: trigger can't be Ctrl+X: X is a paste-mode key",
+            ]
+        );
+        // The valid key still applies; the wrong ones keep the base.
+        assert!(!l.settings.copy_toast);
+        assert_eq!(l.settings.max_clips, 0);
+        assert_eq!(l.settings.trigger, Trigger::DEFAULT);
+    }
+
+    #[test]
+    fn value_checks() {
+        let err = |t: &str| load(t).errors.first().map(|p| p.message.clone()).unwrap_or_default();
+        assert!(err("[capture]\nmax_clips = -1").contains("from 0 to"));
+        assert!(err("[capture]\nmax_clips = 1000001").contains("from 0 to"));
+        assert!(err("[capture]\ncopy_beep = 1").contains("true or false"));
+        assert!(err("[capture]\nignore_apps = \"KeePass.exe\"").contains("list"));
+        assert!(err("[capture]\nignore_apps = [\"KeePass\"]").contains("exe file names"));
+        assert!(err("[capture]\nignore_apps = [\"C:\\\\x\\\\a.exe\"]").contains("without a folder"));
+        assert!(err("[paste_mode]\ntrigger = \"Shift+V\"").contains("must be Ctrl and one key"));
+        assert!(err("[paste_mode]\ntrigger = \"Ctrl+5\"").contains("paste-mode key"));
+        assert!(err("[paste_mode]\ntrigger = \"Ctrl+C\"").contains("paste-mode key"));
+        assert!(err("[paste_mode]\npreview_anchor = \"top\"").contains("\"mouse\""));
+        assert!(err("[paste_mode]\npreview_delay_ms = 6000").contains("0 to 5000"));
+        assert!(err("capture = 5").contains("must be a section"));
+        // Inline tables are tables too.
+        assert_eq!(load("capture = { max_clips = 3 }").settings.max_clips, 3);
+        assert_eq!(load("[paste_mode]\ntrigger = \"Ctrl+0\"").settings.trigger.vk, 0x30);
+    }
+
+    #[test]
+    fn syntax_errors_name_the_line() {
+        let l = load("[capture]\nmax_clips = 5\ncopy_toast = tru\n");
+        assert_eq!(l.errors.len(), 1);
+        assert_eq!(l.errors[0].line, Some(3), "{}", l.errors[0]);
+        assert!(l.errors[0].message.starts_with("not valid TOML"), "{}", l.errors[0]);
+        // Nothing from a file that doesn't parse is applied.
+        assert_eq!(l.settings.max_clips, 0);
+        assert!(!l.parsed);
+        assert!(load("").parsed);
+        let l = load("[capture\n");
+        assert_eq!(l.errors[0].line, Some(1), "{}", l.errors[0]);
+    }
+
+    #[test]
+    fn unknown_keys_and_sections_are_warnings() {
+        let l = load("[capture]\nmax_clip = 5\n\n[colours]\nx = 1\n");
+        assert_eq!(l.errors, []);
+        let msgs: Vec<String> = l.warnings.iter().map(|p| p.to_string()).collect();
+        assert_eq!(
+            msgs,
+            [
+                "line 2: unknown setting \"max_clip\" in [capture] is ignored",
+                "line 4: unknown section [colours] is ignored"
+            ]
+        );
+    }
+
+    #[test]
+    fn bom_is_skipped() {
+        assert_eq!(load("\u{FEFF}[capture]\nmax_clips = 7\n").settings.max_clips, 7);
+    }
+
+    #[test]
+    fn save_keeps_comments_order_and_untouched_values() {
+        let text = "# mine\n[paste_mode]\n# the key\ntrigger = \"ctrl+v\"   # lower case on purpose\n\n[capture]\nmax_clips = 0 # none\ncopy_toast = true\n";
+        // Nothing changed: the file is left byte for byte.
+        let s = load(text).settings;
+        assert_eq!(save(text, &s).unwrap(), text);
+
+        let s = Settings { trigger: Trigger { vk: 0x42 }, max_clips: 25, ..s };
+        let out = save(text, &s).unwrap();
+        assert!(
+            out.starts_with("# mine\n[paste_mode]\n# the key\ntrigger = \"Ctrl+B\"   # lower case on purpose\n"),
+            "{out}"
+        );
+        assert_eq!(out.lines().count(), text.lines().count(), "no other key added:\n{out}");
+        assert!(out.contains("max_clips = 25 # none\ncopy_toast = true\n"), "{out}");
+        // It reads back as `s`.
+        let back = load(&out);
+        assert_eq!((back.errors.len(), back.warnings.len()), (0, 0), "{out}");
+        assert_eq!(back.settings, s);
+    }
+
+    #[test]
+    fn save_fixes_wrong_values_and_missing_sections() {
+        let text = "[capture]\nmax_clips = \"lots\"  # oops\n";
+        let s = Settings::default();
+        let out = save(text, &s).unwrap();
+        assert_eq!(out, "[capture]\nmax_clips = 0  # oops\n");
+        assert_eq!(load(&out).settings, s);
+        // A missing section is added for a value that isn't the default.
+        let out = save(text, &Settings { run_at_login: true, ..s.clone() }).unwrap();
+        assert!(out.ends_with("\n[startup]\nrun_at_login = true\n"), "{out}");
+        // A non-table section is replaced.
+        let out = save("startup = 1\n", &Settings { run_at_login: true, ..s.clone() }).unwrap();
+        assert!(load(&out).settings.run_at_login, "{out}");
+    }
+
+    #[test]
+    fn save_into_nothing_writes_the_commented_default() {
+        let s = Settings { run_at_login: true, ..Settings::default() };
+        let out = save("", &s).unwrap();
+        assert!(out.starts_with("# Clipjump Rust settings."));
+        assert!(out.contains("# Start Clipjump Rust when you log on to Windows.\nrun_at_login = true\n"), "{out}");
+        assert_eq!(save("  \n", &Settings::default()).unwrap(), DEFAULT_FILE);
+    }
+
+    #[test]
+    fn save_refuses_a_file_that_does_not_parse() {
+        let e = save("[capture\n", &Settings::default()).unwrap_err();
+        assert_eq!(e.line, Some(1));
+    }
+
+    #[test]
+    fn file_round_trip() {
+        let dir = std::env::temp_dir().join(format!("clipjump-rs-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("clipjump-rs.toml");
+        assert_eq!(read_file(&path), Ok(None));
+        assert_eq!(stamp(&path), None);
+        let s = Settings { max_clips: 9, ..Settings::default() };
+        write_file(&path, &s).unwrap();
+        let text = read_file(&path).unwrap().unwrap();
+        assert_eq!(load(&text).settings, s);
+        assert!(stamp(&path).is_some());
+        assert!(!dir.join("clipjump-rs.toml.tmp").exists());
+        std::fs::write(&path, [0xFF, 0xFE, 0x00]).unwrap();
+        assert!(read_file(&path).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

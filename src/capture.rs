@@ -37,12 +37,6 @@ pub const DROPEFFECT_COPY: u32 = 1;
 /// How many characters of text a `ClipMeta` keeps for previews.
 pub const PREVIEW_CHARS: usize = 300;
 
-/// Clipboard owners whose changes are never recorded, by exe file name
-/// (case-insensitive). The original Clipjump writes every clip it shows in
-/// paste mode to the clipboard, so recording those would copy its history.
-/// Becomes a setting in M4.
-pub const DEFAULT_IGNORE_EXES: &[&str] = &["Clipjump.exe", "Clipjump_x64.exe"];
-
 /// This session's ids of the registered formats we look for; 0 = unknown.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Registered {
@@ -75,7 +69,9 @@ pub struct Ctx<'a> {
     pub our_pid: u32,
     /// The sequence number of the last change we handled, or 0.
     pub last_seq: u32,
-    pub ignore_exes: &'a [&'a str],
+    /// Clipboard owners whose changes are never recorded, by exe file name
+    /// (case-insensitive): the `ignore_apps` setting.
+    pub ignore_exes: &'a [String],
 }
 
 /// Why a change wasn't recorded.
@@ -350,15 +346,21 @@ impl Fnv128 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const ME: u32 = 4242;
     const PNG_ID: u32 = 0xC123;
     const HTML_ID: u32 = 0xC124;
 
+    /// The default `ignore_apps`.
+    pub fn default_ignore() -> &'static [String] {
+        static V: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        V.get_or_init(|| crate::settings::Settings::default().ignore_apps)
+    }
+
     fn ctx() -> Ctx<'static> {
-        Ctx { own_seq: 0, our_pid: ME, last_seq: 0, ignore_exes: DEFAULT_IGNORE_EXES }
+        Ctx { own_seq: 0, our_pid: ME, last_seq: 0, ignore_exes: default_ignore() }
     }
 
     fn header(formats: &[u32]) -> Header {

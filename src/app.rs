@@ -14,6 +14,10 @@
 //! Paste mode (PLAN.md §1.2, §5.4): the keyboard hook posts `WM_APP_HOOK`.
 //! Browsing never touches the clipboard; the chosen clip is written once, when
 //! Ctrl is released, and only if the clipboard doesn't already hold it.
+//!
+//! Settings (PLAN.md §6): loaded at start, from the Settings dialog, and again
+//! whenever the file changes (a timer compares its time stamp). A file with an
+//! error is not applied: the settings in effect stay, and a toast names the line.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -21,18 +25,20 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::DataExchange::{AddClipboardFormatListener, RemoveClipboardFormatListener};
+use windows::Win32::System::Diagnostics::Debug::Beep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::{
     NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
 };
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_CONTROL};
-use windows::Win32::UI::Shell::NIN_SELECT;
+use windows::Win32::UI::Shell::{NIN_SELECT, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
     GetMessageW, KillTimer, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
-    SetTimer, TranslateMessage, WM_APP, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK,
-    WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    SW_SHOWNORMAL, SetTimer, TranslateMessage, WM_APP, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY,
+    WM_LBUTTONDBLCLK, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP, WTS_SESSION_LOCK,
+    WTS_SESSION_UNLOCK,
 };
 use windows::core::{Error, PCWSTR, w};
 
@@ -40,13 +46,16 @@ use crate::clipboard::{self, Offered};
 use crate::hook::{self, EV_KEY, EV_RELEASE, EV_TRIGGER, Hook};
 use crate::imaging::{self, Pixels};
 use crate::model::{ClipMeta, DEFAULT_CHANNEL, Kind};
-use crate::pastemode::{Action, Entry, Outcome, PasteMode, VK_V, View, key_for_vk};
-use crate::paths::Paths;
-use crate::popup::{self, Block, Item, Popup};
+use crate::pastemode::{Action, Entry, Outcome, PasteMode, View, key_for_vk};
+use crate::paths::{Mode, Paths};
+use crate::popup::{self, Anchor, Block, Item, Popup};
+use crate::settings::{self, Settings, Stamp};
+use crate::settings_dlg::{self, Choice};
 use crate::store::Store;
-use crate::tray::{Command, Tray};
-use crate::worker::{Event, Worker};
-use crate::{about, capture, dlog, foreground, paste, strings};
+use crate::tray::{Command, MenuState, Tray};
+use crate::wide::to_wide;
+use crate::worker::{self, Event, Worker};
+use crate::{about, capture, caret, dlog, foreground, paste, startup, strings};
 
 pub const CLASS_NAME: PCWSTR = w!("clipjump-rs.main");
 pub const WM_APP_TRAY: u32 = WM_APP + 1;
@@ -81,9 +90,12 @@ const WATCHDOG_MS: u32 = 2000;
 /// means the hook missed keys.
 const WATCHDOG_LAG_MS: i32 = 500;
 const WATCHDOG_MIN_INTERVAL_MS: u32 = 10_000;
-
-/// PreserveClipPos. Becomes a setting in M4.
-const PRESERVE_POSITION: bool = true;
+/// Checks whether the settings file was changed (PLAN.md §4: a timer instead
+/// of a watcher thread).
+const TIMER_SETTINGS_POLL: usize = 6;
+const SETTINGS_POLL_MS: u32 = 2000;
+/// `preview_delay_ms`: shows the paste-mode preview late.
+const TIMER_PREVIEW_DELAY: usize = 7;
 
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
@@ -101,6 +113,12 @@ struct App {
     tray: Tray,
     tray_retries: u32,
     about_open: bool,
+    settings: Settings,
+    /// The settings file as last read or written, to notice changes.
+    settings_stamp: Stamp,
+    /// Off after "Disable" in the tray menu: nothing is recorded and the
+    /// trigger passes through.
+    enabled: bool,
     channel_name: String,
     /// Channel 0, newest first.
     clips: Vec<ClipMeta>,
@@ -110,6 +128,12 @@ struct App {
     session_notify: bool,
     locked: bool,
     pm: PasteMode,
+    /// Where this paste mode's preview goes, fixed when it opens.
+    pm_anchor: Anchor,
+    /// The latest view, and whether the preview is showing yet
+    /// (`preview_delay_ms`).
+    pm_view: Option<View>,
+    pm_shown: bool,
     /// The clipboard sequence number at which the clipboard was last known to
     /// hold a recorded clip (`synced_clip`) or nothing. Any other sequence
     /// number means it holds something unrecorded.
@@ -130,7 +154,12 @@ struct App {
 
 impl App {
     fn update_tip(&mut self) {
-        self.tray.set_tip(strings::tray_tip(&self.channel_name, self.clips.len()));
+        let tip = if self.enabled {
+            strings::tray_tip(&self.channel_name, self.clips.len())
+        } else {
+            strings::tray_tip_disabled(&self.channel_name, self.clips.len())
+        };
+        self.tray.set_tip(tip);
     }
 
     fn show_toast(&mut self, hwnd: HWND, text: &str, ms: u32) {
@@ -156,14 +185,22 @@ impl App {
                 let live = clipboard::sequence_number() != self.synced_seq && clipboard::offered() != Offered::Nothing;
                 let view = self.pm.start(self.clips.len(), live);
                 dlog!("paste mode: open on {:?} of {} clips", view.entry, self.clips.len());
-                self.show_preview(view);
-                unsafe { SetTimer(Some(hwnd), TIMER_PM_POLL, PM_POLL_MS, None) };
+                self.pm_anchor = self.preview_anchor();
+                let delay = self.settings.preview_delay_ms;
+                self.pm_shown = delay == 0;
+                self.present(view);
+                unsafe {
+                    SetTimer(Some(hwnd), TIMER_PM_POLL, PM_POLL_MS, None);
+                    if delay > 0 {
+                        SetTimer(Some(hwnd), TIMER_PREVIEW_DELAY, delay, None);
+                    }
+                }
             }
             EV_KEY => {
-                if let Some(key) = key_for_vk(arg as u32, VK_V)
+                if let Some(key) = key_for_vk(arg as u32, self.settings.trigger.vk)
                     && let Some(view) = self.pm.key(key)
                 {
-                    self.show_preview(view);
+                    self.present(view);
                 }
             }
             EV_RELEASE => {
@@ -190,13 +227,34 @@ impl App {
     }
 
     fn end_pm(&mut self, hwnd: HWND) {
+        self.pm_view = None;
+        self.pm_shown = false;
         unsafe {
             let _ = KillTimer(Some(hwnd), TIMER_PM_POLL);
+            let _ = KillTimer(Some(hwnd), TIMER_PREVIEW_DELAY);
             // Worker events were held back while paste mode was open.
             let _ = PostMessageW(Some(hwnd), WM_APP_WORKER, WPARAM(0), LPARAM(0));
         }
         if let Some(p) = &self.preview {
             p.hide();
+        }
+    }
+
+    /// Where the preview goes, per `preview_anchor`.
+    fn preview_anchor(&self) -> Anchor {
+        let s = &self.settings;
+        match s.preview_anchor {
+            settings::Anchor::Mouse => Anchor::Mouse(cursor_pos()),
+            settings::Anchor::Caret => caret::rect().map_or_else(|| Anchor::Mouse(cursor_pos()), Anchor::Caret),
+            settings::Anchor::Fixed => Anchor::Fixed(POINT { x: s.preview_x, y: s.preview_y }),
+        }
+    }
+
+    /// Shows a view, or keeps it for when the preview delay is over.
+    fn present(&mut self, v: View) {
+        self.pm_view = Some(v);
+        if self.pm_shown {
+            self.show_preview(v);
         }
     }
 
@@ -276,8 +334,9 @@ impl App {
                 }
             }
         }
+        let anchor = self.pm_anchor;
         if let Some(p) = self.preview.as_mut() {
-            p.show(&items, cursor_pos());
+            p.show(&items, anchor);
         }
     }
 
@@ -366,6 +425,120 @@ impl App {
         self.update_tip();
     }
 
+    /// Clips the worker deleted to stay within `max_clips`.
+    fn removed(&mut self, ids: &[i64]) {
+        self.clips.retain(|c| !ids.contains(&c.id));
+        if matches!(self.thumb, Some((id, _)) if ids.contains(&id)) {
+            self.thumb = None;
+        }
+        if self.synced_clip.is_some_and(|id| ids.contains(&id)) {
+            self.synced_clip = None;
+        }
+        self.update_tip();
+    }
+
+    /// Makes `new` the settings in effect. `first`: at startup, when every
+    /// part is applied even if unchanged.
+    fn apply_settings(&mut self, hwnd: HWND, new: Settings, first: bool) {
+        let old = std::mem::replace(&mut self.settings, new);
+        let s = &self.settings;
+        hook::set_trigger(s.trigger.vk);
+        self.pm.set_preserve(s.preserve_position);
+        let config = |s: &Settings| worker::Config {
+            max_clips: s.max_clips,
+            store_duplicates: s.store_duplicates,
+            ignore_apps: s.ignore_apps.clone(),
+        };
+        if first || config(&old) != config(s) {
+            self.worker.configure(config(s));
+        }
+        if first || old.run_at_login != s.run_at_login {
+            let exe = std::env::current_exe().map_err(|e| e.to_string());
+            let data = (self.paths.mode == Mode::Override).then_some(self.paths.root.as_path());
+            if let Err(e) = exe.and_then(|exe| startup::apply(s.run_at_login, &exe, data)) {
+                dlog!("run at startup: {e}");
+                self.show_toast(hwnd, &strings::startup_failed_toast(&e), ERROR_TOAST_MS);
+            }
+        }
+        let s = &self.settings;
+        dlog!(
+            "settings: trigger {}, max_clips {}, duplicates {}, toast {}, beep {}, ignore {}, preserve {}, \
+             anchor {}, delay {} ms, run at login {}",
+            s.trigger,
+            s.max_clips,
+            s.store_duplicates,
+            s.copy_toast,
+            s.copy_beep,
+            s.ignore_apps.join(","),
+            s.preserve_position,
+            s.preview_anchor.name(),
+            s.preview_delay_ms,
+            s.run_at_login
+        );
+    }
+
+    /// Reads the settings file again and applies it if it has no errors.
+    /// `quiet`: no toast when all is well (the file wasn't touched).
+    fn reload_settings(&mut self, hwnd: HWND, quiet: bool) {
+        let path = self.paths.settings_file();
+        self.settings_stamp = settings::stamp(&path);
+        let text = match settings::read_file(&path) {
+            Ok(t) => t.unwrap_or_default(),
+            Err(e) => {
+                dlog!("settings: {e}");
+                let msg = strings::settings_rejected_toast(&e, 0);
+                self.show_toast(hwnd, &msg, ERROR_TOAST_MS);
+                return;
+            }
+        };
+        // A key that is gone gets its default back.
+        let loaded = settings::parse(&text, &Settings::default());
+        for p in loaded.warnings.iter().chain(&loaded.errors) {
+            dlog!("settings file, {p}");
+        }
+        if let Some(first) = loaded.errors.first() {
+            let msg = strings::settings_rejected_toast(&first.to_string(), loaded.errors.len() - 1);
+            self.show_toast(hwnd, &msg, ERROR_TOAST_MS);
+            return;
+        }
+        self.apply_settings(hwnd, loaded.settings, false);
+        match loaded.warnings.first() {
+            Some(w) => {
+                let msg = strings::settings_warning_toast(&w.to_string(), loaded.warnings.len() - 1);
+                self.show_toast(hwnd, &format!("{}\n{msg}", strings::TOAST_SETTINGS_RELOADED), ERROR_TOAST_MS);
+            }
+            None if !quiet => self.show_toast(hwnd, strings::TOAST_SETTINGS_RELOADED, TOAST_MS * 2),
+            None => {}
+        }
+    }
+
+    /// Saves `new` to the file (keeping its comments) and applies it.
+    fn save_settings(&mut self, hwnd: HWND, new: Settings) {
+        let path = self.paths.settings_file();
+        if let Err(e) = settings::write_file(&path, &new) {
+            dlog!("settings: cannot save: {e}");
+            self.show_toast(hwnd, &strings::settings_save_failed(&e), ERROR_TOAST_MS);
+        }
+        // Our own write isn't a change to reload.
+        self.settings_stamp = settings::stamp(&path);
+        self.apply_settings(hwnd, new, false);
+    }
+
+    fn set_enabled(&mut self, hwnd: HWND, on: bool) {
+        if on == self.enabled {
+            return;
+        }
+        if !on {
+            self.abort_pm(hwnd, "disabled");
+        }
+        self.enabled = on;
+        hook::set_enabled(on);
+        self.tray.set_disabled(!on);
+        self.update_tip();
+        dlog!("{}", if on { "enabled" } else { "disabled" });
+        self.show_toast(hwnd, if on { strings::TOAST_ENABLED } else { strings::TOAST_DISABLED }, ERROR_TOAST_MS);
+    }
+
     fn check_watchdog(&mut self) {
         let Some(hook) = &self.hook else { return };
         let mut lii = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
@@ -428,6 +601,7 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
     let channel_name = store.channel_name(DEFAULT_CHANNEL).unwrap_or_else(|_| "Default".into());
     let clips = store.list_channel(DEFAULT_CHANNEL).map_err(|e| format!("cannot read the clips: {e}"))?;
     dlog!("{} clips in {{{channel_name}}}", clips.len());
+    let (settings, settings_stamp, settings_note) = load_settings(&paths);
     unsafe {
         // A single-threaded apartment, as UI threads should be: WIC (previews)
         // and the shell (links in About) use COM here.
@@ -491,6 +665,7 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
         if !tray.add() {
             SetTimer(Some(hwnd), TIMER_TRAY_RETRY, TRAY_RETRY_MS, None);
         }
+        SetTimer(Some(hwnd), TIMER_SETTINGS_POLL, SETTINGS_POLL_MS, None);
 
         let listening = match AddClipboardFormatListener(hwnd) {
             Ok(()) => true,
@@ -504,6 +679,7 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
             .is_ok();
 
         let fg_watch = foreground::Watch::start();
+        hook::set_trigger(settings.trigger.vk);
         let hook = Hook::start(hwnd, WM_APP_HOOK).inspect_err(|e| dlog!("{e}"));
         let hook_error = hook.as_ref().err().cloned();
         if hook.is_ok() {
@@ -517,6 +693,9 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
                 tray,
                 tray_retries: 0,
                 about_open: false,
+                settings: settings.clone(),
+                settings_stamp,
+                enabled: true,
                 channel_name,
                 clips,
                 toast,
@@ -524,7 +703,10 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
                 listening,
                 session_notify,
                 locked: false,
-                pm: PasteMode::new(PRESERVE_POSITION),
+                pm: PasteMode::new(settings.preserve_position),
+                pm_anchor: Anchor::Mouse(POINT::default()),
+                pm_view: None,
+                pm_shown: false,
                 synced_seq: 0,
                 synced_clip: None,
                 reader: None,
@@ -535,9 +717,16 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
                 worker,
             })
         });
-        if let Some(e) = hook_error {
-            with_app(|a| a.show_toast(hwnd, &format!("{e}\nPaste mode is off."), ERROR_TOAST_MS));
-        }
+        with_app(|a| {
+            // The worker gets its settings before anything is captured.
+            a.apply_settings(hwnd, settings, true);
+            if let Some(note) = &settings_note {
+                a.show_toast(hwnd, note, ERROR_TOAST_MS);
+            }
+            if let Some(e) = &hook_error {
+                a.show_toast(hwnd, &format!("{e}\nPaste mode is off."), ERROR_TOAST_MS);
+            }
+        });
         dlog!("window created; watching the clipboard; entering message loop");
 
         let mut msg = MSG::default();
@@ -565,7 +754,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     match msg {
         WM_CLIPBOARDUPDATE => {
             // Restarting the timer collapses a burst of changes into one read.
-            unsafe { SetTimer(Some(hwnd), TIMER_CAPTURE, CAPTURE_DELAY_MS, None) };
+            if with_app(|a| a.enabled).unwrap_or(true) {
+                unsafe { SetTimer(Some(hwnd), TIMER_CAPTURE, CAPTURE_DELAY_MS, None) };
+            }
             LRESULT(0)
         }
         WM_APP_HOOK => {
@@ -675,6 +866,27 @@ fn on_timer(hwnd: HWND, id: usize) {
         TIMER_WATCHDOG => {
             with_app(|a| a.check_watchdog());
         }
+        TIMER_SETTINGS_POLL => {
+            with_app(|a| {
+                if settings::stamp(&a.paths.settings_file()) != a.settings_stamp {
+                    dlog!("the settings file changed; reloading it");
+                    a.reload_settings(hwnd, false);
+                }
+            });
+        }
+        TIMER_PREVIEW_DELAY => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_PREVIEW_DELAY);
+            }
+            with_app(|a| {
+                if a.pm.is_active() {
+                    a.pm_shown = true;
+                    if let Some(v) = a.pm_view {
+                        a.show_preview(v);
+                    }
+                }
+            });
+        }
         TIMER_TRAY_RETRY => {
             let done = with_app(|a| {
                 a.tray_retries += 1;
@@ -708,10 +920,16 @@ fn on_worker(hwnd: HWND) {
                     a.clips.insert(0, meta);
                     a.pm.clip_added();
                     a.update_tip();
-                    let text = strings::copied_toast(&a.channel_name);
-                    a.show_toast(hwnd, &text, TOAST_MS);
+                    if a.settings.copy_toast {
+                        let text = strings::copied_toast(&a.channel_name);
+                        a.show_toast(hwnd, &text, TOAST_MS);
+                    }
+                    if a.settings.copy_beep {
+                        copy_beep();
+                    }
                 }
                 Event::Synced { seq, clip } => a.sync(seq, clip),
+                Event::Removed(ids) => a.removed(&ids),
                 Event::Failed(e) => a.show_toast(hwnd, &strings::save_failed_toast(&e), ERROR_TOAST_MS),
             }
         }
@@ -725,7 +943,8 @@ fn on_tray(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
     let pt = POINT { x: (wparam.0 & 0xFFFF) as u16 as i16 as i32, y: ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32 };
     match event {
         WM_CONTEXTMENU => {
-            if let Some(cmd) = Tray::show_menu(hwnd, pt) {
+            let state = with_app(|a| MenuState { enabled: a.enabled, run_at_login: a.settings.run_at_login });
+            if let Some(cmd) = state.and_then(|state| Tray::show_menu(hwnd, pt, state)) {
                 run_command(hwnd, cmd);
             }
         }
@@ -752,8 +971,115 @@ fn run_command(hwnd: HWND, cmd: Command) {
                 with_app(|a| a.about_open = false);
             }
         }
+        Command::Settings => {
+            if settings_dlg::focus_if_open() {
+                return;
+            }
+            let Some((hinst, current, clips)) = with_app(|a| (a.hinst, a.settings.clone(), a.clips.len())) else {
+                return;
+            };
+            match settings_dlg::show(hinst, &current, clips) {
+                Choice::Cancel => {}
+                Choice::Save(new) => {
+                    with_app(|a| a.save_settings(hwnd, new));
+                }
+                Choice::EditFile => run_command(hwnd, Command::EditSettingsFile),
+            }
+        }
+        Command::EditSettingsFile => {
+            let path = with_app(|a| {
+                let path = a.paths.settings_file();
+                if !path.exists() {
+                    let current = a.settings.clone();
+                    a.save_settings(hwnd, current);
+                }
+                path
+            });
+            // Notepad, as the original's "Advanced" link did: whatever is
+            // registered for .toml may not be a text editor. Outside the app
+            // state: the shell can run a message loop.
+            if let Some(path) = path
+                && let Err(e) = shell_open(w!("notepad.exe"), Some(&format!("\"{}\"", path.display())))
+            {
+                with_app(|a| a.show_toast(hwnd, &strings::open_failed_toast("the settings file", &e), ERROR_TOAST_MS));
+            }
+        }
+        Command::ReloadSettings => {
+            with_app(|a| a.reload_settings(hwnd, false));
+        }
+        Command::OpenDataFolder => {
+            if let Some(dir) = with_app(|a| a.paths.data_dir()) {
+                let _ = std::fs::create_dir_all(&dir);
+                let wide = to_wide(&dir.to_string_lossy());
+                if let Err(e) = shell_open(PCWSTR(wide.as_ptr()), None) {
+                    with_app(|a| {
+                        a.show_toast(hwnd, &strings::open_failed_toast("the data folder", &e), ERROR_TOAST_MS)
+                    });
+                }
+            }
+        }
+        Command::RunAtStartup => {
+            with_app(|a| {
+                let new = Settings { run_at_login: !a.settings.run_at_login, ..a.settings.clone() };
+                a.save_settings(hwnd, new);
+            });
+        }
+        Command::ToggleEnabled => {
+            with_app(|a| a.set_enabled(hwnd, !a.enabled));
+        }
         Command::Exit => unsafe {
             let _ = DestroyWindow(hwnd);
         },
     }
+}
+
+/// Plays the copy tone of the original Clipjump (AHK `SoundBeep, 1500, 150`).
+/// `Beep` plays through the sound card whatever the sound scheme, unlike
+/// `MessageBeep`, which is silent under "No Sounds". It blocks for the
+/// tone's length, so it runs on a thread of its own.
+fn copy_beep() {
+    let _ = std::thread::Builder::new().name("beep".into()).spawn(|| unsafe {
+        let _ = Beep(1500, 150);
+    });
+}
+
+/// Opens `file` (a program, folder or document) with the shell.
+fn shell_open(file: PCWSTR, params: Option<&str>) -> Result<(), String> {
+    let params = params.map(to_wide);
+    let p = params.as_ref().map_or(PCWSTR::null(), |w| PCWSTR(w.as_ptr()));
+    let r = unsafe { ShellExecuteW(None, w!("open"), file, p, PCWSTR::null(), SW_SHOWNORMAL) };
+    // Values above 32 mean success.
+    if r.0 as usize > 32 { Ok(()) } else { Err(Error::from_thread().message()) }
+}
+
+/// The settings at startup. Writes the commented default file on the first
+/// run. With errors in the file, the wrong values keep their defaults; the
+/// third value is a note to show about that, or about unknown keys.
+fn load_settings(paths: &Paths) -> (Settings, Stamp, Option<String>) {
+    let path = paths.settings_file();
+    let defaults = Settings::default();
+    let text = match settings::read_file(&path) {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            match settings::write_file(&path, &defaults) {
+                Ok(()) => dlog!("settings: wrote the default file {}", path.display()),
+                Err(e) => dlog!("settings: cannot write the default file {}: {e}", path.display()),
+            }
+            return (defaults, settings::stamp(&path), None);
+        }
+        Err(e) => {
+            dlog!("settings: {e}");
+            return (defaults, settings::stamp(&path), Some(strings::settings_defaults_toast(&e, 0, true)));
+        }
+    };
+    let loaded = settings::parse(&text, &defaults);
+    for p in loaded.errors.iter().chain(&loaded.warnings) {
+        dlog!("settings file, {p}");
+    }
+    let note = match (loaded.errors.first(), loaded.warnings.first()) {
+        (Some(e), _) => Some(strings::settings_defaults_toast(&e.to_string(), loaded.errors.len() - 1, !loaded.parsed)),
+        (None, Some(w)) => Some(strings::settings_warning_toast(&w.to_string(), loaded.warnings.len() - 1)),
+        (None, None) => None,
+    };
+    (loaded.settings, settings::stamp(&path), note)
 }

@@ -4,6 +4,24 @@ All notable changes to Clipjump Rust are listed here, newest first. The format f
 
 ## [Unreleased]
 
+### M4: settings and tray (2026-12-15)
+
+#### Added
+- **Settings file** `clipjump-rs.toml`, next to the data. The first start writes it with a comment explaining every setting. Clipjump Rust reloads it a few seconds after you save it. If a value is wrong, a note names the line and the settings in effect stay; a misspelt setting name gets a note too.
+- **Settings dialog** (tray menu > Settings...). Saving from it keeps your comments in the file. It asks before a lower clip limit deletes clips.
+- **Tray menu:** Settings, Edit settings file (opens it in Notepad), Reload settings, Open data folder, Run at startup, Disable, About, Exit.
+- **Disable** stops recording copies and leaves Ctrl+V alone until you choose it again. The tray icon turns grey and its tooltip says "(disabled)".
+- **Run at startup** starts Clipjump Rust when you log on. A copy that was moved starts from its new folder.
+- **Settings:**
+  - `max_clips`: the most clips to keep; the oldest are deleted first (no limit by default).
+  - `store_duplicates`: record a copy identical to the newest clip.
+  - `copy_toast` and `copy_beep`: the note and a short tone after each copy. The tone is the original's 1500 Hz beep, and it plays even with no Windows sound scheme.
+  - `ignore_apps`: programs whose copies are never recorded. It lists the original Clipjump by default, as before.
+  - `trigger`: the key that opens paste mode with Ctrl, such as "Ctrl+B" instead of Ctrl+V. It takes effect at once.
+  - `preserve_position`: start paste mode on the clip pasted last (on by default, as before).
+  - `preview_anchor`: show the preview by the mouse, below the text cursor, or at a fixed position (`preview_x`, `preview_y`).
+  - `preview_delay_ms`: wait before showing the preview.
+
 ### M3: images, files and rich text (2026-12-15)
 
 #### Added

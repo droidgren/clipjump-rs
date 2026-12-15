@@ -5,7 +5,7 @@
 //! process when we aren't elevated (UIPI). If paste mode opened there, the
 //! final Ctrl+V would be lost. So whenever the foreground window changes, its
 //! process is checked here and the hook is told to pass Ctrl+V through.
-//! Ignore lists (M4/M8) will hook in here as well.
+//! Ignoring Ctrl+V in chosen windows (M8) will hook in here as well.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

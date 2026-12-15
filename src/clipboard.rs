@@ -396,10 +396,10 @@ pub fn sequence_number() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capture::DEFAULT_IGNORE_EXES;
+    use crate::capture::tests::default_ignore;
 
     fn ctx() -> Ctx<'static> {
-        Ctx { own_seq: own_seq(), our_pid: 1, last_seq: 0, ignore_exes: DEFAULT_IGNORE_EXES }
+        Ctx { own_seq: own_seq(), our_pid: 1, last_seq: 0, ignore_exes: default_ignore() }
     }
 
     /// Saves the clipboard text and puts it back afterwards.

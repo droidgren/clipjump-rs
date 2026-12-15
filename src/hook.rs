@@ -6,8 +6,10 @@
 //! (UI thread) does the real work.
 //!
 //! What it does:
-//! - **Trigger.** V pressed with Ctrl held, and no Shift, Alt or Win: opens
-//!   paste mode. The V is swallowed. AltGr (Ctrl+RAlt) never triggers.
+//! - **Trigger.** The trigger key (V, or the `trigger` setting) pressed with
+//!   Ctrl held, and no Shift, Alt or Win: opens paste mode. The key is
+//!   swallowed. AltGr (Ctrl+RAlt) never triggers. Nothing triggers while the
+//!   app is disabled.
 //! - **In paste mode.** The paste-mode keys (`pastemode::key_for_vk`) are
 //!   swallowed and sent to the app. Other keys pass through.
 //! - **Release.** When the last Ctrl key goes up, paste mode ends. Modifier
@@ -58,6 +60,8 @@ static MODE: AtomicU8 = AtomicU8::new(MODE_IDLE);
 static TRIGGER_VK: AtomicU32 = AtomicU32::new(VK_V);
 /// The foreground window can't receive our paste (elevated): let Ctrl+V through.
 static PASSTHROUGH: AtomicBool = AtomicBool::new(false);
+/// Off while Clipjump Rust is disabled (tray menu): the trigger passes through.
+static ENABLED: AtomicBool = AtomicBool::new(true);
 static NOTIFY_HWND: AtomicIsize = AtomicIsize::new(0);
 static NOTIFY_MSG: AtomicU32 = AtomicU32::new(0);
 /// `KBDLLHOOKSTRUCT::time` of the last event the hook saw (watchdog).
@@ -100,6 +104,15 @@ pub fn set_passthrough(on: bool) {
 
 pub fn passthrough() -> bool {
     PASSTHROUGH.load(Ordering::Relaxed)
+}
+
+pub fn set_enabled(on: bool) {
+    ENABLED.store(on, Ordering::Relaxed);
+}
+
+/// The key that opens paste mode with Ctrl (the `trigger` setting).
+pub fn set_trigger(vk: u32) {
+    TRIGGER_VK.store(vk, Ordering::Relaxed);
 }
 
 pub fn last_event_time() -> u32 {
@@ -154,6 +167,7 @@ fn handle(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                 return false;
             }
             if vk == trigger
+                && ENABLED.load(Ordering::Relaxed)
                 && !PASSTHROUGH.load(Ordering::Relaxed)
                 && down(VK_CONTROL.0)
                 && !down(VK_MENU.0)

@@ -11,14 +11,25 @@ use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
-use crate::capture::{self, Ctx, DEFAULT_IGNORE_EXES, Header, ImageClip, Skip};
+use crate::capture::{self, Ctx, Header, ImageClip, Skip};
 use crate::clipboard::{self, Read};
 use crate::dlog;
 use crate::imaging::{self, Pixels};
 use crate::model::{ClipMeta, DEFAULT_CHANNEL, Hash, Kind, NewClip};
 use crate::store::Store;
 
+/// The settings the worker uses (the `[capture]` section).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Config {
+    /// Most clips kept in channel 0; 0 = no limit.
+    pub max_clips: u32,
+    pub store_duplicates: bool,
+    pub ignore_apps: Vec<String>,
+}
+
 enum Job {
+    /// New settings; also trims the channel to the new limit.
+    Configure(Config),
     /// Read the clipboard and record it.
     Capture,
     /// Read the clipboard only to learn whether it holds the newest clip.
@@ -39,6 +50,8 @@ pub enum Event {
         seq: u32,
         clip: Option<i64>,
     },
+    /// Clips deleted to stay within `max_clips`.
+    Removed(Vec<i64>),
     Failed(String),
 }
 
@@ -75,6 +88,10 @@ impl Worker {
         let _ = self.jobs.send(Job::Probe);
     }
 
+    pub fn configure(&self, config: Config) {
+        let _ = self.jobs.send(Job::Configure(config));
+    }
+
     pub fn delete(&self, id: i64) {
         let _ = self.jobs.send(Job::Delete(id));
     }
@@ -105,32 +122,61 @@ fn run(store: Store, jobs: Receiver<Job>, events: Sender<Event>, notify: isize, 
     dlog!("worker started");
     let our_pid = std::process::id();
     let mut last_seq = 0;
+    let mut config = Config::default();
     for job in jobs {
-        let event = match job {
+        let mut out = Vec::new();
+        match job {
             Job::Quit => break,
-            Job::Capture => capture(&store, our_pid, &mut last_seq, true),
-            Job::Probe => capture(&store, our_pid, &mut last_seq, false),
-            Job::Delete(id) => match store.delete_clip(id) {
-                Ok(found) => {
-                    dlog!("clip {id} deleted{}", if found { "" } else { " (was already gone)" });
-                    None
+            Job::Configure(c) => {
+                config = c;
+                out.extend(trim(&store, config.max_clips));
+            }
+            Job::Capture => {
+                let event = capture(&store, &config, our_pid, &mut last_seq, true);
+                let added = matches!(event, Some(Event::Added { .. }));
+                out.extend(event);
+                if added {
+                    out.extend(trim(&store, config.max_clips));
                 }
+            }
+            Job::Probe => out.extend(capture(&store, &config, our_pid, &mut last_seq, false)),
+            Job::Delete(id) => match store.delete_clip(id) {
+                Ok(found) => dlog!("clip {id} deleted{}", if found { "" } else { " (was already gone)" }),
                 Err(e) => {
                     dlog!("delete_clip {id}: {e}");
-                    Some(Event::Failed(e.to_string()))
+                    out.push(Event::Failed(e.to_string()));
                 }
             },
-        };
-        if let Some(e) = event {
-            if events.send(e).is_err() {
-                break;
-            }
-            unsafe {
-                let _ = PostMessageW(Some(HWND(notify as *mut _)), notify_msg, WPARAM(0), LPARAM(0));
-            }
+        }
+        if out.is_empty() {
+            continue;
+        }
+        if out.into_iter().any(|e| events.send(e).is_err()) {
+            break;
+        }
+        unsafe {
+            let _ = PostMessageW(Some(HWND(notify as *mut _)), notify_msg, WPARAM(0), LPARAM(0));
         }
     }
     dlog!("worker stopped");
+}
+
+/// Deletes the oldest clips beyond `max_clips` (0 = no limit).
+fn trim(store: &Store, max_clips: u32) -> Option<Event> {
+    if max_clips == 0 {
+        return None;
+    }
+    match store.trim_channel(DEFAULT_CHANNEL, max_clips) {
+        Ok(ids) if ids.is_empty() => None,
+        Ok(ids) => {
+            dlog!("{} oldest clips deleted to keep at most {max_clips}", ids.len());
+            Some(Event::Removed(ids))
+        }
+        Err(e) => {
+            dlog!("trim_channel: {e}");
+            Some(Event::Failed(e.to_string()))
+        }
+    }
 }
 
 /// A clip read from the clipboard, before the dedupe check.
@@ -147,8 +193,8 @@ enum Pending {
 }
 
 /// Reads the clipboard; with `record`, stores a new clip.
-fn capture(store: &Store, our_pid: u32, last_seq: &mut u32, record: bool) -> Option<Event> {
-    let ctx = Ctx { own_seq: clipboard::own_seq(), our_pid, last_seq: *last_seq, ignore_exes: DEFAULT_IGNORE_EXES };
+fn capture(store: &Store, config: &Config, our_pid: u32, last_seq: &mut u32, record: bool) -> Option<Event> {
+    let ctx = Ctx { own_seq: clipboard::own_seq(), our_pid, last_seq: *last_seq, ignore_exes: &config.ignore_apps };
     let now = now_utc_ms();
     let (read, seq) = match clipboard::read(&ctx, now) {
         Ok(r) => r,
@@ -182,7 +228,9 @@ fn capture(store: &Store, our_pid: u32, last_seq: &mut u32, record: bool) -> Opt
         Pending::Image { px, .. } => capture::image_hash(px.width, px.height, &px.data),
     };
     match store.newest(DEFAULT_CHANNEL) {
-        Ok(Some((id, h))) if h == hash => {
+        // With store_duplicates a copy is recorded again; a probe still learns
+        // that the clipboard holds the newest clip.
+        Ok(Some((id, h))) if h == hash && !(record && config.store_duplicates) => {
             if record {
                 // The same text with other formatting: the newest clip takes
                 // the new formatting, so it holds what was copied last.

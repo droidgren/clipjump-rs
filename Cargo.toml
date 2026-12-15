@@ -21,10 +21,13 @@ windows = { version = "0.101.0", features = [
     "Win32_System_Diagnostics_Debug",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Time",
+    "Win32_System_Variant",
     "Win32_UI_Accessibility",
     "Win32_UI_Controls",
     "Win32_UI_HiDpi",
@@ -32,6 +35,8 @@ windows = { version = "0.101.0", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# The settings file (PLAN.md §6): format-preserving, so saves keep comments.
+toml_edit = { version = "0.25.21", default-features = false, features = ["parse", "display"] }
 # Only with the bundled-sqlite feature (PLAN.md §6).
 libsqlite3-sys = { version = "0.41.0", features = ["bundled"], optional = true }
 

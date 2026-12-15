@@ -190,3 +190,58 @@ clipjump-rs.exe --data %TEMP%\cjrs-m3 --debug
   **Expected:** Kinds `image`, `files` and `text`, with sizes. No contents.
 - [x] **16.** `data\clipjump-rs.log`\
   **Expected:** Lines like `capture seq 812: clip 5 image 8294440 B from SnippingTool.exe` and `clip 6 files 132 B from explorer.exe`. No file names or text.
+
+## M4: settings and tray
+
+Exit the original Clipjump first. Start from an empty data folder, with Notepad at hand:
+
+```bat
+:: cmd
+clipjump-rs.exe --data %TEMP%\cjrs-m4 --debug
+```
+
+```powershell
+# PowerShell
+.\clipjump-rs.exe --data $env:TEMP\cjrs-m4 --debug
+```
+
+- [x] **1.** Right-click the tray icon.\
+  **Expected:** Settings..., Edit settings file, Reload settings, Open data folder, then Run at startup and Disable (both unticked), then **About Clipjump Rust** (bold), then Exit.
+- [x] **2.** Choose Edit settings file.\
+  **Expected:** Notepad opens `%TEMP%\cjrs-m4\clipjump-rs.toml`, with a comment above every setting. Leave it open.
+- [x] **3.** In Notepad, add a comment of your own at the end of the `max_clips` line (`max_clips = 0  # my note`) and save. Then open Settings... from the tray menu.\
+  **Expected:** Within about 2 seconds of saving, a note "Settings reloaded" appears by the mouse. The dialog shows the defaults: keep 0 clips, the note and the original Clipjump's two exe names ticked or listed, Ctrl + V, preview by the mouse (X and Y greyed out), delay 0.
+- [x] **4.** In the dialog, set "Open paste mode with" to Ctrl + **B** and press OK. In Notepad, reopen the file (File > Open, or close and Edit settings file again).\
+  **Expected:** The file says `trigger = "Ctrl+B"`; your `# my note` and all other comments are still there, in the same places.
+- [x] **5.** Copy two lines in Notepad. Hold Ctrl and tap **B**, then V… then release.\
+  **Expected:** Ctrl+B opens paste mode at once (no restart) and pastes the clip shown. A Ctrl+V tap now pastes as usual, without paste mode.
+- [x] **6.** In Notepad, change the trigger line to `trigger = "Ctrl+X"` and save.\
+  **Expected:** A note: "Settings file, line 25: trigger can't be Ctrl+X: X is a paste-mode key. The previous settings stay in effect." Ctrl+B still opens paste mode.
+- [x] **7.** Make it `trigger = "Ctrl+V` (missing closing quote) and save.\
+  **Expected:** A note naming that line, "not valid TOML (…)". Ctrl+B still works. Fix it to `"Ctrl+V"` and save: "Settings reloaded", and Ctrl+V opens paste mode again.
+- [x] **8.** Add a line `max_clip = 3` (misspelt) under `[capture]` and save.\
+  **Expected:** "Settings reloaded" and a second line: `unknown setting "max_clip" in [capture] is ignored`. Remove the line again.
+- [x] **9.** Copy 5 different lines. In Settings, set "Keep at most" to 3 and press OK.\
+  **Expected:** A question: "There are 6 clips now. Keeping at most 3 deletes the 3 oldest clips." (the count depends on step 5). Yes: the tray tooltip drops to 3 clips. Copy one more line: still 3 clips, and paste mode shows the 3 newest. Set it back to 0.
+- [x] **10.** Settings: untick "Show a note after each copy", tick "Play a sound after each copy", OK. Copy a new line.\
+  **Expected:** No note; a short high tone plays, also with the Windows sound scheme set to "No Sounds". Undo both.
+- [x] **11.** Settings: tick "Record a copy that is identical to the newest clip", OK. Copy the same line twice.\
+  **Expected:** The count goes up by 2. Untick it again.
+- [x] **12.** Settings: "Show the preview" = Below the text cursor, OK. In Notepad, put the text cursor in the middle of the window, move the mouse to a corner, hold Ctrl, V.\
+  **Expected:** The preview appears just below the text cursor, not by the mouse. Try it in a browser's address bar or Word too; where the cursor can't be found, the preview goes by the mouse.
+- [x] **13.** Settings: At a fixed position, X 100, Y 100, delay 400, OK. Hold Ctrl, V and keep holding.\
+  **Expected:** The preview appears after a short pause, near the top-left of the main monitor, wherever the mouse is. A quick Ctrl+V tap pastes without showing it. Set it back to By the mouse and 0.
+- [x] **14.** Tray menu > Disable.\
+  **Expected:** The icon turns grey; the tooltip ends in "(disabled)"; a note says copies aren't recorded. Copy a line: no note, the count doesn't change. Ctrl+V pastes as usual, without paste mode. Restart Explorer: the icon comes back grey.
+- [x] **15.** Tray menu: Disable is ticked; choose it again.\
+  **Expected:** The icon is in color again. Hold Ctrl, V: paste mode starts on a "Clipboard" entry (the line copied while disabled), then the clips.
+- [x] **16.** Tray menu > Open data folder.\
+  **Expected:** Explorer opens `%TEMP%\cjrs-m4\data` with `clipjump-rs.db` and the log.
+- [x] **17.** Tray menu > Run at startup. Then check Task Manager > Startup apps (or `reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v clipjump-rs`).\
+  **Expected:** The item is ticked; the file says `run_at_login = true`; the Run value is `"…\clipjump-rs.exe" --data "…\cjrs-m4"`. Log off and on: Clipjump Rust is running, with the same clips.
+- [x] **18.** Choose Run at startup again.\
+  **Expected:** Unticked; the Run value is gone.
+- [x] **19.** Settings: type `KeePass` (without `.exe`) in the programs list and press OK.\
+  **Expected:** A message that the list must hold exe file names; the dialog stays open with the list selected. Cancel.
+- [x] **20.** Exit. Start it again with the same `--data`.\
+  **Expected:** The settings from the file are in effect (for example the trigger you left there). With `--debug`, the log has a `settings: trigger …` line at start and one after every change.

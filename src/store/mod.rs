@@ -220,6 +220,35 @@ impl Store {
         })
     }
 
+    /// Deletes the clips of `channel` beyond the newest `keep` (fixed clips
+    /// stay, but count). Returns the ids deleted, in one transaction.
+    pub fn trim_channel(&self, channel: u32, keep: u32) -> Result<Vec<i64>> {
+        self.db.transaction(|db| {
+            let mut s = db.prepare(
+                "SELECT id FROM (SELECT id, fixed FROM clip WHERE channel_id = ?1 ORDER BY ord DESC LIMIT -1 OFFSET ?2) \
+                 WHERE fixed = 0",
+            )?;
+            s.bind_i64(1, channel as i64)?;
+            s.bind_i64(2, keep as i64)?;
+            let mut ids = Vec::new();
+            while s.step()? {
+                ids.push(s.col_i64(0));
+            }
+            drop(s);
+            for sql in
+                ["DELETE FROM clip_format WHERE clip_id = ?1", "DELETE FROM thumb WHERE clip_id = ?1", "DELETE FROM clip WHERE id = ?1"]
+            {
+                let mut s = db.prepare(sql)?;
+                for &id in &ids {
+                    s.reset();
+                    s.bind_i64(1, id)?;
+                    s.run()?;
+                }
+            }
+            Ok(ids)
+        })
+    }
+
     /// Adds a clip as the newest in `channel`, in one transaction.
     pub fn add_clip(&self, channel: u32, clip: &NewClip) -> Result<ClipMeta> {
         let id = self.db.transaction(|db| {
@@ -416,6 +445,25 @@ mod tests {
         let m = &s.list_channel(0).unwrap()[0];
         assert_eq!((m.id, m.size, m.source_exe.as_deref()), (a.id, 99, Some("WINWORD.EXE")));
         assert_eq!(m.created_utc, 1);
+    }
+
+    #[test]
+    fn trim_keeps_the_newest_and_fixed_clips() {
+        let t = TempDir::new("trim");
+        let s = Store::open(&t.db()).unwrap();
+        let ids: Vec<i64> = (0..6).map(|i| s.add_clip(0, &clip(&format!("c{i}"), i)).unwrap().id).collect();
+        assert_eq!(s.trim_channel(0, 10).unwrap(), []);
+        // The second-oldest is fixed: it stays, but counts toward the limit.
+        s.db.exec(&format!("UPDATE clip SET fixed = 1 WHERE id = {}", ids[1])).unwrap();
+        let mut gone = s.trim_channel(0, 3).unwrap();
+        gone.sort();
+        assert_eq!(gone, [ids[0], ids[2]]);
+        let left: Vec<i64> = s.list_channel(0).unwrap().iter().map(|c| c.id).collect();
+        assert_eq!(left, [ids[5], ids[4], ids[3], ids[1]]);
+        assert_eq!(s.db.query_i64("SELECT count(*) FROM clip_format").unwrap(), 4);
+        // keep = 0 deletes every clip that isn't fixed.
+        assert_eq!(s.trim_channel(0, 0).unwrap().len(), 3);
+        assert_eq!(s.list_channel(0).unwrap().len(), 1);
     }
 
     #[test]

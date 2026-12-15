@@ -1,6 +1,6 @@
 # Clipjump Rust — Plan
 
-Status: plan approved 2026-12-14 (decisions in §10). M0 (toolchain and skeleton) done 2026-12-14. M1 (capture text and persist) built 2026-12-14. M2 (paste mode, text) built 2026-12-15; its release exe passed the Windows Sandbox check (M0 #13), and the M2 manual checks were run, which led to one fix (an OLE-emptied clipboard counts as empty). Paste mode in administrator windows moved to M9 (decision 13). M3 (images, files, rich text) built 2026-12-15; its clipboard tests and a scripted capture run passed in Windows Sandbox. The manual checks are in progress: tests 10 and 11 (Word formatting) led to changes in decision 14 and are to be rerun.
+Status: plan approved 2026-12-14 (decisions in §10). M0 (toolchain and skeleton) done 2026-12-14. M1 (capture text and persist) built 2026-12-14. M2 (paste mode, text) built 2026-12-15; its release exe passed the Windows Sandbox check (M0 #13), and the M2 manual checks were run, which led to one fix (an OLE-emptied clipboard counts as empty). Paste mode in administrator windows moved to M9 (decision 13). M3 (images, files, rich text) built 2026-12-15; its clipboard tests and a scripted capture run passed in Windows Sandbox. The manual checks are in progress: tests 10 and 11 (Word formatting) led to changes in decision 14 and are to be rerun. M4 (settings and tray) built 2026-12-15; the settings choices are decision 15. Its manual checks are next; when they pass, the version becomes 0.1.0.
 
 **Sources read**
 - `aviaryan/Clipjump` at `6777987` (2016-04-22, v12.5). This is the original. Paths below without a prefix refer to this repo.
@@ -377,7 +377,7 @@ The cleanup query compares this *local* time against `date('now')`, which is UTC
    - A preview popup with text (first N characters, with type and index header) or an image thumbnail. It appears immediately, as in the original (`preview_delay_ms = 0`).
 4. **Tray icon** with the tooltip `Clipjump Rust {Default} — n clips`. Menu items:
    - Disable / Enable;
-   - Incognito (a stub until history exists);
+   - Incognito: comes with history in v0.4 (decision 15);
    - Run at startup;
    - Open data folder, Edit settings, Reload settings;
    - About, Exit.
@@ -473,7 +473,7 @@ These are **estimates** for an x86_64-pc-windows-msvc release build with `opt-le
 | `windows` (feature-gated: Foundation, WindowsAndMessaging, DataExchange, Memory, KeyboardAndMouse, Shell, Gdi, Imaging, Com, HiDpi, Registry, Threading, RemoteDesktop) | All Win32/COM | +30–80 KB. It is bindings only, so only the calls we use get linked. |
 | SQLite via **Windows' own `winsqlite3.dll`**, loaded at runtime (see §6) | Clip store and history | ~+20–40 KB for our own thin FFI layer. The engine is the OS's. |
 | `libsqlite3-sys` with `bundled`, **only behind the cargo feature `bundled-sqlite`** | Fallback if winsqlite3 proves unusable | +700–900 KB. Justified only as a fallback. |
-| `serde` (derive) + `toml_edit` (serde feature) | Settings file (§6) | +150–250 KB. Typed settings with defaults, errors with line numbers, and saves from the dialog that keep the user's comments and key order. |
+| `toml_edit` (parse and display only; no serde, decision 15) | Settings file (§6) | +150–250 KB. Typed settings with defaults, errors with line numbers, and saves from the dialog that keep the user's comments and key order. Measured at M4: the exe grew by 210 KB, which includes the dialog and the rest of M4. |
 | `embed-resource` | Build-dependency only | 0 KB at runtime, plus the icon (~20–40 KB). |
 | later: `regex-lite` (v0.2, Regex replace format) | | +60–120 KB. The full `regex` crate (+400 KB–1 MB) is not justified. |
 
@@ -500,9 +500,11 @@ Plain Win32 with a few dialog templates in the `.rc` file (Settings, Channel cho
 src/
   main.rs          entry: paths, single instance, logger, start threads, message loop
   paths.rs         portable detection: exe dir writable? else %APPDATA%\clipjump-rs
-  settings.rs      typed Settings struct (serde, defaults, validation) + TOML load/save via toml_edit
+  settings.rs      typed Settings struct (defaults, validation) + TOML load/save via toml_edit (pure)
   settings_dlg.rs  native Settings dialog
-  hotkey.rs        "Ctrl+Shift+A" <-> (mods, vk) (pure)
+  hotkey.rs        "Ctrl+V" <-> vk (pure)
+  startup.rs       Run at startup (HKCU Run value)
+  caret.rs         where the text cursor is, for preview_anchor = "caret"
   app.rs           App state + hidden window proc; owns everything on the UI thread
   clipboard.rs     read/write formats, retries, exclusion markers, ownership checks
   capture.rs       classify (text/image/files), dedupe hash, build NewClip (pure where possible)
@@ -600,10 +602,13 @@ History stays separate from clips, as in the original, so deleting a clip doesn'
 **Settings file (decided)**
 
 The settings file is our own design, not a copy of Clipjump's `settings.ini`.
-- **Format:** TOML in UTF-8, read and written with `toml_edit` (serde feature) into one typed `Settings` struct.
-- **Defaults:** every section is `#[serde(default)]`, so missing keys get defaults. Unknown keys are logged as warnings, not errors. The first run writes a commented default file.
-- **Saving from the dialog** keeps the user's comments and key order.
+- **Format:** TOML in UTF-8, read and written with `toml_edit` into one typed `Settings` struct. Each key is read by hand (decision 15).
+- **Defaults:** missing keys get defaults. Unknown keys are warnings, not errors: they are logged and shown in a toast, since a misspelt key would otherwise be ignored without a word. The first run writes a commented default file.
+- **Errors:** a wrong value or invalid TOML is an error that names its line. On a reload, a file with an error isn't applied at all; at startup, the wrong values keep their defaults.
+- **Saving from the dialog** keeps the user's comments and key order: only values that changed are rewritten, each keeping the comment after it.
 - **Style:** sections by feature, snake_case keys, real booleans and enums, readable hotkeys (`"Ctrl+Shift+A"`) instead of AHK symbols.
+
+The keys as of M4 (the file the app writes explains each one):
 
 ```toml
 [capture]
@@ -611,22 +616,21 @@ max_clips = 0             # 0 = unlimited
 store_duplicates = false  # skip a clip identical to the newest one
 copy_toast = true
 copy_beep = false
-ignore_windows = []       # exe names or window classes
+ignore_apps = ["Clipjump.exe", "Clipjump_x64.exe"]  # exe names of clipboard owners
 
 [paste_mode]
-trigger = "Ctrl+V"
+trigger = "Ctrl+V"        # Ctrl and a letter, digit, F1-F24 or Insert
 preserve_position = true
 preview_delay_ms = 0      # 0 = show at once, as in the original
 preview_anchor = "mouse"  # mouse | caret | fixed
-default_format = "none"   # v0.2
-revert_format = true      # v0.2
-
-[hotkeys]
-action_mode = "Ctrl+Shift+A"  # v0.3
+preview_x = 0             # with "fixed", in screen pixels
+preview_y = 0
 
 [startup]
 run_at_login = false
 ```
+
+Later milestones add keys: `default_format` and `revert_format` (v0.2), `[hotkeys]` such as `action_mode = "Ctrl+Shift+A"` (v0.3), and window classes for the ignore list (v0.5).
 
 ---
 
@@ -741,3 +745,13 @@ All open questions are answered. Kept here so the reasons stay with the plan.
     - **Rich text:** `HTML Format` and `Rich Text Format` are kept with the text, in the order the source app offered them (Word offers RTF first). The duplicate check compares the text only, because Word's HTML differs on every copy, even of unchanged text (found in the M3 manual checks, test 11). When the same text is copied again with other formatting, the newest clip's formats are replaced, so it always holds what was copied last; bold and italic versions of the same words are not two clips.
     - **Images** are stored as PNG: the source's own `PNG` if it offered one (keeps transparency), else CF_DIB encoded with WIC. The duplicate check hashes the decoded pixels, so a PNG and a bitmap of the same picture are one clip. Images larger than 960 x 720 get a thumbnail for the preview. Pasting writes the PNG plus a 24-bit CF_DIB made from it (over white), for Paint and other bitmap-only programs.
     - **Files are always pasted as a copy.** `Preferred DropEffect` is stored as "copy" even after a cut. A cut in Explorer followed straight by Ctrl+V still moves, because the clipboard isn't rewritten then; but pasting an older file clip never moves files away from where they are.
+15. **Settings and tray in M4** (decided 2026-12-15, while building M4; change any of them if daily use says otherwise).
+    - **No serde.** The settings file is read key by key over `toml_edit`. With a dozen keys that is short, and every error can name the line of the wrong value. Unknown keys are warnings that show in a toast, so a misspelt key doesn't go unnoticed.
+    - **A file with an error is not applied** when it is reloaded: the settings in effect stay, and a toast names the line. At startup there are no settings in effect yet, so only the wrong values fall back to their defaults.
+    - **`max_clips` is the most clips kept, checked after every capture and whenever the setting changes.** The original deletes in batches (`Threshold`) to save renumbering files; one SQL statement per capture makes that unnecessary, so there is no batch setting. Fixed clips (v0.2) are never deleted by it, but they count. The Settings dialog asks before a lower limit deletes clips; a hand edit doesn't.
+    - **`ignore_apps` replaces `ignore_windows` for now:** exe names of the program that owns the clipboard, matched when a copy is recorded. Window classes, a "pick window" button and passing Ctrl+V through in chosen windows are v0.5 (M8), as planned.
+    - **The trigger is Ctrl plus one key:** a letter, a digit, F1–F24 or Insert, other than C, X, A and 1–9 (paste-mode keys). Punctuation is left out because its key codes depend on the keyboard layout.
+    - **Disable is not saved.** It lasts until Enable or the next start, as in the original. The tray icon turns grey, copies aren't recorded and the trigger passes through.
+    - **Incognito is not in the tray menu yet.** There is no history until v0.4, so the item would do nothing; it comes with history.
+    - **Run at startup** is the `run_at_login` setting. The Run value is named `clipjump-rs` and holds the exe path, plus `--data` if one was given. Turning the setting off removes the value only if it points at this exe.
+    - **"Edit settings file" opens Notepad**, as the original's "Advanced" link did; whatever is registered for `.toml` may not be a text editor.

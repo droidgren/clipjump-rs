@@ -54,6 +54,29 @@ const GAP: i32 = 4;
 /// Distance from the mouse pointer, so the popup doesn't sit under it.
 const OFFSET_X: i32 = 16;
 const OFFSET_Y: i32 = 20;
+/// Space between the text cursor and the popup.
+const CARET_GAP: i32 = 4;
+
+/// Where the popup goes, in screen pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Anchor {
+    /// Below and right of the mouse pointer.
+    Mouse(POINT),
+    /// Below the text cursor, or above it where there is no room.
+    Caret(RECT),
+    /// Top-left corner exactly here (kept inside the monitor's work area).
+    Fixed(POINT),
+}
+
+impl Anchor {
+    /// The point that decides the monitor.
+    fn point(self) -> POINT {
+        match self {
+            Anchor::Mouse(p) | Anchor::Fixed(p) => p,
+            Anchor::Caret(r) => POINT { x: r.left, y: r.bottom },
+        }
+    }
+}
 
 /// A paragraph of the popup, drawn below the previous one.
 #[derive(Debug, Clone, Copy)]
@@ -131,11 +154,11 @@ impl Popup {
     /// Shows `text` near `anchor` (screen coordinates, usually the mouse) on
     /// the anchor's monitor, without activating it.
     pub fn show_text(&mut self, text: &str, anchor: POINT) {
-        self.show(&[Item::Text(Block::plain(text))], anchor);
+        self.show(&[Item::Text(Block::plain(text))], Anchor::Mouse(anchor));
     }
 
-    /// Shows the items one below the other near `anchor`.
-    pub fn show(&mut self, items: &[Item], anchor: POINT) {
+    /// Shows the items one below the other at `anchor`.
+    pub fn show(&mut self, items: &[Item], anchor: Anchor) {
         if let Err(e) = self.render(items, anchor) {
             dlog!("popup: {e}");
         }
@@ -173,9 +196,9 @@ impl Popup {
         r
     }
 
-    fn render(&mut self, items: &[Item], anchor: POINT) -> Result<(), String> {
+    fn render(&mut self, items: &[Item], anchor: Anchor) -> Result<(), String> {
         unsafe {
-            let mon = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
+            let mon = MonitorFromPoint(anchor.point(), MONITOR_DEFAULTTONEAREST);
             let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
             if !GetMonitorInfoW(mon, &mut mi).as_bool() {
                 return Err("GetMonitorInfoW failed".into());
@@ -222,7 +245,7 @@ impl Popup {
             let w = text_w + 2 * px(PAD_X);
             let h = (text_h + 2 * px(PAD_Y)).min(work.bottom - work.top);
 
-            let pos = place(anchor, (w, h), work, (px(OFFSET_X), px(OFFSET_Y)));
+            let pos = place(anchor, (w, h), work, (px(OFFSET_X), px(OFFSET_Y)), px(CARET_GAP));
 
             let bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
@@ -376,17 +399,22 @@ fn colorref(rgb: u32) -> COLORREF {
     COLORREF(((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF))
 }
 
-/// Below and right of the anchor; flipped above or left where it would leave
-/// the work area, then clamped into it.
-fn place(anchor: POINT, (w, h): (i32, i32), work: RECT, (dx, dy): (i32, i32)) -> POINT {
-    let mut x = anchor.x + dx;
-    let mut y = anchor.y + dy;
-    if x + w > work.right {
-        x = anchor.x - dx - w;
-    }
-    if y + h > work.bottom {
-        y = anchor.y - dy / 2 - h;
-    }
+/// The popup's top-left corner, clamped into the work area. By the mouse it
+/// goes below and right, flipped above or left where it would leave the work
+/// area; by the caret it goes below, or above where there is no room.
+fn place(anchor: Anchor, (w, h): (i32, i32), work: RECT, (dx, dy): (i32, i32), gap: i32) -> POINT {
+    let (x, y) = match anchor {
+        Anchor::Mouse(p) => {
+            let x = if p.x + dx + w > work.right { p.x - dx - w } else { p.x + dx };
+            let y = if p.y + dy + h > work.bottom { p.y - dy / 2 - h } else { p.y + dy };
+            (x, y)
+        }
+        Anchor::Caret(r) => {
+            let y = if r.bottom + gap + h > work.bottom { r.top - gap - h } else { r.bottom + gap };
+            (r.left, y)
+        }
+        Anchor::Fixed(p) => (p.x, p.y),
+    };
     POINT {
         x: x.clamp(work.left, (work.right - w).max(work.left)),
         y: y.clamp(work.top, (work.bottom - h).max(work.top)),
@@ -448,13 +476,28 @@ mod tests {
 
     #[test]
     fn placement() {
-        assert_eq!(place(POINT { x: 100, y: 100 }, (200, 40), WORK, (16, 20)), POINT { x: 116, y: 120 });
+        let mouse = |x, y| Anchor::Mouse(POINT { x, y });
+        let at = |a, size| place(a, size, WORK, (16, 20), 4);
+        assert_eq!(at(mouse(100, 100), (200, 40)), POINT { x: 116, y: 120 });
         // Near the right edge: flips to the left of the pointer.
-        assert_eq!(place(POINT { x: 1900, y: 100 }, (200, 40), WORK, (16, 20)), POINT { x: 1684, y: 120 });
+        assert_eq!(at(mouse(1900, 100), (200, 40)), POINT { x: 1684, y: 120 });
         // Near the bottom: flips above.
-        assert_eq!(place(POINT { x: 100, y: 1030 }, (200, 40), WORK, (16, 20)), POINT { x: 116, y: 980 });
+        assert_eq!(at(mouse(100, 1030), (200, 40)), POINT { x: 116, y: 980 });
         // Larger than the work area: pinned to its top-left.
-        assert_eq!(place(POINT { x: 5, y: 5 }, (3000, 40), WORK, (16, 20)).x, 0);
+        assert_eq!(at(mouse(5, 5), (3000, 40)).x, 0);
+    }
+
+    #[test]
+    fn placement_at_caret_and_fixed() {
+        let caret = |l, t| Anchor::Caret(RECT { left: l, top: t, right: l + 1, bottom: t + 18 });
+        let at = |a, size| place(a, size, WORK, (16, 20), 4);
+        assert_eq!(at(caret(300, 200), (200, 40)), POINT { x: 300, y: 222 });
+        // No room below: above the caret.
+        assert_eq!(at(caret(300, 1010), (200, 40)), POINT { x: 300, y: 966 });
+        // At the right edge: shifted left to fit.
+        assert_eq!(at(caret(1900, 200), (200, 40)), POINT { x: 1720, y: 222 });
+        assert_eq!(at(Anchor::Fixed(POINT { x: 40, y: 50 }), (200, 40)), POINT { x: 40, y: 50 });
+        assert_eq!(at(Anchor::Fixed(POINT { x: -500, y: 5000 }), (200, 40)), POINT { x: 0, y: 1000 });
     }
 
     #[test]
