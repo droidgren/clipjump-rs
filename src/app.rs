@@ -19,6 +19,7 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::DataExchange::{AddClipboardFormatListener, RemoveClipboardFormatListener};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::{
@@ -37,10 +38,11 @@ use windows::core::{Error, PCWSTR, w};
 
 use crate::clipboard::{self, Offered};
 use crate::hook::{self, EV_KEY, EV_RELEASE, EV_TRIGGER, Hook};
-use crate::model::{ClipMeta, DEFAULT_CHANNEL};
+use crate::imaging::{self, Pixels};
+use crate::model::{ClipMeta, DEFAULT_CHANNEL, Kind};
 use crate::pastemode::{Action, Entry, Outcome, PasteMode, VK_V, View, key_for_vk};
 use crate::paths::Paths;
-use crate::popup::{self, Block, Popup};
+use crate::popup::{self, Block, Item, Popup};
 use crate::store::Store;
 use crate::tray::{Command, Tray};
 use crate::worker::{Event, Worker};
@@ -115,6 +117,9 @@ struct App {
     synced_clip: Option<i64>,
     /// Read-only connection for loading clips to paste, opened when first needed.
     reader: Option<Store>,
+    /// The decoded thumbnail of the image clip previewed last (None if it
+    /// couldn't be loaded), so moving back and forth doesn't decode it again.
+    thumb: Option<(i64, Option<Pixels>)>,
     watchdog: Watchdog,
     // Stopped before the worker, so no key reaches a half-closed app.
     hook: Option<Hook>,
@@ -197,6 +202,7 @@ impl App {
 
     fn show_preview(&mut self, v: View) {
         let n = self.clips.len();
+        let mut image = None;
         let (header, body) = match v.entry {
             None => (strings::pm_header(&self.channel_name, 0, 0), strings::PM_EMPTY.to_string()),
             Some(Entry::Live) => {
@@ -211,20 +217,42 @@ impl App {
                 (strings::pm_header_live(&self.channel_name), body)
             }
             Some(Entry::Clip(i)) => {
-                let preview = self.clips.get(i).map_or("", |c| c.preview.as_str());
-                let more = preview.chars().count() >= capture::PREVIEW_CHARS;
-                (strings::pm_header(&self.channel_name, i + 1, n), strings::preview_body(preview, more))
+                let (id, kind, preview) = match self.clips.get(i) {
+                    Some(c) => (c.id, c.kind, c.preview.clone()),
+                    None => (0, Kind::Text, String::new()),
+                };
+                let body = match kind {
+                    // The size line goes under the picture.
+                    Kind::Image => {
+                        image = Some(id);
+                        preview
+                    }
+                    _ => {
+                        let more = preview.chars().count() >= capture::PREVIEW_CHARS;
+                        strings::preview_body(&preview, more)
+                    }
+                };
+                (strings::pm_header(&self.channel_name, i + 1, n), body)
             }
         };
-        let mut blocks = Vec::with_capacity(4);
+        if let Some(id) = image {
+            self.load_thumb(id);
+        }
+        let picture = match (image, &self.thumb) {
+            (Some(id), Some((tid, Some(px)))) if *tid == id => Some(Item::Image(px)),
+            _ => None,
+        };
+        let mut items = Vec::with_capacity(5);
         let titled;
         let hint;
         match v.action {
             Action::Paste => {
-                blocks.push(Block { text: &header, color: popup::ACCENT, bold: true });
-                blocks.push(Block::plain(&body));
+                items.push(Item::Text(Block { text: &header, color: popup::ACCENT, bold: true }));
+                items.extend(picture);
+                let color = if image.is_some() { popup::DIM } else { popup::FG };
+                items.push(Item::Text(Block { text: &body, color, bold: false }));
                 if v.backwards {
-                    blocks.push(Block { text: strings::PM_BACKWARDS, color: popup::DIM, bold: false });
+                    items.push(Item::Text(Block { text: strings::PM_BACKWARDS, color: popup::DIM, bold: false }));
                 }
             }
             Action::Cancel | Action::Delete => {
@@ -240,16 +268,38 @@ impl App {
                     (true, false) => strings::PM_CANCEL_HINT.to_string(),
                     (false, _) => format!("{}\n{}", strings::PM_DELETE_HINT, strings::PM_DELETE_NEXT),
                 };
-                blocks.push(Block { text: &titled, color, bold: true });
-                blocks.push(Block::plain(&hint));
+                items.push(Item::Text(Block { text: &titled, color, bold: true }));
+                items.push(Item::Text(Block::plain(&hint)));
                 if v.entry.is_some() {
-                    blocks.push(Block { text: &body, color: popup::DIM, bold: false });
+                    items.extend(picture);
+                    items.push(Item::Text(Block { text: &body, color: popup::DIM, bold: false }));
                 }
             }
         }
         if let Some(p) = self.preview.as_mut() {
-            p.show(&blocks, cursor_pos());
+            p.show(&items, cursor_pos());
         }
+    }
+
+    /// Makes `self.thumb` hold clip `id`'s thumbnail, loading it if needed.
+    fn load_thumb(&mut self, id: i64) {
+        if matches!(self.thumb, Some((tid, _)) if tid == id) {
+            return;
+        }
+        let px = self.reader().and_then(|r| {
+            let png = r.thumb(id).map_err(|e| e.to_string())?.ok_or("no picture stored")?;
+            imaging::decode(&png)
+        });
+        self.thumb = Some((id, px.inspect_err(|e| dlog!("preview of clip {id}: {e}")).ok()));
+    }
+
+    /// The read-only connection, opened when first needed.
+    fn reader(&mut self) -> Result<&Store, String> {
+        if self.reader.is_none() {
+            let r = Store::open_read_only(&self.paths.db_file()).map_err(|e| format!("cannot read the clips: {e}"))?;
+            self.reader = Some(r);
+        }
+        Ok(self.reader.as_ref().expect("just opened"))
     }
 
     fn commit(&mut self, hwnd: HWND, outcome: Outcome) {
@@ -288,12 +338,8 @@ impl App {
         if clipboard::sequence_number() == self.synced_seq && self.synced_clip == Some(id) {
             return Ok(());
         }
-        if self.reader.is_none() {
-            let r = Store::open_read_only(&self.paths.db_file()).map_err(|e| format!("cannot read the clips: {e}"))?;
-            self.reader = Some(r);
-        }
-        let reader = self.reader.as_ref().expect("just opened");
-        let payload = reader
+        let payload = self
+            .reader()?
             .payload(id)
             .map_err(|e| format!("cannot read the clip: {e}"))?
             .ok_or_else(|| "the clip is no longer stored".to_string())?;
@@ -309,6 +355,10 @@ impl App {
         }
         let meta = self.clips.remove(index);
         self.worker.delete(meta.id);
+        // Its id can be given to the next clip.
+        if matches!(self.thumb, Some((id, _)) if id == meta.id) {
+            self.thumb = None;
+        }
         if self.synced_clip == Some(meta.id) {
             // The clipboard keeps the text, but it's no longer a clip.
             self.synced_clip = None;
@@ -379,6 +429,12 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
     let clips = store.list_channel(DEFAULT_CHANNEL).map_err(|e| format!("cannot read the clips: {e}"))?;
     dlog!("{} clips in {{{channel_name}}}", clips.len());
     unsafe {
+        // A single-threaded apartment, as UI threads should be: WIC (previews)
+        // and the shell (links in About) use COM here.
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        if hr.is_err() {
+            dlog!("CoInitializeEx: {hr:?}");
+        }
         let hinst = HINSTANCE(GetModuleHandleW(PCWSTR::null()).map_err(|e| e.to_string())?.0);
 
         let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
@@ -472,6 +528,7 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
                 synced_seq: 0,
                 synced_clip: None,
                 reader: None,
+                thumb: None,
                 watchdog: Watchdog::default(),
                 hook: hook.ok(),
                 fg_watch: Some(fg_watch),
@@ -644,6 +701,9 @@ fn on_worker(hwnd: HWND) {
         while let Some(event) = a.worker.try_event() {
             match event {
                 Event::Added { meta, seq } => {
+                    if matches!(a.thumb, Some((id, _)) if id == meta.id) {
+                        a.thumb = None;
+                    }
                     a.sync(seq, Some(meta.id));
                     a.clips.insert(0, meta);
                     a.pm.clip_added();

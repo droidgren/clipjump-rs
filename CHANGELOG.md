@@ -4,6 +4,19 @@ All notable changes to Clipjump Rust are listed here, newest first. The format f
 
 ## [Unreleased]
 
+### M3: images, files and rich text (2026-12-15)
+
+#### Added
+- **Images** are recorded: screenshots, pictures copied from a browser, selections in Paint. Paste mode shows a picture of the clip with its size ("Image, 1920 × 1080"), and pasting puts it back both as PNG (keeps transparency) and as a plain bitmap, so Paint and other older programs can paste it too.
+- **Files and folders** copied in Explorer are recorded. The preview lists their names and the folder they are in ("2 items in C:\Docs"). Pasting a file clip always copies the files, even if you cut them: an older clip never moves files away from where they are. A cut followed straight away by Ctrl+V still moves them, as usual.
+- **Formatted text** keeps its formatting: the HTML and RTF versions that Word, browsers and mail programs put on the clipboard are stored with the text and pasted back, in the order the program offered them. Copying the same words again with other formatting doesn't add a clip; the newest clip takes the new formatting.
+- With `--debug`, the log lists the names of the formats on the clipboard at each change (never their contents).
+- Copying the same picture again isn't recorded twice, even if it arrives in a different format.
+
+#### Changed
+- Text copied together with a picture of it, such as cells from Excel, is recorded as text. The picture isn't read, because Excel can take seconds to produce it.
+- The "Clipboard" entry for something that wasn't recorded now appears only for content marked private, unusual formats, or what was on the clipboard at startup.
+
 ### M2: paste mode for text (2026-12-15)
 
 #### Added

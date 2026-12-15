@@ -24,6 +24,41 @@ pub fn save_failed_toast(err: &str) -> String {
     format!("{APP_NAME} could not save the clip:\n{err}")
 }
 
+/// The stored preview of an image clip: "Image, 1920 × 1080".
+pub fn image_preview(width: u32, height: u32) -> String {
+    format!("Image, {width} \u{00D7} {height}")
+}
+
+/// The stored preview of a file list: a count line, then one name per line.
+/// When all items are in one folder, the folder goes in the count line and the
+/// list has only names, so the first line reads "2 items in C:\Docs". An item
+/// may be a folder; "item" is what Explorer says too.
+pub fn files_preview(paths: &[String]) -> String {
+    let count = if paths.len() == 1 { "1 item".to_string() } else { format!("{} items", paths.len()) };
+    // The folder part, with a drive root kept as "C:\".
+    let folder =
+        |p: &str| p.rfind('\\').map(|i| if p[..i].ends_with(':') { p[..=i].to_string() } else { p[..i].to_string() });
+    let first = paths.first().and_then(|p| folder(p));
+    let mut out = count;
+    match first.filter(|f| paths.iter().all(|p| folder(p).as_ref() == Some(f))) {
+        Some(dir) => {
+            out.push_str(" in ");
+            out.push_str(&dir);
+            for p in paths {
+                out.push('\n');
+                out.push_str(p.rsplit('\\').next().unwrap_or(p));
+            }
+        }
+        None => {
+            for p in paths {
+                out.push('\n');
+                out.push_str(p);
+            }
+        }
+    }
+    out
+}
+
 // Paste mode.
 
 /// "{Default} Clip 3 of 10".
@@ -142,6 +177,17 @@ mod tests {
         assert_eq!(copied_toast("Default"), "Transferred to Clipjump Rust {Default}");
         // The tray tooltip holds 127 characters.
         assert!(tray_tip("Default", usize::MAX).encode_utf16().count() < 128);
+    }
+
+    #[test]
+    fn file_and_image_previews() {
+        let v = |p: &[&str]| files_preview(&p.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(v(&[r"C:\Docs\a.txt", r"C:\Docs\b"]), "2 items in C:\\Docs\na.txt\nb");
+        assert_eq!(v(&[r"C:\a.txt"]), "1 item in C:\\\na.txt");
+        assert_eq!(v(&[r"C:\x\a", r"D:\y\b"]), "2 items\nC:\\x\\a\nD:\\y\\b");
+        assert_eq!(v(&[r"\\srv\share\f.txt"]), "1 item in \\\\srv\\share\nf.txt");
+        assert_eq!(v(&["noslash"]), "1 item\nnoslash");
+        assert_eq!(image_preview(1920, 1080), "Image, 1920 \u{00D7} 1080");
     }
 
     #[test]

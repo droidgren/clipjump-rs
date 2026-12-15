@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardOwner,
-    GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+    GetClipboardFormatNameW, GetClipboardOwner, GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Threading::{
@@ -20,7 +21,10 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 use windows::core::{PWSTR, w};
 
-use crate::capture::{self, Body, CF_LOCALE, CF_UNICODETEXT, Ctx, Header, Skip};
+use crate::capture::{
+    self, Body, CF_DIB, CF_HDROP, CF_LOCALE, CF_UNICODETEXT, Ctx, FMT_PNG, Header, Registered, Skip, TextBody,
+};
+use crate::imaging;
 use crate::model::NewClip;
 use crate::store::Payload;
 
@@ -37,8 +41,9 @@ pub fn own_seq() -> u32 {
     OWN_SEQ.load(Ordering::Relaxed)
 }
 
-/// Registered formats that mean "don't record this".
+/// Registered formats we look for.
 struct Markers {
+    /// These three mean "don't record this".
     exclude: u32,
     viewer_ignore: u32,
     can_include: u32,
@@ -46,6 +51,8 @@ struct Markers {
     /// `Clipboard.Clear()` calls) leaves these two behind with nothing else,
     /// so on their own they mean "empty".
     ole: [u32; 2],
+    /// PNG, HTML Format, Rich Text Format.
+    reg: Registered,
 }
 
 fn markers() -> &'static Markers {
@@ -56,6 +63,11 @@ fn markers() -> &'static Markers {
             viewer_ignore: RegisterClipboardFormatW(w!("Clipboard Viewer Ignore")),
             can_include: RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")),
             ole: [RegisterClipboardFormatW(w!("DataObject")), RegisterClipboardFormatW(w!("Ole Private Data"))],
+            reg: Registered {
+                png: RegisterClipboardFormatW(w!("PNG")),
+                html: RegisterClipboardFormatW(w!("HTML Format")),
+                rtf: RegisterClipboardFormatW(w!("Rich Text Format")),
+            },
         }
     })
 }
@@ -95,6 +107,13 @@ impl Drop for Open {
 /// What a read found.
 pub enum Read {
     Clip(NewClip),
+    /// An image, still encoded as it was on the clipboard: `format` is CF_DIB,
+    /// CF_DIBV5 or PNG. Decoding it (WIC) is up to the caller.
+    Image {
+        header: Header,
+        format: u32,
+        data: Vec<u8>,
+    },
     Skipped(Skip),
 }
 
@@ -103,7 +122,7 @@ pub enum Read {
 pub fn read(ctx: &Ctx, now_utc_ms: i64) -> Result<(Read, u32), String> {
     let m = markers();
     let open = Open::new(None)?;
-    let mut h = Header { seq: unsafe { GetClipboardSequenceNumber() }, ..Default::default() };
+    let mut h = Header { seq: unsafe { GetClipboardSequenceNumber() }, reg: m.reg, ..Default::default() };
     if let Ok(owner) = unsafe { GetClipboardOwner() }
         && !owner.is_invalid()
     {
@@ -127,6 +146,12 @@ pub fn read(ctx: &Ctx, now_utc_ms: i64) -> Result<(Read, u32), String> {
             h.formats.push(f);
         }
     }
+    // Names only, never contents; once per change.
+    if crate::logger::enabled() && h.seq != ctx.last_seq {
+        let names: Vec<String> = h.formats.iter().map(|&f| format_label(f)).collect();
+        let list = if names.is_empty() { "(empty)".to_string() } else { names.join(", ") };
+        crate::dlog!("clipboard seq {}: {list}", h.seq);
+    }
     h.exclude_marker = h.formats.iter().any(|&f| f != 0 && (f == m.exclude || f == m.viewer_ignore));
     if m.can_include != 0 && h.formats.contains(&m.can_include) {
         h.can_include_in_history = match unsafe { read_format(m.can_include, 64) } {
@@ -136,30 +161,80 @@ pub fn read(ctx: &Ctx, now_utc_ms: i64) -> Result<(Read, u32), String> {
         };
     }
     let seq = h.seq;
-    if let Err(skip) = capture::check_header(&h, ctx) {
-        return Ok((Read::Skipped(skip), seq));
-    }
-
-    let text = match unsafe { read_format(CF_UNICODETEXT, MAX_FORMAT_BYTES) } {
-        Ok(Some(t)) => t,
-        Ok(None) => return Ok((Read::Skipped(Skip::EmptyText), seq)),
-        Err(TooBig) => return Ok((Read::Skipped(Skip::TooBig), seq)),
+    let wanted = match capture::check_header(&h, ctx) {
+        Ok(w) => w,
+        Err(skip) => return Ok((Read::Skipped(skip), seq)),
     };
-    let locale = unsafe { read_format(CF_LOCALE, 64) }.ok().flatten();
+    let skipped = |s| Ok((Read::Skipped(s), seq));
+
+    let body = if wanted.files {
+        match unsafe { read_format(CF_HDROP, MAX_FORMAT_BYTES) } {
+            Ok(Some(d)) => Body::Files(d),
+            Ok(None) => return skipped(Skip::Unreadable),
+            Err(TooBig) => return skipped(Skip::TooBig),
+        }
+    } else {
+        let text = if wanted.text {
+            match unsafe { read_format(CF_UNICODETEXT, MAX_FORMAT_BYTES) } {
+                Ok(t) => t.map(|t| t.as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c)).collect::<Vec<u16>>()),
+                Err(TooBig) => return skipped(Skip::TooBig),
+            }
+        } else {
+            None
+        };
+        // Blank text next to an image is a placeholder: take the image.
+        let text = text.filter(|u| wanted.image.is_none() || !capture::is_blank(u));
+        match (text, wanted.image) {
+            (Some(units), _) => {
+                // Optional formats: one that is missing or too big is left out.
+                let opt =
+                    |f: u32| if f == 0 { None } else { unsafe { read_format(f, MAX_FORMAT_BYTES) }.ok().flatten() };
+                Body::Text(TextBody {
+                    bytes: units.len() * 2,
+                    units,
+                    locale: unsafe { read_format(CF_LOCALE, 64) }.ok().flatten(),
+                    html: opt(m.reg.html),
+                    rtf: opt(m.reg.rtf),
+                })
+            }
+            (None, Some(format)) => {
+                return match unsafe { read_format(format, MAX_FORMAT_BYTES) } {
+                    Ok(Some(data)) => Ok((Read::Image { header: h, format, data }, seq)),
+                    Ok(None) => skipped(Skip::Unreadable),
+                    Err(TooBig) => skipped(Skip::TooBig),
+                };
+            }
+            (None, None) => return skipped(Skip::EmptyText),
+        }
+    };
     drop(open);
 
-    let body = Body {
-        text_bytes: text.len(),
-        text_units: text.as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c)).collect(),
-        locale,
-    };
-    Ok(match capture::build(&h, &body, now_utc_ms) {
+    Ok(match capture::build(&h, body, now_utc_ms) {
         Ok(c) => (Read::Clip(c), seq),
         Err(skip) => (Read::Skipped(skip), seq),
     })
 }
 
+/// Decodes an image that `read` returned.
+pub fn decode_image(format: u32, data: &[u8]) -> Result<imaging::Pixels, String> {
+    let mut px = if format == markers().reg.png { imaging::decode(data) } else { imaging::decode_dib(data) }?;
+    imaging::fix_alpha(&mut px.data);
+    Ok(px)
+}
+
+/// True if `format` is the PNG clipboard format.
+pub fn is_png(format: u32) -> bool {
+    format != 0 && format == markers().reg.png
+}
+
 struct TooBig;
+
+/// A format's registered name, or `CF_<id>` for a standard one.
+fn format_label(f: u32) -> String {
+    let mut buf = [0u16; 128];
+    let n = if f >= 0xC000 { unsafe { GetClipboardFormatNameW(f, &mut buf) } } else { 0 };
+    if n > 0 { String::from_utf16_lossy(&buf[..n as usize]) } else { capture::format_name(f) }
+}
 
 /// Copies one format's bytes. `Ok(None)` if it is absent or unreadable.
 /// The clipboard must be open.
@@ -235,19 +310,35 @@ pub fn text_bytes(s: &str) -> Vec<u8> {
     s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()
 }
 
-/// Puts a stored clip back on the clipboard: its text first, then its other
-/// formats in stored order.
+/// Puts a stored clip back on the clipboard: its formats in stored order (rich
+/// formats such as HTML come first), then the text and its locale. An image
+/// is stored as PNG only; a CF_DIB made from it follows, since most programs
+/// (Paint among them) read only bitmaps. Windows derives the other bitmap
+/// formats from that.
 pub fn write_payload(owner: Option<HWND>, p: &Payload) -> Result<(), String> {
+    let locale = capture::format_name(CF_LOCALE);
     let text = p.text.as_deref().map(text_bytes);
-    let mut items: Vec<(u32, &[u8])> = Vec::with_capacity(p.formats.len() + 1);
-    if let Some(t) = &text {
-        items.push((CF_UNICODETEXT, t));
-    }
-    for (name, data) in &p.formats {
+    let dib = match p.formats.iter().find(|(n, _)| n == FMT_PNG) {
+        Some((_, png)) => {
+            Some(imaging::decode(png).map(|px| imaging::to_dib(&px)).map_err(|e| format!("the stored image: {e}"))?)
+        }
+        None => None,
+    };
+    let mut items: Vec<(u32, &[u8])> = Vec::with_capacity(p.formats.len() + 2);
+    for (name, data) in p.formats.iter().filter(|(n, _)| *n != locale) {
         match format_id(name) {
             Some(id) => items.push((id, data)),
             None => crate::dlog!("paste: unknown clipboard format {name:?} left out"),
         }
+    }
+    if let Some(t) = &text {
+        items.push((CF_UNICODETEXT, t));
+    }
+    for (_, data) in p.formats.iter().filter(|(n, _)| *n == locale) {
+        items.push((CF_LOCALE, data));
+    }
+    if let Some(d) = &dib {
+        items.push((CF_DIB, d));
     }
     write(owner, &items)
 }
@@ -268,7 +359,7 @@ fn format_id(name: &str) -> Option<u32> {
 }
 
 /// What kind of data is on the clipboard, judged from the formats offered
-/// without reading any of them.
+/// without reading any of them, in the order capture prefers them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Offered {
     Nothing,
@@ -280,15 +371,12 @@ pub enum Offered {
 
 pub fn offered() -> Offered {
     const CF_BITMAP: u32 = 2;
-    const CF_DIB: u32 = 8;
-    const CF_HDROP: u32 = 15;
-    const CF_DIBV5: u32 = 17;
     if has_format(CF_HDROP) {
         Offered::Files
-    } else if [CF_DIB, CF_DIBV5, CF_BITMAP].into_iter().any(has_format) {
-        Offered::Image
     } else if has_format(CF_UNICODETEXT) {
         Offered::Text
+    } else if [CF_DIB, capture::CF_DIBV5, CF_BITMAP, markers().reg.png].into_iter().any(|f| f != 0 && has_format(f)) {
+        Offered::Image
     } else if unsafe { CountClipboardFormats() }
         > markers().ole.into_iter().filter(|&f| f != 0 && has_format(f)).count() as i32
     {
@@ -385,6 +473,114 @@ mod tests {
         assert!(matches!(r, Read::Clip(_)));
         write(None, &[]).unwrap();
         assert_eq!(offered(), Offered::Nothing);
+    }
+
+    fn read_foreign() -> Read {
+        read(&Ctx { own_seq: 0, ..ctx() }, 0).unwrap().0
+    }
+
+    #[test]
+    #[ignore]
+    fn image_round_trips_with_a_dib_beside_it() {
+        let _r = Restore::save();
+        // 2 x 1: opaque blue, half-transparent red.
+        let px = imaging::Pixels { width: 2, height: 1, data: vec![255, 0, 0, 255, 0, 0, 255, 128] };
+        let png = imaging::encode_png(&px).unwrap();
+        write_payload(None, &Payload { text: None, formats: vec![(FMT_PNG.into(), png.clone())] }).unwrap();
+        assert_eq!(offered(), Offered::Image);
+        assert!(has_format(CF_DIB), "a DIB is offered next to the PNG");
+        let Read::Image { format, data, .. } = read_foreign() else { panic!("not an image") };
+        assert!(is_png(format));
+        assert_eq!(data, png, "the PNG is read back unchanged");
+        assert_eq!(decode_image(format, &data).unwrap().data, px.data);
+
+        // A program that offers only a bitmap: the DIB is read.
+        let dib = imaging::to_dib(&px);
+        write(None, &[(CF_DIB, &dib)]).unwrap();
+        let Read::Image { format, data, .. } = read_foreign() else { panic!("not an image") };
+        assert_eq!(format, CF_DIB);
+        // Drawn over white: the red pixel is pink, and both are opaque.
+        assert_eq!(decode_image(format, &data).unwrap().data, [255, 0, 0, 255, 127, 127, 255, 255]);
+    }
+
+    #[test]
+    #[ignore]
+    fn blank_text_beside_an_image_is_an_image() {
+        let _r = Restore::save();
+        let px = imaging::Pixels { width: 1, height: 1, data: vec![1, 2, 3, 255] };
+        let png = imaging::encode_png(&px).unwrap();
+        let id = format_id(FMT_PNG).unwrap();
+        write(None, &[(CF_UNICODETEXT, &text_bytes(" \u{FFFC}")), (id, &png)]).unwrap();
+        assert!(matches!(read_foreign(), Read::Image { .. }));
+        // Real text next to an image (Excel cells) stays text.
+        write(None, &[(CF_UNICODETEXT, &text_bytes("A1")), (id, &png)]).unwrap();
+        let Read::Clip(c) = read_foreign() else { panic!("not text") };
+        assert_eq!(c.text.as_deref(), Some("A1"));
+    }
+
+    #[test]
+    #[ignore]
+    fn files_round_trip_and_paste_as_copy() {
+        let _r = Restore::save();
+        let mut hdrop = vec![20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0];
+        for p in [r"C:\clipjump-rs-test\a.txt", r"C:\clipjump-rs-test\b.txt"] {
+            hdrop.extend(p.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+        }
+        hdrop.extend([0, 0]);
+        // As Explorer offers a cut.
+        let effect = format_id(capture::FMT_DROP_EFFECT).unwrap();
+        write(None, &[(CF_HDROP, &hdrop), (effect, &2u32.to_le_bytes())]).unwrap();
+        assert_eq!(offered(), Offered::Files);
+        let Read::Clip(c) = read_foreign() else { panic!("not read") };
+        assert_eq!(c.kind, crate::model::Kind::Files);
+        assert!(c.preview.starts_with("2 items in C:\\clipjump-rs-test"), "{}", c.preview);
+        // Stored as a copy.
+        assert_eq!(c.formats[1], (capture::FMT_DROP_EFFECT.to_string(), vec![1, 0, 0, 0]));
+
+        write_payload(None, &Payload { text: None, formats: c.formats.clone() }).unwrap();
+        let Read::Clip(again) = read_foreign() else { panic!("not read") };
+        assert_eq!(again.hash, c.hash);
+        assert_eq!(again.formats, c.formats);
+    }
+
+    #[test]
+    #[ignore]
+    fn rich_text_round_trips() {
+        let _r = Restore::save();
+        let html = b"Version:0.9\r\nStartHTML:0\r\n<b>bold</b>".to_vec();
+        let rtf = b"{\\rtf1 {\\b bold}}".to_vec();
+        let p = Payload {
+            text: Some("bold".into()),
+            formats: vec![
+                (capture::FMT_HTML.into(), html.clone()),
+                (capture::FMT_RTF.into(), rtf.clone()),
+                ("CF_16".into(), 0x0409u32.to_le_bytes().to_vec()),
+            ],
+        };
+        write_payload(None, &p).unwrap();
+        // Rich formats first, then the text and its locale.
+        let order: Vec<u32> = {
+            let _o = Open::new(None).unwrap();
+            let mut v = Vec::new();
+            let mut f = 0;
+            while {
+                f = unsafe { EnumClipboardFormats(f) };
+                f != 0
+            } {
+                v.push(f);
+            }
+            v
+        };
+        let reg = markers().reg;
+        let pos = |f: u32| order.iter().position(|&x| x == f).unwrap();
+        assert!(pos(reg.html) < pos(reg.rtf) && pos(reg.rtf) < pos(CF_UNICODETEXT), "{order:?}");
+        assert!(pos(CF_UNICODETEXT) < pos(CF_LOCALE), "{order:?}");
+
+        let Read::Clip(c) = read_foreign() else { panic!("not read") };
+        assert_eq!(c.text.as_deref(), Some("bold"));
+        let names: Vec<&str> = c.formats.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, [capture::FMT_HTML, capture::FMT_RTF, "CF_16"]);
+        assert_eq!(c.hash, capture::text_hash("bold"));
     }
 
     #[test]

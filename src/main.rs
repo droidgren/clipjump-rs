@@ -10,6 +10,7 @@ mod capture;
 mod clipboard;
 mod foreground;
 mod hook;
+mod imaging;
 mod instance;
 mod list;
 mod logger;

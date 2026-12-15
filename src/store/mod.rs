@@ -159,6 +159,48 @@ impl Store {
         Ok(Some(Payload { text, formats }))
     }
 
+    /// The picture an image clip's preview shows: its thumbnail, or for an
+    /// image small enough to have none, the stored PNG itself.
+    pub fn thumb(&self, id: i64) -> Result<Option<Vec<u8>>> {
+        let mut s = self.db.prepare(
+            "SELECT png FROM thumb WHERE clip_id = ?1 \
+             UNION ALL SELECT data FROM clip_format WHERE clip_id = ?1 AND name = ?2 LIMIT 1",
+        )?;
+        s.bind_i64(1, id)?;
+        s.bind_text(2, crate::capture::FMT_PNG)?;
+        Ok(if s.step()? { Some(s.col_blob(0)) } else { None })
+    }
+
+    /// Gives clip `id` the formats, size and source of `clip`: the same text
+    /// copied again with other formatting. Returns whether anything changed.
+    pub fn update_formats(&self, id: i64, clip: &NewClip) -> Result<bool> {
+        match self.payload(id)? {
+            Some(p) if p.formats != clip.formats => {}
+            _ => return Ok(false),
+        }
+        self.db.transaction(|db| {
+            let mut s = db.prepare("DELETE FROM clip_format WHERE clip_id = ?1")?;
+            s.bind_i64(1, id)?;
+            s.run()?;
+            drop(s);
+            let mut s = db.prepare("INSERT INTO clip_format(clip_id, name, data) VALUES(?1, ?2, ?3)")?;
+            for (name, data) in &clip.formats {
+                s.reset();
+                s.bind_i64(1, id)?;
+                s.bind_text(2, name)?;
+                s.bind_blob(3, data)?;
+                s.run()?;
+            }
+            drop(s);
+            let mut s = db.prepare("UPDATE clip SET size = ?2, source_exe = ?3 WHERE id = ?1")?;
+            s.bind_i64(1, id)?;
+            s.bind_i64(2, clip.size.min(i64::MAX as u64) as i64)?;
+            s.bind_opt_text(3, clip.source_exe.as_deref())?;
+            s.run()
+        })?;
+        Ok(true)
+    }
+
     /// Deletes a clip and its formats. Returns whether it existed.
     pub fn delete_clip(&self, id: i64) -> Result<bool> {
         self.db.transaction(|db| {
@@ -213,6 +255,12 @@ impl Store {
                     s.bind_blob(3, data)?;
                     s.run()?;
                 }
+            }
+            if let Some(png) = &clip.thumb {
+                let mut s = db.prepare("INSERT INTO thumb(clip_id, png) VALUES(?1, ?2)")?;
+                s.bind_i64(1, id)?;
+                s.bind_blob(2, png)?;
+                s.run()?;
             }
             Ok(id)
         })?;
@@ -285,6 +333,7 @@ mod tests {
             preview: text.to_string(),
             text: Some(text.to_string()),
             formats: vec![("CF_16".to_string(), vec![9, 4, 0, 0])],
+            thumb: None,
             hash,
             source_exe: Some("notepad.exe".into()),
         }
@@ -345,6 +394,51 @@ mod tests {
         // A new clip after a delete is still the newest.
         let c = s.add_clip(0, &clip("gamma", 3)).unwrap();
         assert_eq!(s.list_channel(0).unwrap()[0].id, c.id);
+    }
+
+    #[test]
+    fn update_formats_replaces_formatting() {
+        let t = TempDir::new("update");
+        let s = Store::open(&t.db()).unwrap();
+        let a = s.add_clip(0, &clip("same", 1)).unwrap();
+        let bold = NewClip {
+            formats: vec![("Rich Text Format".into(), b"{\\b same}".to_vec()), ("CF_16".into(), vec![9, 4, 0, 0])],
+            size: 99,
+            source_exe: Some("WINWORD.EXE".into()),
+            ..clip("same", 2)
+        };
+        assert!(s.update_formats(a.id, &bold).unwrap());
+        assert!(!s.update_formats(a.id, &bold).unwrap(), "nothing new the second time");
+        assert!(!s.update_formats(a.id + 1, &bold).unwrap(), "no such clip");
+        let p = s.payload(a.id).unwrap().unwrap();
+        assert_eq!(p.text.as_deref(), Some("same"));
+        assert_eq!(p.formats, bold.formats);
+        let m = &s.list_channel(0).unwrap()[0];
+        assert_eq!((m.id, m.size, m.source_exe.as_deref()), (a.id, 99, Some("WINWORD.EXE")));
+        assert_eq!(m.created_utc, 1);
+    }
+
+    #[test]
+    fn thumbnails() {
+        let t = TempDir::new("thumb");
+        let s = Store::open(&t.db()).unwrap();
+        let image = |png: &[u8], thumb: Option<&[u8]>| NewClip {
+            kind: Kind::Image,
+            text: None,
+            formats: vec![("PNG".to_string(), png.to_vec())],
+            thumb: thumb.map(<[u8]>::to_vec),
+            ..clip("img", 1)
+        };
+        let big = s.add_clip(0, &image(b"big png", Some(b"small png"))).unwrap();
+        let small = s.add_clip(0, &image(b"only png", None)).unwrap();
+        let text = s.add_clip(0, &clip("text", 2)).unwrap();
+        assert_eq!(s.thumb(big.id).unwrap().as_deref(), Some(&b"small png"[..]));
+        assert_eq!(s.thumb(small.id).unwrap().as_deref(), Some(&b"only png"[..]));
+        assert_eq!(s.thumb(text.id).unwrap(), None);
+        assert_eq!(s.payload(big.id).unwrap().unwrap().formats, vec![("PNG".to_string(), b"big png".to_vec())]);
+        assert!(s.delete_clip(big.id).unwrap());
+        assert_eq!(s.thumb(big.id).unwrap(), None);
+        assert_eq!(s.db.query_i64("SELECT count(*) FROM thumb").unwrap(), 0);
     }
 
     #[test]

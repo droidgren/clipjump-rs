@@ -5,7 +5,7 @@
 //!
 //! **Entries.** The clips of the channel, newest first. When the clipboard
 //! holds something that isn't a recorded clip (a password from a password
-//! manager, an image before M3, a copy that hasn't been read yet), an extra
+//! manager, a copy that hasn't been read yet, what was there at startup), an extra
 //! entry, `Live`, comes first. Releasing Ctrl on it sends a plain Ctrl+V, so a
 //! quick Ctrl+V tap always pastes what is really on the clipboard. The original
 //! records every copy, so it never needs this.

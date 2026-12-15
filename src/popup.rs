@@ -3,7 +3,8 @@
 //! Used for the copy toast and the paste-mode preview. It is a layered,
 //! topmost, click-through tool window drawn into a 32-bit DIB and shown with
 //! `UpdateLayeredWindow`, so it can have antialiased rounded corners. Text is
-//! drawn with GDI and sized for the monitor's DPI.
+//! drawn with GDI and images are scaled with WIC, both sized for the DPI of
+//! the monitor the popup appears on.
 
 use std::ffi::c_void;
 
@@ -25,6 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 use crate::dlog;
+use crate::imaging::{self, Pixels};
 
 const CLASS_NAME: PCWSTR = w!("clipjump-rs.popup");
 
@@ -44,6 +46,9 @@ const PAD_X: i32 = 12;
 const PAD_Y: i32 = 7;
 const RADIUS: i32 = 6;
 const MAX_TEXT_WIDTH: i32 = 480;
+/// Images are shrunk to fit this box, and never enlarged.
+const MAX_IMAGE_WIDTH: i32 = MAX_TEXT_WIDTH;
+const MAX_IMAGE_HEIGHT: i32 = 320;
 /// Space between blocks.
 const GAP: i32 = 4;
 /// Distance from the mouse pointer, so the popup doesn't sit under it.
@@ -62,6 +67,14 @@ impl<'a> Block<'a> {
     pub fn plain(text: &'a str) -> Block<'a> {
         Block { text, color: FG, bold: false }
     }
+}
+
+/// One part of the popup, drawn below the previous one.
+#[derive(Clone, Copy)]
+pub enum Item<'a> {
+    Text(Block<'a>),
+    /// Straight-alpha BGRA, shrunk to fit if needed.
+    Image(&'a Pixels),
 }
 
 /// The message font at one DPI, regular and semibold.
@@ -118,12 +131,12 @@ impl Popup {
     /// Shows `text` near `anchor` (screen coordinates, usually the mouse) on
     /// the anchor's monitor, without activating it.
     pub fn show_text(&mut self, text: &str, anchor: POINT) {
-        self.show(&[Block::plain(text)], anchor);
+        self.show(&[Item::Text(Block::plain(text))], anchor);
     }
 
-    /// Shows the blocks one below the other near `anchor`.
-    pub fn show(&mut self, blocks: &[Block], anchor: POINT) {
-        if let Err(e) = self.render(blocks, anchor) {
+    /// Shows the items one below the other near `anchor`.
+    pub fn show(&mut self, items: &[Item], anchor: POINT) {
+        if let Err(e) = self.render(items, anchor) {
             dlog!("popup: {e}");
         }
     }
@@ -160,7 +173,7 @@ impl Popup {
         r
     }
 
-    fn render(&mut self, blocks: &[Block], anchor: POINT) -> Result<(), String> {
+    fn render(&mut self, items: &[Item], anchor: POINT) -> Result<(), String> {
         unsafe {
             let mon = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
             let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -177,19 +190,35 @@ impl Popup {
             let mem = CreateCompatibleDC(Some(screen));
             let old_font = SelectObject(mem, regular.into());
 
-            // Measure each block, wrapping at the max width (or the monitor's, if smaller).
+            // Measure each item: text wraps at the max width (or the monitor's,
+            // if smaller); images shrink to fit their box.
             let flags = DT_NOPREFIX | DT_WORDBREAK | DT_EDITCONTROL | DT_EXPANDTABS;
             let max_w = px(MAX_TEXT_WIDTH).min(work.right - work.left - 2 * px(PAD_X)).max(1);
-            let mut texts: Vec<Vec<u16>> = blocks.iter().map(|b| b.text.encode_utf16().collect()).collect();
-            let mut sizes = Vec::with_capacity(blocks.len());
-            for (b, t) in blocks.iter().zip(texts.iter_mut()) {
-                SelectObject(mem, if b.bold { bold } else { regular }.into());
-                let mut tr = RECT { left: 0, top: 0, right: max_w, bottom: 0 };
-                DrawTextW(mem, t, &mut tr, flags | DT_CALCRECT);
-                sizes.push((tr.right.min(max_w), tr.bottom));
+            let image_box = (
+                max_w.min(px(MAX_IMAGE_WIDTH)) as u32,
+                px(MAX_IMAGE_HEIGHT).min((work.bottom - work.top) / 2).max(1) as u32,
+            );
+            let mut parts: Vec<Part> = Vec::with_capacity(items.len());
+            for item in items {
+                parts.push(match *item {
+                    Item::Text(b) => {
+                        let mut t: Vec<u16> = b.text.encode_utf16().collect();
+                        SelectObject(mem, if b.bold { bold } else { regular }.into());
+                        let mut tr = RECT { left: 0, top: 0, right: max_w, bottom: 0 };
+                        DrawTextW(mem, &mut t, &mut tr, flags | DT_CALCRECT);
+                        Part::Text(b, t, (tr.right.min(max_w), tr.bottom))
+                    }
+                    Item::Image(img) => match fit_image(img, image_box) {
+                        Ok(p) => Part::Image(p),
+                        Err(e) => {
+                            dlog!("popup image: {e}");
+                            continue;
+                        }
+                    },
+                });
             }
-            let text_w = sizes.iter().map(|s| s.0).max().unwrap_or(0);
-            let text_h: i32 = sizes.iter().map(|s| s.1).sum::<i32>() + px(GAP) * (blocks.len() as i32 - 1).max(0);
+            let text_w = parts.iter().map(|p| p.size().0).max().unwrap_or(0);
+            let text_h: i32 = parts.iter().map(|p| p.size().1).sum::<i32>() + px(GAP) * (parts.len() as i32 - 1).max(0);
             let w = text_w + 2 * px(PAD_X);
             let h = (text_h + 2 * px(PAD_Y)).min(work.bottom - work.top);
 
@@ -216,15 +245,29 @@ impl Popup {
                     SetBkMode(mem, TRANSPARENT);
                     let mut top = px(PAD_Y);
                     let bottom = h - px(PAD_Y);
-                    for ((b, t), &(_, bh)) in blocks.iter().zip(texts.iter_mut()).zip(&sizes) {
+                    for part in &mut parts {
                         if top >= bottom {
                             break;
                         }
-                        SelectObject(mem, if b.bold { bold } else { regular }.into());
-                        SetTextColor(mem, colorref(b.color));
-                        let mut dr =
-                            RECT { left: px(PAD_X), top, right: px(PAD_X) + text_w, bottom: (top + bh).min(bottom) };
-                        DrawTextW(mem, t, &mut dr, flags);
+                        let bh = part.size().1;
+                        match part {
+                            Part::Text(b, t, _) => {
+                                SelectObject(mem, if b.bold { bold } else { regular }.into());
+                                SetTextColor(mem, colorref(b.color));
+                                let mut dr = RECT {
+                                    left: px(PAD_X),
+                                    top,
+                                    right: px(PAD_X) + text_w,
+                                    bottom: (top + bh).min(bottom),
+                                };
+                                DrawTextW(mem, t, &mut dr, flags);
+                            }
+                            Part::Image(img) => {
+                                // GDI may still be drawing earlier text into the bits.
+                                let _ = GdiFlush();
+                                blit(pixels, w, img, px(PAD_X), top, bottom);
+                            }
+                        }
                         top += bh + px(GAP);
                     }
                     let _ = GdiFlush();
@@ -281,6 +324,51 @@ impl Drop for Popup {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// A measured item.
+enum Part<'a> {
+    Text(Block<'a>, Vec<u16>, (i32, i32)),
+    /// Premultiplied, at its final size.
+    Image(Pixels),
+}
+
+impl Part<'_> {
+    fn size(&self) -> (i32, i32) {
+        match self {
+            Part::Text(_, _, s) => *s,
+            Part::Image(p) => (p.width as i32, p.height as i32),
+        }
+    }
+}
+
+/// The image premultiplied and shrunk to fit `max` (device pixels).
+fn fit_image(img: &Pixels, max: (u32, u32)) -> Result<Pixels, String> {
+    let mut pre = Pixels { width: img.width, height: img.height, data: img.data.clone() };
+    imaging::premultiply(&mut pre.data);
+    let (w, h) = imaging::fit((img.width, img.height), max);
+    imaging::scale(&pre, w, h)
+}
+
+/// Draws a premultiplied image over the popup's pixels (0x00RRGGBB, alpha
+/// set later by `shape`) at (x, y), clipped at row `bottom`.
+fn blit(pixels: &mut [u32], w: i32, img: &Pixels, x: i32, y: i32, bottom: i32) {
+    let iw = img.width as i32;
+    for row in 0..(img.height as i32).min(bottom - y) {
+        for col in 0..iw.min(w - x) {
+            let s = ((row * iw + col) * 4) as usize;
+            let i = ((y + row) * w + x + col) as usize;
+            let src = &img.data[s..s + 4];
+            pixels[i] = over(pixels[i], [src[0], src[1], src[2]], src[3]);
+        }
+    }
+}
+
+/// A premultiplied BGR source with alpha `a` drawn over the color `dst`.
+fn over(dst: u32, src_bgr: [u8; 3], a: u8) -> u32 {
+    let inv = 255 - a as u32;
+    let ch = |shift: u32, s: u8| (s as u32 + (((dst >> shift) & 0xFF) * inv + 127) / 255).min(255) << shift;
+    ch(0, src_bgr[0]) | ch(8, src_bgr[1]) | ch(16, src_bgr[2])
 }
 
 fn colorref(rgb: u32) -> COLORREF {
@@ -389,6 +477,17 @@ mod tests {
         assert_eq!(p[(10 * w + 10) as usize], 0xFF00_0000 | BG);
         assert_eq!(p[(10 * w) as usize], 0xFF00_0000 | BORDER); // left border
         assert_eq!(p[0], 0); // corner
+    }
+
+    #[test]
+    fn images_are_drawn_over_the_background_and_clipped() {
+        // 3 x 2 popup; a 2 x 2 image at (1, 0), clipped at row 1.
+        let mut p = vec![0x0000_00FF; 6]; // blue background
+        let img = Pixels { width: 2, height: 2, data: vec![0, 0, 255, 255, 0, 0, 0, 0, 9, 9, 9, 255, 9, 9, 9, 255] };
+        blit(&mut p, 3, &img, 1, 0, 1);
+        assert_eq!(p, [0xFF, 0xFF_0000, 0xFF, 0xFF, 0xFF, 0xFF]);
+        // Half-transparent red (premultiplied) over blue.
+        assert_eq!(over(0x0000FF, [0, 0, 128], 128), 0x80007F);
     }
 
     #[test]

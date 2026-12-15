@@ -44,7 +44,8 @@ pub struct ClipMeta {
     pub kind: Kind,
     /// Bytes of clipboard data the clip was made from.
     pub size: u64,
-    /// The first `PREVIEW_CHARS` characters of the text.
+    /// What the preview shows: the first `PREVIEW_CHARS` characters of the
+    /// text, the file names (`strings::files_preview`), or the image size.
     pub preview: String,
     pub fixed: bool,
     pub tags: String,
@@ -66,6 +67,8 @@ pub struct NewClip {
     /// Other clipboard formats, by name: a registered name, or `CF_<id>` for
     /// a standard format.
     pub formats: Vec<(String, Vec<u8>)>,
+    /// A smaller PNG of a large image, for the preview.
+    pub thumb: Option<Vec<u8>>,
     pub hash: Hash,
     pub source_exe: Option<String>,
 }

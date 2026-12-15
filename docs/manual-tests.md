@@ -1,25 +1,36 @@
 # Manual tests
 
-Run the section for the milestone before calling it done. Each step lists what you should see.
+Run the section for the milestone before calling it done. Each step lists what you should see. Tick a step by changing its `[ ]` to `[x]`; GitHub and VS Code's Markdown preview show the boxes. Untick them all before the next run.
 Build first: `cargo build --release`. The exe is `target\release\clipjump-rs.exe`.
 
 ## M0: skeleton
 
-| # | Step | Expected |
-|---|---|---|
-| 1 | Run `clipjump-rs.exe`. | The teal clipboard icon appears in the notification area (it may be in the overflow flyout). Hovering shows "Clipjump Rust". |
-| 2 | Right-click the icon. | A menu with **About Clipjump Rust** (bold) and **Exit**. Clicking elsewhere closes it. |
-| 3 | Choose About, or double-click the icon. | A dialog with the version, the "unofficial Rust port of Clipjump by Avi Aryan" sentence, two working links, and "Show file locations" that lists the mode, settings path and data path. Double-clicking again while it is open doesn't open a second one. |
-| 4 | Run `clipjump-rs.exe` a second time. | A message "Clipjump Rust is already running." Only one icon in the tray; Task Manager shows one `clipjump-rs.exe`. |
-| 5 | Restart Explorer (Task Manager > Windows Explorer > Restart). | The icon comes back within a few seconds. |
-| 6 | Exit from the menu. | The icon disappears and the process ends. |
-| 7 | Run `clipjump-rs.exe --debug`, open About, exit. | `data\clipjump-rs.log` next to the exe has lines for start, tray icon added, command About, exit. |
-| 8 | Copy the exe into a read-only folder (or a folder without write permission) and run it. | About > file locations shows "per-user (%APPDATA%)" and `%APPDATA%\clipjump-rs\...`. |
-| 9 | Run `clipjump-rs.exe --data %TEMP%\cjrs-test --debug`. | About shows "set by --data" and that folder; the log is in `%TEMP%\cjrs-test\data\`. |
-| 10 | Run `clipjump-rs.exe --bogus`. | An error box with the usage text; no tray icon. |
-| 11 | Explorer > right-click the exe > Properties > Details. | File description, version, product name and copyright are filled in. |
-| 12 | Developer prompt: `dumpbin /dependents target\release\clipjump-rs.exe`. | Only system DLLs (KERNEL32, USER32, SHELL32, COMCTL32, ...). No `VCRUNTIME*.dll`, no `api-ms-win-crt-*`. |
-| 13 | Windows Sandbox (needs the optional feature): open `tools\sandbox\clipjump-rs.wsb`. If Sandbox says "access denied", the mapped folder isn't readable by SYSTEM (see the note in the `.wsb` file). | The exe starts in a clean Windows without the VC++ redistributable and the tray icon appears. The mapped folder is read-only, so About shows the %APPDATA% fallback. |
+- [ ] **1.** Run `clipjump-rs.exe`.\
+  **Expected:** The teal clipboard icon appears in the notification area (it may be in the overflow flyout). Hovering shows "Clipjump Rust".
+- [ ] **2.** Right-click the icon.\
+  **Expected:** A menu with **About Clipjump Rust** (bold) and **Exit**. Clicking elsewhere closes it.
+- [ ] **3.** Choose About, or double-click the icon.\
+  **Expected:** A dialog with the version, the "unofficial Rust port of Clipjump by Avi Aryan" sentence, two working links, and "Show file locations" that lists the mode, settings path and data path. Double-clicking again while it is open doesn't open a second one.
+- [ ] **4.** Run `clipjump-rs.exe` a second time.\
+  **Expected:** A message "Clipjump Rust is already running." Only one icon in the tray; Task Manager shows one `clipjump-rs.exe`.
+- [ ] **5.** Restart Explorer (Task Manager > Windows Explorer > Restart).\
+  **Expected:** The icon comes back within a few seconds.
+- [ ] **6.** Exit from the menu.\
+  **Expected:** The icon disappears and the process ends.
+- [ ] **7.** Run `clipjump-rs.exe --debug`, open About, exit.\
+  **Expected:** `data\clipjump-rs.log` next to the exe has lines for start, tray icon added, command About, exit.
+- [ ] **8.** Copy the exe into a read-only folder (or a folder without write permission) and run it.\
+  **Expected:** About > file locations shows "per-user (%APPDATA%)" and `%APPDATA%\clipjump-rs\...`.
+- [ ] **9.** Run `clipjump-rs.exe --data %TEMP%\cjrs-test --debug`.\
+  **Expected:** About shows "set by --data" and that folder; the log is in `%TEMP%\cjrs-test\data\`.
+- [ ] **10.** Run `clipjump-rs.exe --bogus`.\
+  **Expected:** An error box with the usage text; no tray icon.
+- [ ] **11.** Explorer > right-click the exe > Properties > Details.\
+  **Expected:** File description, version, product name and copyright are filled in.
+- [ ] **12.** Developer prompt: `dumpbin /dependents target\release\clipjump-rs.exe`.\
+  **Expected:** Only system DLLs (KERNEL32, USER32, SHELL32, COMCTL32, ...). No `VCRUNTIME*.dll`, no `api-ms-win-crt-*`.
+- [ ] **13.** Windows Sandbox (needs the optional feature): open `tools\sandbox\clipjump-rs.wsb`. If Sandbox says "access denied", the mapped folder isn't readable by SYSTEM (see the note in the `.wsb` file).\
+  **Expected:** The exe starts in a clean Windows without the VC++ redistributable and the tray icon appears. The mapped folder is read-only, so About shows the %APPDATA% fallback.
 
 ## M1: capture text and persist
 
@@ -29,24 +40,34 @@ Exit the original Clipjump first, or it will record these test copies too. Start
 :: cmd
 clipjump-rs.exe --data %TEMP%\cjrs-m1 --debug
 ```
+
 ```powershell
 # PowerShell
 .\clipjump-rs.exe --data $env:TEMP\cjrs-m1 --debug
 ```
 
-| # | Step | Expected |
-|---|---|---|
-| 1 | Hover over the tray icon. | "Clipjump Rust {Default} — 0 clips". |
-| 2 | In Notepad, type and copy three different lines, one at a time (Ctrl+C). | After each copy a dark note "Transferred to Clipjump Rust {Default}" appears below-right of the mouse for about half a second, without taking focus (the caret keeps blinking in Notepad). The tooltip then says 3 clips. |
-| 3 | Copy the third line again. | No note; still 3 clips. |
-| 4 | Copy the first line again. | A note; 4 clips (only a repeat of the *newest* clip is skipped). |
-| 5 | Copy a password from KeePass (or KeePassXC). | No note; the count doesn't change. The log says `skipped (Excluded)`. |
-| 6 | In Explorer, copy a file; in Paint, copy a selection. | No note, no new clip (images and files come in M3). The log says `skipped (Unsupported)`. |
-| 7 | Move the mouse to the right or bottom edge of a screen and copy something. | The note flips to stay on that screen. On a monitor with a different scale (150 %), its text is sharp and the same physical size. |
-| 8 | While it runs, list the clips with the `--list` command below this table. | A table of the clips, newest first: number, id, date and time, `text`, size, source exe (`notepad.exe`). No clip text is shown. |
-| 9 | Exit from the tray menu and start it again with the same `--data`. | The tooltip shows the same count. `--list` shows the same clips. |
-| 10 | Start the original Clipjump alongside, copy something, then hold Ctrl, tap V twice to browse its clips, and release Ctrl (it pastes). | Clipjump Rust records your copy once; Clipjump's own clipboard writes while browsing are not recorded (log: `IgnoredApp`). |
-| 11 | `data\clipjump-rs.log` | Lines like `capture seq 123: clip 4 text 24 B from notepad.exe`. Clip contents never appear in the log. |
+- [ ] **1.** Hover over the tray icon.\
+  **Expected:** "Clipjump Rust {Default} — 0 clips".
+- [ ] **2.** In Notepad, type and copy three different lines, one at a time (Ctrl+C).\
+  **Expected:** After each copy a dark note "Transferred to Clipjump Rust {Default}" appears below-right of the mouse for about half a second, without taking focus (the caret keeps blinking in Notepad). The tooltip then says 3 clips.
+- [ ] **3.** Copy the third line again.\
+  **Expected:** No note; still 3 clips.
+- [ ] **4.** Copy the first line again.\
+  **Expected:** A note; 4 clips (only a repeat of the *newest* clip is skipped).
+- [ ] **5.** Copy a password from KeePass (or KeePassXC).\
+  **Expected:** No note; the count doesn't change. The log says `skipped (Excluded)`.
+- [ ] **6.** In Explorer, copy a file; in Paint, copy a selection.\
+  **Expected:** No note, no new clip (images and files come in M3). The log says `skipped (Unsupported)`. From M3 on, both are recorded.
+- [ ] **7.** Move the mouse to the right or bottom edge of a screen and copy something.\
+  **Expected:** The note flips to stay on that screen. On a monitor with a different scale (150 %), its text is sharp and the same physical size.
+- [ ] **8.** While it runs, list the clips with the `--list` command below this list.\
+  **Expected:** A table of the clips, newest first: number, id, date and time, `text`, size, source exe (`notepad.exe`). No clip text is shown.
+- [ ] **9.** Exit from the tray menu and start it again with the same `--data`.\
+  **Expected:** The tooltip shows the same count. `--list` shows the same clips.
+- [ ] **10.** Start the original Clipjump alongside, copy something, then hold Ctrl, tap V twice to browse its clips, and release Ctrl (it pastes).\
+  **Expected:** Clipjump Rust records your copy once; Clipjump's own clipboard writes while browsing are not recorded (log: `IgnoredApp`).
+- [ ] **11.** `data\clipjump-rs.log`\
+  **Expected:** Lines like `capture seq 123: clip 4 text 24 B from notepad.exe`. Clip contents never appear in the log.
 
 The `--list` command for step 8 (use the same `--data` folder as at the start):
 
@@ -54,6 +75,7 @@ The `--list` command for step 8 (use the same `--data` folder as at the start):
 :: cmd: start /wait makes cmd wait for the output
 start /wait clipjump-rs.exe --data %TEMP%\cjrs-m1 --list
 ```
+
 ```powershell
 # PowerShell: the pipe makes PowerShell wait for the output
 .\clipjump-rs.exe --data $env:TEMP\cjrs-m1 --list | Out-Host
@@ -67,6 +89,7 @@ Exit the original Clipjump first: both use Ctrl+V. Start from an empty data fold
 :: cmd
 clipjump-rs.exe --data %TEMP%\cjrs-m2 --debug
 ```
+
 ```powershell
 # PowerShell
 .\clipjump-rs.exe --data $env:TEMP\cjrs-m2 --debug
@@ -74,31 +97,96 @@ clipjump-rs.exe --data %TEMP%\cjrs-m2 --debug
 
 "Hold Ctrl, V, V" means: press Ctrl, tap V, tap V again, keep Ctrl down. The first V opens paste mode on the clip it starts at; each further V moves one clip older.
 
-| # | Step | Expected |
-|---|---|---|
-| 1 | In a second Notepad window, tap Ctrl+V. | `five` is pasted, as a normal paste. A dark preview flashes by the mouse. |
-| 2 | Hold Ctrl, V. Look at the preview, then release Ctrl. | The preview shows **{Default} Clip 1 of 5** in blue and the text `five` below it, without taking focus (the caret keeps blinking). On release, `five` is pasted. |
-| 3 | Hold Ctrl, V, V, V; release. | The preview steps through Clip 2 and Clip 3; `three` (the 3rd-newest) is pasted. |
-| 4 | Tap Ctrl+V. | `three` is pasted again: the next paste mode starts on the last pasted clip (PreserveClipPos). |
-| 5 | Hold Ctrl, V, then C three times; release. | C moves one newer each time and wraps from Clip 1 to Clip 5. |
-| 6 | Hold Ctrl, V, V, V, V, V, V; release. | After Clip 5 the preview wraps to Clip 1. |
-| 7 | Hold Ctrl, V, A; release. | A jumps to Clip 1; `five` is pasted. |
-| 8 | Hold Ctrl, V, 3; release. Then hold Ctrl, V, `-`, 1; release. | `3` jumps three clips older (Clip 4, `two`). `-` adds "Number keys jump to newer clips" to the preview, and `1` then moves one newer. |
-| 9 | Copy something new, then hold Ctrl, V, X. | The header turns amber: **Cancel · {Default} Clip 1 of 6**, with "Release Ctrl to close without pasting." V and C do nothing now. |
-| 10 | Release Ctrl. | Nothing is pasted; a short "Cancelled" note. Ctrl+V tapped afterwards pastes the newest clip, so the clipboard is unchanged. |
-| 11 | Hold Ctrl, V, V, X, X. Release. | After the second X the header turns red: **Delete · …**. On release a "Clip deleted" note; the tray tooltip count drops by 1 and `--list` no longer shows that clip. |
-| 12 | Hold Ctrl and Shift, V (Shift held from the start). | No paste mode: Ctrl+Shift+V goes to the app unchanged. |
-| 13 | Hold Ctrl, V, then also hold Shift; release Ctrl, then Shift. | The clip is pasted as plain Ctrl+V (not Ctrl+Shift+V) and then deleted (pop): the count drops by 1. |
-| 14 | Copy a password from KeePass (or KeePassXC), then tap Ctrl+V in a text field. | The password is pasted, not an older clip. Holding Ctrl, V shows **{Default} Clipboard** and "Text that Clipjump Rust didn't record." The password is never shown. V moves on to the recorded clips. |
-| 15 | In Paint, copy a selection; tap Ctrl+V back in Paint. | The image is pasted (images aren't recorded until M3; the preview says "An image that …"). |
-| 16 | Switch the keyboard layout to Polish (Programmer) or German. Type AltGr+Z (Polish: `ż`) or AltGr+Q (German: `@`), then AltGr+V. | The AltGr characters are typed as usual, and AltGr+V doesn't open paste mode. (AltGr is Ctrl+Right Alt to Windows.) |
-| 17 | Start Notepad as administrator; tap Ctrl+V in it. | A normal paste of whatever is on the clipboard; paste mode doesn't open there. Windows hides keys typed into an administrator window from programs that aren't, and blocks their simulated keys (UIPI). Run Clipjump Rust as administrator to use paste mode there. Log: `foreground window is elevated: Ctrl+V passes through`. |
-| 18 | Hold Ctrl, V, then (still holding Ctrl) press Alt+Del. On the Ctrl+Alt+Del screen let go of all keys and choose **Lock**, then sign in again. Repeat, choosing **Cancel** instead. | Both times paste mode is gone and nothing was pasted. The log says `paste mode: cancelled (session locked)` or `(Ctrl is up but its release was missed)`. |
-| 19 | Exit, and start again with a new data folder (`--data %TEMP%\cjrs-m2-empty`). Empty the clipboard in PowerShell with the command below this table. Hold Ctrl, V. | The preview says **{Default} Clip 0 of 0** and "No clips yet." Release: nothing happens. |
-| 20 | `data\clipjump-rs.log` | Lines like `keyboard hook installed`, `paste mode: open on Some(Clip(0)) of 5 clips`, `paste mode: Paste { index: 2, pop: false }`, `clip 4 deleted`. Clip text never appears. |
+- [ ] **1.** In a second Notepad window, tap Ctrl+V.\
+  **Expected:** `five` is pasted, as a normal paste. A dark preview flashes by the mouse.
+- [ ] **2.** Hold Ctrl, V. Look at the preview, then release Ctrl.\
+  **Expected:** The preview shows **{Default} Clip 1 of 5** in blue and the text `five` below it, without taking focus (the caret keeps blinking). On release, `five` is pasted.
+- [ ] **3.** Hold Ctrl, V, V, V; release.\
+  **Expected:** The preview steps through Clip 2 and Clip 3; `three` (the 3rd-newest) is pasted.
+- [ ] **4.** Tap Ctrl+V.\
+  **Expected:** `three` is pasted again: the next paste mode starts on the last pasted clip (PreserveClipPos).
+- [ ] **5.** Hold Ctrl, V, then C three times; release.\
+  **Expected:** C moves one newer each time and wraps from Clip 1 to Clip 5.
+- [ ] **6.** Hold Ctrl, V, V, V, V, V, V; release.\
+  **Expected:** After Clip 5 the preview wraps to Clip 1.
+- [ ] **7.** Hold Ctrl, V, A; release.\
+  **Expected:** A jumps to Clip 1; `five` is pasted.
+- [ ] **8.** Hold Ctrl, V, 3; release. Then hold Ctrl, V, `-`, 1; release.\
+  **Expected:** `3` jumps three clips older (Clip 4, `two`). `-` adds "Number keys jump to newer clips" to the preview, and `1` then moves one newer.
+- [ ] **9.** Copy something new, then hold Ctrl, V, X.\
+  **Expected:** The header turns amber: **Cancel · {Default} Clip 1 of 6**, with "Release Ctrl to close without pasting." V and C do nothing now.
+- [ ] **10.** Release Ctrl.\
+  **Expected:** Nothing is pasted; a short "Cancelled" note. Ctrl+V tapped afterwards pastes the newest clip, so the clipboard is unchanged.
+- [ ] **11.** Hold Ctrl, V, V, X, X. Release.\
+  **Expected:** After the second X the header turns red: **Delete · …**. On release a "Clip deleted" note; the tray tooltip count drops by 1 and `--list` no longer shows that clip.
+- [ ] **12.** Hold Ctrl and Shift, V (Shift held from the start).\
+  **Expected:** No paste mode: Ctrl+Shift+V goes to the app unchanged.
+- [ ] **13.** Hold Ctrl, V, then also hold Shift; release Ctrl, then Shift.\
+  **Expected:** The clip is pasted as plain Ctrl+V (not Ctrl+Shift+V) and then deleted (pop): the count drops by 1.
+- [ ] **14.** Copy a password from KeePass (or KeePassXC), then tap Ctrl+V in a text field.\
+  **Expected:** The password is pasted, not an older clip. Holding Ctrl, V shows **{Default} Clipboard** and "Text that Clipjump Rust didn't record." The password is never shown. V moves on to the recorded clips.
+- [ ] **15.** In Paint, copy a selection; tap Ctrl+V back in Paint.\
+  **Expected:** The image is pasted (images aren't recorded until M3; the preview says "An image that …"). From M3 on, the image is a clip and the preview shows it.
+- [ ] **16.** Switch the keyboard layout to Polish (Programmer) or German. Type AltGr+Z (Polish: `ż`) or AltGr+Q (German: `@`), then AltGr+V.\
+  **Expected:** The AltGr characters are typed as usual, and AltGr+V doesn't open paste mode. (AltGr is Ctrl+Right Alt to Windows.)
+- [ ] **17.** Start Notepad as administrator; tap Ctrl+V in it.\
+  **Expected:** A normal paste of whatever is on the clipboard; paste mode doesn't open there. Windows hides keys typed into an administrator window from programs that aren't, and blocks their simulated keys (UIPI). Run Clipjump Rust as administrator to use paste mode there. Log: `foreground window is elevated: Ctrl+V passes through`.
+- [ ] **18.** Hold Ctrl, V, then (still holding Ctrl) press Alt+Del. On the Ctrl+Alt+Del screen let go of all keys and choose **Lock**, then sign in again. Repeat, choosing **Cancel** instead.\
+  **Expected:** Both times paste mode is gone and nothing was pasted. The log says `paste mode: cancelled (session locked)` or `(Ctrl is up but its release was missed)`.
+- [ ] **19.** Exit, and start again with a new data folder (`--data %TEMP%\cjrs-m2-empty`). Empty the clipboard in PowerShell with the command below this list. Hold Ctrl, V.\
+  **Expected:** The preview says **{Default} Clip 0 of 0** and "No clips yet." Release: nothing happens.
+- [ ] **20.** `data\clipjump-rs.log`\
+  **Expected:** Lines like `keyboard hook installed`, `paste mode: open on Some(Clip(0)) of 5 clips`, `paste mode: Paste { index: 2, pop: false }`, `clip 4 deleted`. Clip text never appears.
 
 Emptying the clipboard for step 19:
 
 ```powershell
 Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::Clear()
 ```
+
+## M3: images, files and rich text
+
+Exit the original Clipjump first. Start from an empty data folder, and have Paint, Explorer, Word (or WordPad) and a browser at hand. If you have a second monitor with a different scale (for example 100 % and 150 %), keep it on for step 13.
+
+```bat
+:: cmd
+clipjump-rs.exe --data %TEMP%\cjrs-m3 --debug
+```
+
+```powershell
+# PowerShell
+.\clipjump-rs.exe --data $env:TEMP\cjrs-m3 --debug
+```
+
+- [x] **1.** Snip a screenshot (Win+Shift+S, drag a rectangle).\
+  **Expected:** The "Transferred to Clipjump Rust {Default}" note appears; the tray tooltip says 1 clip.
+- [x] **2.** In Notepad, copy a line of text. Then, in Paint, hold Ctrl, V, V.\
+  **Expected:** The preview steps from the text (Clip 1) to **Clip 2**: a picture of the screenshot, sharp, with "Image, W × H" under it in grey, the size in pixels of what you snipped.
+- [x] **3.** Release Ctrl.\
+  **Expected:** The screenshot is pasted into Paint.
+- [x] **4.** Snip the same area again without changing anything on screen.\
+  **Expected:** No note and no new clip: the same picture isn't recorded twice. (If something on screen changed, such as the clock, it is a new clip.)
+- [x] **5.** In a browser, right-click an image with transparent parts (a logo on a website) > Copy image. Hold Ctrl, V.\
+  **Expected:** A new image clip; transparent parts show the dark preview background, without black or white fringes. Paste it into Word or PowerPoint: the transparency is kept. Paste it into Paint: the picture is pasted (transparent parts may turn white).
+- [x] **6.** In Explorer, select two files and press Ctrl+C. Hold Ctrl, V.\
+  **Expected:** The preview reads "2 items in C:\…" with the two names below.
+- [x] **7.** Copy some text (so the files are no longer the newest clip). Go to another folder in Explorer, hold Ctrl, V, V until the file clip shows, release.\
+  **Expected:** Both files are copied into that folder.
+- [x] **8.** Select a file in Explorer and press **Ctrl+X** (cut). Copy some text. Then in another folder, hold Ctrl, V, V to the file clip, release.\
+  **Expected:** The file is **copied**, not moved: it is still in its first folder.
+- [x] **9.** Cut a file (Ctrl+X) and tap Ctrl+V in another folder straight away.\
+  **Expected:** The file is moved, as Explorer normally does: the clipboard still held Explorer's own cut, so it wasn't rewritten.
+- [ ] **10.** In Word (or WordPad), type a few words, make one **bold** and one red, copy them. Copy some plain text in Notepad. In Word, hold Ctrl, V, V to the Word clip, release.\
+  **Expected:** The words are pasted with bold and color. In Notepad the same clip pastes as plain text. If the color is lost, click the Paste Options button that appears (or press Ctrl), and note whether "Keep Source Formatting" brings it back; also send the `clipboard seq …:` log line of the Word copy, which lists the formats Word offered.  <-
+- [ ] **11.** Copy the same Word words again, unchanged. Then make them italic and copy again. Copy plain text in Notepad, then hold Ctrl, V, V to the Word clip in Word, release.\
+  **Expected:** Neither copy adds a clip (no note; the count stays the same). The log says `same text as clip …; its formatting was updated` for the italic copy. The paste is italic: the clip holds the formatting copied last (PLAN.md decision 14).
+- [x] **12.** In Excel, select a few cells and copy them. Hold Ctrl, V.\
+  **Expected:** A text clip with the cells' text (tabs between columns). Pasting it into Word gives a table; into Notepad, text. The log shows no delay; it says `clip … text`.
+- [x] **13.** Move the mouse to the other monitor and hold Ctrl, V on the image clip; then do the same on the first monitor.\
+  **Expected:** On each monitor the picture and the text are sharp, and the picture has the same size next to the text on both.
+- [x] **14.** Hold Ctrl, V to the screenshot clip, X, X, release.\
+  **Expected:** "Clip deleted"; the count drops by 1. Hold Ctrl, V again: no picture of the deleted clip shows anywhere.
+- [x] **15.** List the clips with `--list` (as in M1).\
+  **Expected:** Kinds `image`, `files` and `text`, with sizes. No contents.
+- [x] **16.** `data\clipjump-rs.log`\
+  **Expected:** Lines like `capture seq 812: clip 5 image 8294440 B from SnippingTool.exe` and `clip 6 files 132 B from explorer.exe`. No file names or text.

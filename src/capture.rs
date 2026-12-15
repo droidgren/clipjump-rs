@@ -5,11 +5,34 @@
 //! which `check_header` judges. Only if it passes is the payload read, and
 //! `build` turns it into a `NewClip`. A password marked as excluded is
 //! therefore never read at all.
+//!
+//! **Kinds** (PLAN.md §3, M3). Files (CF_HDROP) come first: Explorer offers
+//! nothing else worth keeping. Then text, kept with its `HTML Format` and
+//! `Rich Text Format` so formatting survives. Those are kept in the order the
+//! source app offered them, because programs such as Word pick the first one
+//! they know, and the duplicate check ignores them (see `text_hash`). An image is recorded when there
+//! is no text, or only blank text (Word adds a placeholder character to a
+//! copied picture). Text with an image next to it, such as cells from Excel,
+//! stays a text clip and the image is not read: Excel draws it only when asked,
+//! which can take seconds.
 
 use crate::model::{Hash, Kind, NewClip};
+use crate::strings;
 
+pub const CF_DIB: u32 = 8;
 pub const CF_UNICODETEXT: u32 = 13;
+pub const CF_HDROP: u32 = 15;
 pub const CF_LOCALE: u32 = 16;
+pub const CF_DIBV5: u32 = 17;
+
+/// Registered formats, by name.
+pub const FMT_PNG: &str = "PNG";
+pub const FMT_HTML: &str = "HTML Format";
+pub const FMT_RTF: &str = "Rich Text Format";
+pub const FMT_DROP_EFFECT: &str = "Preferred DropEffect";
+
+/// `Preferred DropEffect` for copying files.
+pub const DROPEFFECT_COPY: u32 = 1;
 
 /// How many characters of text a `ClipMeta` keeps for previews.
 pub const PREVIEW_CHARS: usize = 300;
@@ -19,6 +42,14 @@ pub const PREVIEW_CHARS: usize = 300;
 /// paste mode to the clipboard, so recording those would copy its history.
 /// Becomes a setting in M4.
 pub const DEFAULT_IGNORE_EXES: &[&str] = &["Clipjump.exe", "Clipjump_x64.exe"];
+
+/// This session's ids of the registered formats we look for; 0 = unknown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Registered {
+    pub png: u32,
+    pub html: u32,
+    pub rtf: u32,
+}
 
 /// Facts about the clipboard that are cheap to read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -33,6 +64,7 @@ pub struct Header {
     pub exclude_marker: bool,
     /// The DWORD in `CanIncludeInClipboardHistory`, if that format is present.
     pub can_include_in_history: Option<u32>,
+    pub reg: Registered,
 }
 
 /// What the reader knows about us.
@@ -58,16 +90,27 @@ pub enum Skip {
     IgnoredApp(String),
     /// The clipboard was emptied.
     Empty,
-    /// No text. Images and files come in M3.
+    /// No text, files or image.
     Unsupported,
-    /// A format is larger than the cap.
+    /// The main format is larger than the cap.
     TooBig,
     EmptyText,
+    /// The file list or image couldn't be read.
+    Unreadable,
     /// Identical to the newest clip.
     Duplicate,
 }
 
-pub fn check_header(h: &Header, ctx: &Ctx) -> Result<(), Skip> {
+/// The main formats on offer, as `check_header` found them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wanted {
+    pub files: bool,
+    pub text: bool,
+    /// The image format to read, if any: PNG (keeps transparency), else CF_DIB.
+    pub image: Option<u32>,
+}
+
+pub fn check_header(h: &Header, ctx: &Ctx) -> Result<Wanted, Skip> {
     if h.seq != 0 && h.seq == ctx.last_seq {
         return Err(Skip::Unchanged);
     }
@@ -85,44 +128,154 @@ pub fn check_header(h: &Header, ctx: &Ctx) -> Result<(), Skip> {
     if h.formats.is_empty() {
         return Err(Skip::Empty);
     }
-    if !h.formats.contains(&CF_UNICODETEXT) {
+    let has = |f: u32| f != 0 && h.formats.contains(&f);
+    // Windows offers CF_DIB for any bitmap (it converts CF_BITMAP and
+    // CF_DIBV5), and decodes it more reliably than CF_DIBV5.
+    let image = [h.reg.png, CF_DIB, CF_DIBV5].into_iter().find(|&f| has(f));
+    let w = Wanted { files: has(CF_HDROP), text: has(CF_UNICODETEXT), image };
+    if !w.files && !w.text && w.image.is_none() {
         return Err(Skip::Unsupported);
     }
-    Ok(())
+    Ok(w)
 }
 
-/// The payload, read only after `check_header` passed.
+/// The payload, read only after `check_header` passed. Images are decoded
+/// separately (WIC) and go through `build_image`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Body {
+    Text(TextBody),
+    /// CF_HDROP as stored.
+    Files(Vec<u8>),
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Body {
+pub struct TextBody {
     /// CF_UNICODETEXT as stored, possibly with a NUL and garbage after the text.
-    pub text_units: Vec<u16>,
+    pub units: Vec<u16>,
     /// The size of the CF_UNICODETEXT block in bytes.
-    pub text_bytes: usize,
+    pub bytes: usize,
     pub locale: Option<Vec<u8>>,
+    pub html: Option<Vec<u8>>,
+    pub rtf: Option<Vec<u8>>,
 }
 
-pub fn build(h: &Header, body: &Body, now_utc_ms: i64) -> Result<NewClip, Skip> {
-    let end = body.text_units.iter().position(|&u| u == 0).unwrap_or(body.text_units.len());
-    let text = String::from_utf16_lossy(&body.text_units[..end]);
+/// The text up to its first NUL.
+pub fn text_units(units: &[u16]) -> &[u16] {
+    let end = units.iter().position(|&u| u == 0).unwrap_or(units.len());
+    &units[..end]
+}
+
+/// True if the text has nothing visible: only white space and U+FFFC, the
+/// placeholder Word puts in the text of a copied picture.
+pub fn is_blank(units: &[u16]) -> bool {
+    char::decode_utf16(text_units(units).iter().copied()).all(|c| c.is_ok_and(|c| c.is_whitespace() || c == '\u{FFFC}'))
+}
+
+pub fn build(h: &Header, body: Body, now_utc_ms: i64) -> Result<NewClip, Skip> {
+    match body {
+        Body::Text(t) => build_text(h, t, now_utc_ms),
+        Body::Files(hdrop) => build_files(h, hdrop, now_utc_ms),
+    }
+}
+
+fn build_text(h: &Header, t: TextBody, now_utc_ms: i64) -> Result<NewClip, Skip> {
+    let text = String::from_utf16_lossy(text_units(&t.units));
     if text.is_empty() {
         return Err(Skip::EmptyText);
     }
+    // Rich formats first, in the order the source app offered them: programs
+    // that take the first format they know then get the one it meant.
+    let pos = |id: u32| h.formats.iter().position(|&f| f != 0 && f == id).unwrap_or(usize::MAX);
+    let mut rich = [(pos(h.reg.html), FMT_HTML, t.html), (pos(h.reg.rtf), FMT_RTF, t.rtf)];
+    rich.sort_by_key(|r| r.0);
     let mut formats = Vec::new();
-    let mut size = body.text_bytes as u64;
-    if let Some(l) = &body.locale {
-        size += l.len() as u64;
-        formats.push((format_name(CF_LOCALE), l.clone()));
+    for (_, name, data) in rich {
+        if let Some(d) = data.filter(|d| !d.is_empty()) {
+            formats.push((name.to_string(), d));
+        }
     }
+    let hash = text_hash(&text);
+    if let Some(l) = t.locale {
+        formats.push((format_name(CF_LOCALE), l));
+    }
+    let size = t.bytes as u64 + formats.iter().map(|(_, d)| d.len() as u64).sum::<u64>();
     Ok(NewClip {
         created_utc: now_utc_ms,
         kind: Kind::Text,
         size,
         preview: text.chars().take(PREVIEW_CHARS).collect(),
-        hash: text_hash(&text),
+        hash,
         text: Some(text),
         formats,
+        thumb: None,
         source_exe: h.owner_exe.clone(),
     })
+}
+
+fn build_files(h: &Header, hdrop: Vec<u8>, now_utc_ms: i64) -> Result<NewClip, Skip> {
+    let paths = parse_hdrop(&hdrop).ok_or(Skip::Unreadable)?;
+    let preview: String = strings::files_preview(&paths).chars().take(PREVIEW_CHARS).collect();
+    Ok(NewClip {
+        created_utc: now_utc_ms,
+        kind: Kind::Files,
+        size: hdrop.len() as u64,
+        preview,
+        text: None,
+        hash: files_hash(&paths),
+        // A pasted clip always copies, even if the files were cut: by the
+        // time an older clip is pasted, a move could surprise (decision 14).
+        formats: vec![
+            (format_name(CF_HDROP), hdrop),
+            (FMT_DROP_EFFECT.to_string(), DROPEFFECT_COPY.to_le_bytes().to_vec()),
+        ],
+        thumb: None,
+        source_exe: h.owner_exe.clone(),
+    })
+}
+
+/// A decoded clipboard image, ready to store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageClip {
+    pub width: u32,
+    pub height: u32,
+    /// `image_hash` of the pixels.
+    pub hash: Hash,
+    pub png: Vec<u8>,
+    /// A smaller PNG for previews, if the image is large.
+    pub thumb: Option<Vec<u8>>,
+    /// Bytes of the clipboard format it was read from.
+    pub source_bytes: u64,
+}
+
+pub fn build_image(h: &Header, img: ImageClip, now_utc_ms: i64) -> NewClip {
+    NewClip {
+        created_utc: now_utc_ms,
+        kind: Kind::Image,
+        size: img.source_bytes,
+        preview: strings::image_preview(img.width, img.height),
+        text: None,
+        hash: img.hash,
+        formats: vec![(FMT_PNG.to_string(), img.png)],
+        thumb: img.thumb,
+        source_exe: h.owner_exe.clone(),
+    }
+}
+
+/// The paths in a CF_HDROP (a `DROPFILES` header, then NUL-separated paths
+/// ending with an empty one). None if malformed or empty.
+pub fn parse_hdrop(data: &[u8]) -> Option<Vec<String>> {
+    let u32_at = |i: usize| data.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let start = u32_at(0)? as usize;
+    let wide = u32_at(16)? != 0;
+    let list = data.get(start..)?;
+    let paths: Vec<String> = if wide {
+        let units: Vec<u16> = list.as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c)).collect();
+        units.split(|&u| u == 0).take_while(|p| !p.is_empty()).map(String::from_utf16_lossy).collect()
+    } else {
+        // ANSI: only for the preview and the hash; the bytes are pasted as stored.
+        list.split(|&b| b == 0).take_while(|p| !p.is_empty()).map(|p| String::from_utf8_lossy(p).into_owned()).collect()
+    };
+    (!paths.is_empty()).then_some(paths)
 }
 
 /// The name a standard format is stored under.
@@ -139,12 +292,36 @@ pub fn standard_format_id(name: &str) -> Option<u32> {
     digits.parse().ok().filter(|&id| id != 0)
 }
 
-/// The dedupe hash of a text clip. Locale is left out: the same text copied
-/// from two apps is the same clip. M3 extends this to rich formats.
+/// The dedupe hash of a text clip: the text alone. Locale and formatting are
+/// left out: Word's HTML differs on every copy, even of unchanged text, so
+/// comparing it would record each copy again. When the same text arrives with
+/// other formatting, the worker updates the newest clip's formats instead
+/// (PLAN.md decision 14).
 pub fn text_hash(text: &str) -> Hash {
     let mut h = Fnv128::new();
     h.write(b"text\0");
     h.write(text.as_bytes());
+    h.finish()
+}
+
+pub fn files_hash(paths: &[String]) -> Hash {
+    let mut h = Fnv128::new();
+    h.write(b"files");
+    for p in paths {
+        h.write(b"\0");
+        h.write(p.as_bytes());
+    }
+    h.finish()
+}
+
+/// The dedupe hash of an image: its pixels, so the same picture is the same
+/// clip whether it arrived as PNG or as a bitmap.
+pub fn image_hash(width: u32, height: u32, bgra: &[u8]) -> Hash {
+    let mut h = Fnv128::new();
+    h.write(b"image\0");
+    h.write(&width.to_le_bytes());
+    h.write(&height.to_le_bytes());
+    h.write(bgra);
     h.finish()
 }
 
@@ -177,9 +354,8 @@ mod tests {
     use super::*;
 
     const ME: u32 = 4242;
-    const CF_DIB: u32 = 8;
-    const CF_HDROP: u32 = 15;
-    const CF_DIBV5: u32 = 17;
+    const PNG_ID: u32 = 0xC123;
+    const HTML_ID: u32 = 0xC124;
 
     fn ctx() -> Ctx<'static> {
         Ctx { own_seq: 0, our_pid: ME, last_seq: 0, ignore_exes: DEFAULT_IGNORE_EXES }
@@ -191,6 +367,7 @@ mod tests {
             owner_pid: Some(1),
             owner_exe: Some("notepad.exe".into()),
             formats: formats.to_vec(),
+            reg: Registered { png: PNG_ID, html: HTML_ID, rtf: 0xC125 },
             ..Default::default()
         }
     }
@@ -199,9 +376,28 @@ mod tests {
         s.encode_utf16().chain([0]).collect()
     }
 
+    fn text_body(s: &str) -> TextBody {
+        let u = units(s);
+        TextBody { bytes: u.len() * 2, units: u, ..Default::default() }
+    }
+
+    /// A DROPFILES block with wide paths.
+    fn hdrop(paths: &[&str]) -> Vec<u8> {
+        let mut d = Vec::new();
+        d.extend_from_slice(&20u32.to_le_bytes());
+        d.extend_from_slice(&[0; 12]); // pt, fNC
+        d.extend_from_slice(&1u32.to_le_bytes()); // fWide
+        for p in paths {
+            d.extend(p.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+        }
+        d.extend_from_slice(&[0, 0]);
+        d
+    }
+
     #[test]
     fn plain_text_passes() {
-        assert_eq!(check_header(&header(&[CF_UNICODETEXT, CF_LOCALE]), &ctx()), Ok(()));
+        let w = check_header(&header(&[CF_UNICODETEXT, CF_LOCALE]), &ctx()).unwrap();
+        assert_eq!(w, Wanted { files: false, text: true, image: None });
     }
 
     #[test]
@@ -212,16 +408,31 @@ mod tests {
         assert_eq!(check_header(&Header { owner_pid: Some(ME), ..h.clone() }, &ctx()), Err(Skip::OwnWrite));
         assert_eq!(check_header(&Header { exclude_marker: true, ..h.clone() }, &ctx()), Err(Skip::Excluded));
         assert_eq!(check_header(&Header { can_include_in_history: Some(0), ..h.clone() }, &ctx()), Err(Skip::Excluded));
-        assert_eq!(check_header(&Header { can_include_in_history: Some(1), ..h.clone() }, &ctx()), Ok(()));
+        assert!(check_header(&Header { can_include_in_history: Some(1), ..h.clone() }, &ctx()).is_ok());
         assert_eq!(check_header(&header(&[]), &ctx()), Err(Skip::Empty));
-        assert_eq!(check_header(&header(&[CF_DIB, CF_DIBV5]), &ctx()), Err(Skip::Unsupported));
-        assert_eq!(check_header(&header(&[CF_HDROP]), &ctx()), Err(Skip::Unsupported));
+        assert_eq!(check_header(&header(&[HTML_ID, 0xC200]), &ctx()), Err(Skip::Unsupported));
+        // An excluded image is never read either.
+        assert_eq!(check_header(&Header { exclude_marker: true, ..header(&[CF_DIB]) }, &ctx()), Err(Skip::Excluded));
+    }
+
+    #[test]
+    fn files_images_and_mixtures() {
+        let w = |f: &[u32]| check_header(&header(f), &ctx()).unwrap();
+        assert_eq!(w(&[CF_HDROP]), Wanted { files: true, text: false, image: None });
+        assert_eq!(w(&[CF_DIB, CF_DIBV5]).image, Some(CF_DIB));
+        assert_eq!(w(&[CF_DIBV5]).image, Some(CF_DIBV5));
+        assert_eq!(w(&[CF_DIB, PNG_ID, CF_DIBV5]).image, Some(PNG_ID));
+        let excel = w(&[CF_UNICODETEXT, HTML_ID, CF_DIB]);
+        assert!(excel.text && excel.image == Some(CF_DIB));
+        // An unknown PNG id (0) never matches a format.
+        let h = Header { reg: Registered::default(), ..header(&[0xC123]) };
+        assert_eq!(check_header(&h, &ctx()), Err(Skip::Unsupported));
     }
 
     #[test]
     fn own_seq_zero_means_none() {
         let h = Header { seq: 0, ..header(&[CF_UNICODETEXT]) };
-        assert_eq!(check_header(&h, &ctx()), Ok(()));
+        assert!(check_header(&h, &ctx()).is_ok());
     }
 
     #[test]
@@ -229,15 +440,16 @@ mod tests {
         let h = Header { owner_exe: Some("CLIPJUMP_X64.EXE".into()), ..header(&[CF_UNICODETEXT]) };
         assert_eq!(check_header(&h, &ctx()), Err(Skip::IgnoredApp("CLIPJUMP_X64.EXE".into())));
         let h = Header { owner_exe: Some("clipjump-rs.exe".into()), ..header(&[CF_UNICODETEXT]) };
-        assert_eq!(check_header(&h, &ctx()), Ok(()));
+        assert!(check_header(&h, &ctx()).is_ok());
     }
 
     #[test]
     fn build_cuts_at_nul_and_keeps_locale() {
         let mut u = units("h\u{e9}llo");
         u.extend([0x41, 0x42]); // garbage after the NUL
-        let body = Body { text_bytes: u.len() * 2, text_units: u, locale: Some(vec![0x1d, 0x04, 0, 0]) };
-        let c = build(&header(&[CF_UNICODETEXT, CF_LOCALE]), &body, 77).unwrap();
+        let body =
+            TextBody { bytes: u.len() * 2, units: u, locale: Some(vec![0x1d, 0x04, 0, 0]), ..Default::default() };
+        let c = build(&header(&[CF_UNICODETEXT, CF_LOCALE]), Body::Text(body), 77).unwrap();
         assert_eq!(c.text.as_deref(), Some("h\u{e9}llo"));
         assert_eq!(c.preview, "h\u{e9}llo");
         assert_eq!(c.kind, Kind::Text);
@@ -246,30 +458,117 @@ mod tests {
         assert_eq!(c.formats, vec![("CF_16".to_string(), vec![0x1d, 0x04, 0, 0])]);
         assert_eq!(c.source_exe.as_deref(), Some("notepad.exe"));
         assert_eq!(c.hash, text_hash("h\u{e9}llo"));
+        assert_eq!(c.thumb, None);
+    }
+
+    #[test]
+    fn rich_text_keeps_html_and_rtf_in_source_order() {
+        let body = || TextBody {
+            html: Some(b"<b>hi</b>".to_vec()),
+            rtf: Some(b"{\\rtf1 \\b hi}".to_vec()),
+            locale: Some(vec![9, 4, 0, 0]),
+            ..text_body("hi")
+        };
+        let names = |c: &NewClip| c.formats.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+        // Word offers RTF before HTML; other programs the other way round.
+        let word = build(&header(&[0xC125, HTML_ID, CF_UNICODETEXT]), Body::Text(body()), 0).unwrap();
+        assert_eq!(names(&word), [FMT_RTF, FMT_HTML, "CF_16"]);
+        let other = build(&header(&[HTML_ID, CF_UNICODETEXT, 0xC125]), Body::Text(body()), 0).unwrap();
+        assert_eq!(names(&other), [FMT_HTML, FMT_RTF, "CF_16"]);
+        assert_eq!(word.size, 6 + 9 + 13 + 4);
+        // Formatting doesn't count in the duplicate check.
+        assert_eq!(word.hash, text_hash("hi"));
+        // An empty rich format is dropped.
+        let empty = TextBody { html: Some(Vec::new()), ..text_body("hi") };
+        assert!(build(&header(&[]), Body::Text(empty), 0).unwrap().formats.is_empty());
     }
 
     #[test]
     fn build_without_nul_and_lone_surrogate() {
-        let body = Body { text_units: vec![0x61, 0xD800, 0x62], text_bytes: 6, locale: None };
-        let c = build(&header(&[CF_UNICODETEXT]), &body, 0).unwrap();
+        let body = TextBody { units: vec![0x61, 0xD800, 0x62], bytes: 6, ..Default::default() };
+        let c = build(&header(&[CF_UNICODETEXT]), Body::Text(body), 0).unwrap();
         assert_eq!(c.text.as_deref(), Some("a\u{FFFD}b"));
         assert!(c.formats.is_empty());
     }
 
     #[test]
     fn empty_text_is_skipped() {
-        let body = Body { text_units: vec![0, 0x41], text_bytes: 4, locale: None };
-        assert_eq!(build(&header(&[CF_UNICODETEXT]), &body, 0), Err(Skip::EmptyText));
+        let body = TextBody { units: vec![0, 0x41], bytes: 4, ..Default::default() };
+        assert_eq!(build(&header(&[CF_UNICODETEXT]), Body::Text(body), 0), Err(Skip::EmptyText));
+    }
+
+    #[test]
+    fn blank_text() {
+        assert!(is_blank(&units("")));
+        assert!(is_blank(&units(" \r\n\t\u{FFFC}")));
+        assert!(!is_blank(&units(" x ")));
+        assert!(!is_blank(&[0xD800])); // a lone surrogate isn't nothing
+        let mut u = units(" ");
+        u.extend(units("hidden after the NUL"));
+        assert!(is_blank(&u));
     }
 
     #[test]
     fn preview_is_limited_in_chars() {
         let long: String = "\u{1F600}".repeat(PREVIEW_CHARS + 5);
-        let u = units(&long);
-        let body = Body { text_bytes: u.len() * 2, text_units: u, locale: None };
-        let c = build(&header(&[CF_UNICODETEXT]), &body, 0).unwrap();
+        let c = build(&header(&[CF_UNICODETEXT]), Body::Text(text_body(&long)), 0).unwrap();
         assert_eq!(c.preview.chars().count(), PREVIEW_CHARS);
         assert_eq!(c.text.unwrap().chars().count(), PREVIEW_CHARS + 5);
+    }
+
+    #[test]
+    fn hdrop_parsing() {
+        let d = hdrop(&[r"C:\a\one.txt", r"C:\a\tw\u{f6}.txt"]);
+        assert_eq!(parse_hdrop(&d).unwrap(), [r"C:\a\one.txt", r"C:\a\tw\u{f6}.txt"]);
+        // ANSI paths.
+        let mut a = d[..20].to_vec();
+        a[16] = 0;
+        a.extend_from_slice(b"C:\\x.bin\0D:\\y\0\0");
+        assert_eq!(parse_hdrop(&a).unwrap(), [r"C:\x.bin", r"D:\y"]);
+        // Malformed or empty.
+        assert_eq!(parse_hdrop(&d[..10]), None);
+        assert_eq!(parse_hdrop(&hdrop(&[])), None);
+        let mut far = d.clone();
+        far[0] = 200;
+        assert_eq!(parse_hdrop(&far), None);
+        // No terminator: the paths that are there still count.
+        assert_eq!(parse_hdrop(&d[..d.len() - 2]).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn files_clip_copies_and_previews_names() {
+        let d = hdrop(&[r"C:\docs\a.txt", r"C:\docs\b.txt"]);
+        let c = build(&header(&[CF_HDROP]), Body::Files(d.clone()), 5).unwrap();
+        assert_eq!(c.kind, Kind::Files);
+        assert_eq!(c.text, None);
+        assert_eq!(c.size, d.len() as u64);
+        assert_eq!(c.preview, "2 items in C:\\docs\na.txt\nb.txt");
+        assert_eq!(c.formats, vec![("CF_15".to_string(), d), (FMT_DROP_EFFECT.to_string(), vec![1, 0, 0, 0])]);
+        assert_eq!(c.hash, files_hash(&[r"C:\docs\a.txt".into(), r"C:\docs\b.txt".into()]));
+        assert_ne!(c.hash, files_hash(&[r"C:\docs\a.txt".into()]));
+        assert_eq!(build(&header(&[CF_HDROP]), Body::Files(vec![1, 2]), 0), Err(Skip::Unreadable));
+    }
+
+    #[test]
+    fn image_clip() {
+        let img = ImageClip {
+            width: 3,
+            height: 2,
+            hash: image_hash(3, 2, &[0; 24]),
+            png: vec![0x89, b'P'],
+            thumb: Some(vec![7]),
+            source_bytes: 64,
+        };
+        let c = build_image(&header(&[CF_DIB]), img, 9);
+        assert_eq!(c.kind, Kind::Image);
+        assert_eq!(c.size, 64);
+        assert_eq!(c.preview, strings::image_preview(3, 2));
+        assert_eq!(c.formats, vec![(FMT_PNG.to_string(), vec![0x89, b'P'])]);
+        assert_eq!(c.thumb, Some(vec![7]));
+        assert_eq!(c.text, None);
+        // Same pixels in a different shape are a different image.
+        assert_ne!(image_hash(3, 2, &[0; 24]), image_hash(2, 3, &[0; 24]));
+        assert_ne!(image_hash(3, 2, &[0; 24]), text_hash(""));
     }
 
     #[test]
@@ -292,5 +591,9 @@ mod tests {
         assert_eq!(text_hash("abc"), text_hash("abc"));
         assert_ne!(text_hash("abc"), text_hash("abd"));
         assert_ne!(text_hash("abc"), text_hash("abc "));
+        // As in M1, so clips stored then still dedupe.
+        let mut m1 = Fnv128::new();
+        m1.write(b"text\0abc");
+        assert_eq!(text_hash("abc"), m1.finish());
     }
 }
