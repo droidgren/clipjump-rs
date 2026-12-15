@@ -4,7 +4,7 @@ Clipjump Rust is an unofficial Rust port of Clipjump by Avi Aryan (https://githu
 
 It is a clipboard manager for Windows 10 and 11: every copy is kept, and holding Ctrl while tapping V lets you pick which one to paste. It ships as one small exe with no installer and no runtime dependencies.
 
-> **Status: pre-alpha (milestone M4).** Text, formatted text, images and files you copy are recorded and kept across restarts, and paste mode (hold Ctrl, tap V to pick a clip) pastes any of them. Settings, a Settings dialog and the tray menu are in place; once their manual checks pass, this becomes version 0.1. See [PLAN.md](PLAN.md) for the design and roadmap, and [CHANGELOG.md](CHANGELOG.md) for what changed in each milestone.
+> **Status: version 0.1.0 (milestones M0–M4).** Text, formatted text, images and files you copy are recorded and kept across restarts, and paste mode (hold Ctrl, tap V to pick a clip) pastes any of them. A settings file, a Settings dialog and the tray menu control it. See [PLAN.md](PLAN.md) for the design and roadmap, and [CHANGELOG.md](CHANGELOG.md) for what changed in each milestone.
 
 ## What it does so far
 

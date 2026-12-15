@@ -176,9 +176,9 @@ clipjump-rs.exe --data %TEMP%\cjrs-m3 --debug
   **Expected:** The file is **copied**, not moved: it is still in its first folder.
 - [x] **9.** Cut a file (Ctrl+X) and tap Ctrl+V in another folder straight away.\
   **Expected:** The file is moved, as Explorer normally does: the clipboard still held Explorer's own cut, so it wasn't rewritten.
-- [ ] **10.** In Word (or WordPad), type a few words, make one **bold** and one red, copy them. Copy some plain text in Notepad. In Word, hold Ctrl, V, V to the Word clip, release.\
+- [x] **10.** In Word (or WordPad), type a few words, make one **bold** and one red, copy them. Copy some plain text in Notepad. In Word, hold Ctrl, V, V to the Word clip, release.\
   **Expected:** The words are pasted with bold and color. In Notepad the same clip pastes as plain text. If the color is lost, click the Paste Options button that appears (or press Ctrl), and note whether "Keep Source Formatting" brings it back; also send the `clipboard seq …:` log line of the Word copy, which lists the formats Word offered.  <-
-- [ ] **11.** Copy the same Word words again, unchanged. Then make them italic and copy again. Copy plain text in Notepad, then hold Ctrl, V, V to the Word clip in Word, release.\
+- [x] **11.** Copy the same Word words again, unchanged. Then make them italic and copy again. Copy plain text in Notepad, then hold Ctrl, V, V to the Word clip in Word, release.\
   **Expected:** Neither copy adds a clip (no note; the count stays the same). The log says `same text as clip …; its formatting was updated` for the italic copy. The paste is italic: the clip holds the formatting copied last (PLAN.md decision 14).
 - [x] **12.** In Excel, select a few cells and copy them. Hold Ctrl, V.\
   **Expected:** A text clip with the cells' text (tabs between columns). Pasting it into Word gives a table; into Notepad, text. The log shows no delay; it says `clip … text`.
