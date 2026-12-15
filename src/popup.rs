@@ -1,18 +1,19 @@
 //! A small popup near the mouse that never takes focus (PLAN.md §4).
 //!
-//! M1 uses it for the copy toast; M2 will reuse it for the paste-mode preview.
-//! It is a layered, topmost, click-through tool window drawn into a 32-bit DIB
-//! and shown with `UpdateLayeredWindow`, so it can have antialiased rounded
-//! corners. Text is drawn with GDI and sized for the monitor's DPI.
+//! Used for the copy toast and the paste-mode preview. It is a layered,
+//! topmost, click-through tool window drawn into a 32-bit DIB and shown with
+//! `UpdateLayeredWindow`, so it can have antialiased rounded corners. Text is
+//! drawn with GDI and sized for the monitor's DPI.
 
 use std::ffi::c_void;
 
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC,
-    CreateDIBSection, CreateFontIndirectW, DIB_RGB_COLORS, DT_CALCRECT, DT_EXPANDTABS, DT_NOPREFIX, DT_WORDBREAK,
-    DeleteDC, DeleteObject, DrawTextW, GdiFlush, GetDC, GetMonitorInfoW, HFONT, HGDIOBJ, MONITOR_DEFAULTTONEAREST,
-    MONITORINFO, MonitorFromPoint, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    CreateDIBSection, CreateFontIndirectW, DIB_RGB_COLORS, DT_CALCRECT, DT_EDITCONTROL, DT_EXPANDTABS, DT_NOPREFIX,
+    DT_WORDBREAK, DeleteDC, DeleteObject, DrawTextW, FW_SEMIBOLD, GdiFlush, GetDC, GetMonitorInfoW, HFONT, HGDIOBJ,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
+    TRANSPARENT,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI, SystemParametersInfoForDpi};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -30,20 +31,58 @@ const CLASS_NAME: PCWSTR = w!("clipjump-rs.popup");
 /// Colors as 0xRRGGBB. A dark scheme reads well on light and dark desktops.
 const BG: u32 = 0x2B2B2B;
 const BORDER: u32 = 0x4A4A4A;
-const FG: u32 = 0xF3F3F3;
+pub const FG: u32 = 0xF3F3F3;
+/// Header colors for the paste-mode preview.
+pub const ACCENT: u32 = 0x8CC8FF;
+pub const ACCENT_CANCEL: u32 = 0xF2C46D;
+pub const ACCENT_DELETE: u32 = 0xFF8A80;
+/// Secondary text, such as hints.
+pub const DIM: u32 = 0xB4B4B4;
 
 /// Sizes in pixels at 96 DPI.
 const PAD_X: i32 = 12;
 const PAD_Y: i32 = 7;
 const RADIUS: i32 = 6;
 const MAX_TEXT_WIDTH: i32 = 480;
+/// Space between blocks.
+const GAP: i32 = 4;
 /// Distance from the mouse pointer, so the popup doesn't sit under it.
 const OFFSET_X: i32 = 16;
 const OFFSET_Y: i32 = 20;
 
+/// A paragraph of the popup, drawn below the previous one.
+#[derive(Debug, Clone, Copy)]
+pub struct Block<'a> {
+    pub text: &'a str,
+    pub color: u32,
+    pub bold: bool,
+}
+
+impl<'a> Block<'a> {
+    pub fn plain(text: &'a str) -> Block<'a> {
+        Block { text, color: FG, bold: false }
+    }
+}
+
+/// The message font at one DPI, regular and semibold.
+struct Fonts {
+    dpi: u32,
+    regular: HFONT,
+    bold: HFONT,
+}
+
+impl Drop for Fonts {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeleteObject(HGDIOBJ::from(self.regular));
+            let _ = DeleteObject(HGDIOBJ::from(self.bold));
+        }
+    }
+}
+
 pub struct Popup {
     hwnd: HWND,
-    font: Option<(u32, HFONT)>,
+    fonts: Option<Fonts>,
 }
 
 impl Popup {
@@ -72,14 +111,19 @@ impl Popup {
                 Some(hinst),
                 None,
             )?;
-            Ok(Popup { hwnd, font: None })
+            Ok(Popup { hwnd, fonts: None })
         }
     }
 
     /// Shows `text` near `anchor` (screen coordinates, usually the mouse) on
     /// the anchor's monitor, without activating it.
     pub fn show_text(&mut self, text: &str, anchor: POINT) {
-        if let Err(e) = self.render(text, anchor) {
+        self.show(&[Block::plain(text)], anchor);
+    }
+
+    /// Shows the blocks one below the other near `anchor`.
+    pub fn show(&mut self, blocks: &[Block], anchor: POINT) {
+        if let Err(e) = self.render(blocks, anchor) {
             dlog!("popup: {e}");
         }
     }
@@ -90,14 +134,14 @@ impl Popup {
         }
     }
 
-    fn font_for(&mut self, dpi: u32) -> HFONT {
-        if let Some((d, f)) = self.font
-            && d == dpi
+    fn fonts_for(&mut self, dpi: u32) -> (HFONT, HFONT) {
+        if let Some(f) = &self.fonts
+            && f.dpi == dpi
         {
-            return f;
+            return (f.regular, f.bold);
         }
         let mut ncm = NONCLIENTMETRICSW { cbSize: size_of::<NONCLIENTMETRICSW>() as u32, ..Default::default() };
-        let font = unsafe {
+        let fonts = unsafe {
             let _ = SystemParametersInfoForDpi(
                 SPI_GETNONCLIENTMETRICS.0,
                 ncm.cbSize,
@@ -105,17 +149,18 @@ impl Popup {
                 0,
                 dpi,
             );
-            CreateFontIndirectW(&ncm.lfMessageFont)
+            let regular = CreateFontIndirectW(&ncm.lfMessageFont);
+            let mut lf = ncm.lfMessageFont;
+            lf.lfWeight = FW_SEMIBOLD.0 as i32;
+            let bold = CreateFontIndirectW(&lf);
+            Fonts { dpi, regular, bold }
         };
-        if let Some((_, old)) = self.font.replace((dpi, font)) {
-            unsafe {
-                let _ = DeleteObject(old.into());
-            }
-        }
-        font
+        let r = (fonts.regular, fonts.bold);
+        self.fonts = Some(fonts); // drops the old ones
+        r
     }
 
-    fn render(&mut self, text: &str, anchor: POINT) -> Result<(), String> {
+    fn render(&mut self, blocks: &[Block], anchor: POINT) -> Result<(), String> {
         unsafe {
             let mon = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
             let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -127,19 +172,26 @@ impl Popup {
             let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
             let px = |v: i32| (v * dpi as i32 + 48) / 96;
 
-            let font = self.font_for(dpi);
+            let (regular, bold) = self.fonts_for(dpi);
             let screen = GetDC(None);
             let mem = CreateCompatibleDC(Some(screen));
-            let old_font = SelectObject(mem, font.into());
+            let old_font = SelectObject(mem, regular.into());
 
-            // Measure, wrapping at the max width (or the monitor's, if smaller).
-            let mut wtext: Vec<u16> = text.encode_utf16().collect();
+            // Measure each block, wrapping at the max width (or the monitor's, if smaller).
+            let flags = DT_NOPREFIX | DT_WORDBREAK | DT_EDITCONTROL | DT_EXPANDTABS;
             let max_w = px(MAX_TEXT_WIDTH).min(work.right - work.left - 2 * px(PAD_X)).max(1);
-            let mut tr = RECT { left: 0, top: 0, right: max_w, bottom: 0 };
-            let flags = DT_NOPREFIX | DT_WORDBREAK | DT_EXPANDTABS;
-            DrawTextW(mem, &mut wtext, &mut tr, flags | DT_CALCRECT);
-            let w = tr.right + 2 * px(PAD_X);
-            let h = (tr.bottom + 2 * px(PAD_Y)).min(work.bottom - work.top);
+            let mut texts: Vec<Vec<u16>> = blocks.iter().map(|b| b.text.encode_utf16().collect()).collect();
+            let mut sizes = Vec::with_capacity(blocks.len());
+            for (b, t) in blocks.iter().zip(texts.iter_mut()) {
+                SelectObject(mem, if b.bold { bold } else { regular }.into());
+                let mut tr = RECT { left: 0, top: 0, right: max_w, bottom: 0 };
+                DrawTextW(mem, t, &mut tr, flags | DT_CALCRECT);
+                sizes.push((tr.right.min(max_w), tr.bottom));
+            }
+            let text_w = sizes.iter().map(|s| s.0).max().unwrap_or(0);
+            let text_h: i32 = sizes.iter().map(|s| s.1).sum::<i32>() + px(GAP) * (blocks.len() as i32 - 1).max(0);
+            let w = text_w + 2 * px(PAD_X);
+            let h = (text_h + 2 * px(PAD_Y)).min(work.bottom - work.top);
 
             let pos = place(anchor, (w, h), work, (px(OFFSET_X), px(OFFSET_Y)));
 
@@ -162,10 +214,19 @@ impl Popup {
                     let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize);
                     pixels.fill(0xFF00_0000 | BG);
                     SetBkMode(mem, TRANSPARENT);
-                    SetTextColor(mem, colorref(FG));
-                    let mut dr =
-                        RECT { left: px(PAD_X), top: px(PAD_Y), right: px(PAD_X) + tr.right, bottom: h - px(PAD_Y) };
-                    DrawTextW(mem, &mut wtext, &mut dr, flags);
+                    let mut top = px(PAD_Y);
+                    let bottom = h - px(PAD_Y);
+                    for ((b, t), &(_, bh)) in blocks.iter().zip(texts.iter_mut()).zip(&sizes) {
+                        if top >= bottom {
+                            break;
+                        }
+                        SelectObject(mem, if b.bold { bold } else { regular }.into());
+                        SetTextColor(mem, colorref(b.color));
+                        let mut dr =
+                            RECT { left: px(PAD_X), top, right: px(PAD_X) + text_w, bottom: (top + bh).min(bottom) };
+                        DrawTextW(mem, t, &mut dr, flags);
+                        top += bh + px(GAP);
+                    }
                     let _ = GdiFlush();
                     shape(pixels, w, h, px(RADIUS) as f32, px(1).max(1) as f32);
 
@@ -213,10 +274,8 @@ impl Drop for Popup {
     fn drop(&mut self) {
         unsafe {
             let _ = DestroyWindow(self.hwnd);
-            if let Some((_, f)) = self.font.take() {
-                let _ = DeleteObject(HGDIOBJ::from(f));
-            }
         }
+        // `fonts` is dropped after the window is gone.
     }
 }
 

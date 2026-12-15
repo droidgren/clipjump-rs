@@ -4,6 +4,9 @@
   The host path is absolute because .wsb files don't support relative paths; edit it if
   the repo lives elsewhere. The folder is mapped read-only, so the app falls back to
   %APPDATA%\clipjump-rs inside the sandbox.
+  Sandbox opens mapped folders through system services, so the host folder must be readable
+  by SYSTEM. If it isn't (for example a drive whose root denies SYSTEM), Sandbox fails with
+  "access denied": copy clipjump-rs.exe to a folder on C: and point HostFolder there.
 -->
 <Configuration>
   <Networking>Disable</Networking>

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardOwner,
+    CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardOwner,
     GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
@@ -22,6 +22,7 @@ use windows::core::{PWSTR, w};
 
 use crate::capture::{self, Body, CF_LOCALE, CF_UNICODETEXT, Ctx, Header, Skip};
 use crate::model::NewClip;
+use crate::store::Payload;
 
 /// Per-format cap (PLAN.md §7). Larger clips are skipped.
 pub const MAX_FORMAT_BYTES: usize = 64 * 1024 * 1024;
@@ -41,6 +42,10 @@ struct Markers {
     exclude: u32,
     viewer_ignore: u32,
     can_include: u32,
+    /// OLE's bookkeeping formats. `OleSetClipboard(NULL)` (what .NET's
+    /// `Clipboard.Clear()` calls) leaves these two behind with nothing else,
+    /// so on their own they mean "empty".
+    ole: [u32; 2],
 }
 
 fn markers() -> &'static Markers {
@@ -50,6 +55,7 @@ fn markers() -> &'static Markers {
             exclude: RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")),
             viewer_ignore: RegisterClipboardFormatW(w!("Clipboard Viewer Ignore")),
             can_include: RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")),
+            ole: [RegisterClipboardFormatW(w!("DataObject")), RegisterClipboardFormatW(w!("Ole Private Data"))],
         }
     })
 }
@@ -116,7 +122,10 @@ pub fn read(ctx: &Ctx, now_utc_ms: i64) -> Result<(Read, u32), String> {
         if f == 0 {
             break;
         }
-        h.formats.push(f);
+        // Left out, so a clipboard holding only these counts as empty.
+        if !m.ole.contains(&f) {
+            h.formats.push(f);
+        }
     }
     h.exclude_marker = h.formats.iter().any(|&f| f != 0 && (f == m.exclude || f == m.viewer_ignore));
     if m.can_include != 0 && h.formats.contains(&m.can_include) {
@@ -190,14 +199,12 @@ fn process_exe_name(pid: u32) -> Option<String> {
 }
 
 /// True if `format` is on the clipboard. Doesn't need the clipboard open.
-#[allow(dead_code)] // used by tests now, by paste mode in M2
 pub fn has_format(format: u32) -> bool {
     unsafe { IsClipboardFormatAvailable(format) }.is_ok()
 }
 
 /// Replaces the clipboard with `items` (format id, bytes) and records the new
 /// sequence number as our own, so the change isn't captured.
-#[allow(dead_code)] // used by tests now, by paste mode in M2
 pub fn write(owner: Option<HWND>, items: &[(u32, &[u8])]) -> Result<(), String> {
     let open = Open::new(owner)?;
     unsafe { EmptyClipboard() }.map_err(|e| format!("EmptyClipboard: {e}"))?;
@@ -224,9 +231,75 @@ pub fn write(owner: Option<HWND>, items: &[(u32, &[u8])]) -> Result<(), String> 
 }
 
 /// CF_UNICODETEXT bytes for `s`, NUL-terminated.
-#[allow(dead_code)] // used by tests now, by paste mode in M2
 pub fn text_bytes(s: &str) -> Vec<u8> {
     s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()
+}
+
+/// Puts a stored clip back on the clipboard: its text first, then its other
+/// formats in stored order.
+pub fn write_payload(owner: Option<HWND>, p: &Payload) -> Result<(), String> {
+    let text = p.text.as_deref().map(text_bytes);
+    let mut items: Vec<(u32, &[u8])> = Vec::with_capacity(p.formats.len() + 1);
+    if let Some(t) = &text {
+        items.push((CF_UNICODETEXT, t));
+    }
+    for (name, data) in &p.formats {
+        match format_id(name) {
+            Some(id) => items.push((id, data)),
+            None => crate::dlog!("paste: unknown clipboard format {name:?} left out"),
+        }
+    }
+    write(owner, &items)
+}
+
+/// The clipboard format id for a stored name.
+fn format_id(name: &str) -> Option<u32> {
+    if let Some(id) = capture::standard_format_id(name) {
+        return Some(id);
+    }
+    if name.is_empty() || name.starts_with("CF_") {
+        return None;
+    }
+    let w = crate::wide::to_wide(name);
+    match unsafe { RegisterClipboardFormatW(windows::core::PCWSTR(w.as_ptr())) } {
+        0 => None,
+        id => Some(id),
+    }
+}
+
+/// What kind of data is on the clipboard, judged from the formats offered
+/// without reading any of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Offered {
+    Nothing,
+    Text,
+    Image,
+    Files,
+    Other,
+}
+
+pub fn offered() -> Offered {
+    const CF_BITMAP: u32 = 2;
+    const CF_DIB: u32 = 8;
+    const CF_HDROP: u32 = 15;
+    const CF_DIBV5: u32 = 17;
+    if has_format(CF_HDROP) {
+        Offered::Files
+    } else if [CF_DIB, CF_DIBV5, CF_BITMAP].into_iter().any(has_format) {
+        Offered::Image
+    } else if has_format(CF_UNICODETEXT) {
+        Offered::Text
+    } else if unsafe { CountClipboardFormats() }
+        > markers().ole.into_iter().filter(|&f| f != 0 && has_format(f)).count() as i32
+    {
+        Offered::Other
+    } else {
+        Offered::Nothing
+    }
+}
+
+pub fn sequence_number() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
 }
 
 /// These change the real clipboard of the logged-on user, and anything else
@@ -275,6 +348,43 @@ mod tests {
         // The same sequence number again is a no-op.
         let (r, _) = read(&Ctx { own_seq: 0, last_seq: seq, ..ctx() }, 5).unwrap();
         assert!(matches!(r, Read::Skipped(Skip::Unchanged)));
+    }
+
+    #[test]
+    #[ignore]
+    fn stored_payload_round_trips() {
+        let _r = Restore::save();
+        let p = Payload {
+            text: Some("clipjump-rs paste \u{1F600}".into()),
+            formats: vec![("CF_16".into(), 0x041Du32.to_le_bytes().to_vec()), ("CF_bogus".into(), vec![1])],
+        };
+        write_payload(None, &p).unwrap();
+        assert_eq!(offered(), Offered::Text);
+        assert_eq!(sequence_number(), own_seq());
+        let (r, _) = read(&Ctx { own_seq: 0, ..ctx() }, 0).unwrap();
+        let Read::Clip(c) = r else { panic!("not read") };
+        assert_eq!(c.text, p.text);
+        assert_eq!(c.formats, vec![("CF_16".to_string(), 0x041Du32.to_le_bytes().to_vec())]);
+    }
+
+    #[test]
+    #[ignore]
+    fn ole_leftovers_count_as_empty() {
+        let _r = Restore::save();
+        let m = markers();
+        // What OleSetClipboard(NULL) leaves: the two OLE formats and nothing else.
+        write(None, &[(m.ole[0], &[0u8; 4][..]), (m.ole[1], &[0u8; 4][..])]).unwrap();
+        assert_eq!(offered(), Offered::Nothing);
+        let (r, _) = read(&Ctx { own_seq: 0, ..ctx() }, 0).unwrap();
+        assert!(matches!(r, Read::Skipped(Skip::Empty)));
+        // With real data next to them they change nothing.
+        write(None, &[(m.ole[0], &[0u8; 4][..]), (CF_UNICODETEXT, &text_bytes("x")), (m.ole[1], &[0u8; 4][..])])
+            .unwrap();
+        assert_eq!(offered(), Offered::Text);
+        let (r, _) = read(&Ctx { own_seq: 0, ..ctx() }, 0).unwrap();
+        assert!(matches!(r, Read::Clip(_)));
+        write(None, &[]).unwrap();
+        assert_eq!(offered(), Offered::Nothing);
     }
 
     #[test]

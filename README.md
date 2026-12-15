@@ -4,13 +4,19 @@ Clipjump Rust is an unofficial Rust port of Clipjump by Avi Aryan (https://githu
 
 It is a clipboard manager for Windows 10 and 11: every copy is kept, and holding Ctrl while tapping V lets you pick which one to paste. It ships as one small exe with no installer and no runtime dependencies.
 
-> **Status: pre-alpha (milestone M1).** Text you copy is recorded and kept across restarts; paste mode (Ctrl+V to pick a clip) comes in M2, images and files in M3. See [PLAN.md](PLAN.md) for the design and roadmap.
+> **Status: pre-alpha (milestone M2).** Text you copy is recorded and kept across restarts, and paste mode (hold Ctrl, tap V to pick a clip) works for text. Images and files come in M3, settings in M4. See [PLAN.md](PLAN.md) for the design and roadmap, and [CHANGELOG.md](CHANGELOG.md) for what changed in each milestone.
 
 ## What it does so far
 
 - Every text copy is stored in a database, and a short "Transferred to Clipjump Rust {Default}" note appears by the mouse. The tray tooltip shows how many clips there are.
 - Copying the same text as the newest clip again doesn't add a second copy.
 - Copies that the source app marks as private are not recorded. Password managers such as KeePass mark passwords this way (`ExcludeClipboardContentFromMonitorProcessing`, `Clipboard Viewer Ignore`, or `CanIncludeInClipboardHistory` = 0). An app that doesn't set these markers can't be told apart from any other copy.
+- **Paste mode.** Hold Ctrl and tap V: a preview by the mouse shows the newest clip. Tap V again for older clips, C for newer ones (both wrap around), A for the newest, 1-9 to jump that many clips (`-` flips the direction). Release Ctrl to paste the clip shown. A quick Ctrl+V tap pastes as usual.
+  - X switches to Cancel (release Ctrl to close without pasting); X again switches to Delete (release Ctrl to delete the clip shown).
+  - Holding Shift when you release Ctrl pastes the clip and then deletes it.
+  - The next paste mode starts on the clip you pasted last, until you copy something new.
+  - If the clipboard holds something that wasn't recorded (a password from a password manager, an image), paste mode starts on an extra "Clipboard" entry that pastes it unchanged. Its contents are not shown.
+  - Ctrl+Shift+V and AltGr+V are left alone, and so is Ctrl+V in programs running as administrator, where Windows doesn't let Clipjump Rust paste (planned for M9).
 - Clipboard changes made by the original Clipjump (`Clipjump.exe`, `Clipjump_x64.exe`) are ignored, so running both doesn't copy its paste-mode browsing into this history.
 
 ## Running
@@ -55,6 +61,7 @@ Measured at M0 (2026-12-14) with Rust 1.100.1, MSVC 14.44 (VS 2022 Build Tools),
 |---|---|
 | `clipjump-rs.exe` at M0 (tray, About, single instance, portable paths, log; includes the 15 KB icon) | **272.5 KB** (279,040 B) |
 | `clipjump-rs.exe` at M1 (adds capture, worker thread, SQLite store, toast, `--list`) | **384.0 KB** (393,216 B) |
+| `clipjump-rs.exe` at M2 (adds the keyboard hook, paste mode and its preview) | **412.5 KB** (422,400 B) |
 | M1 with `--features bundled-sqlite` | 1,470.5 KB (1,505,792 B) |
 | Probe baseline: an empty program with std and the static CRT | 201.0 KB (205,824 B) |
 | Probe + SQLite through Windows' `winsqlite3.dll` (`LoadLibraryExW`, a 20-function table, a small insert/select workload) | +12.0 KB |
@@ -62,7 +69,7 @@ Measured at M0 (2026-12-14) with Rust 1.100.1, MSVC 14.44 (VS 2022 Build Tools),
 
 So the default build uses the system `winsqlite3.dll` (3.53.4 on Windows 11 24H2) and the bundled engine is an opt-in fallback (`bundled-sqlite` feature, from M1). Most of the baseline is the Rust standard library and the static C runtime.
 
-The release exe imports only system DLLs: `kernel32`, `user32`, `gdi32`, `shell32`, `comctl32`, `ntdll`, `oleaut32` and the `api-ms-win-core-synch` and `api-ms-win-shcore-scaling` API sets (checked with `dumpbin /dependents` at M1). `winsqlite3.dll` is loaded at runtime from System32.
+The release exe imports only system DLLs: `kernel32`, `user32`, `gdi32`, `advapi32`, `shell32`, `comctl32`, `wtsapi32`, `ntdll`, `oleaut32` and the `api-ms-win-core-synch` and `api-ms-win-shcore-scaling` API sets (checked with `dumpbin /dependents` at M2). `winsqlite3.dll` is loaded at runtime from System32.
 
 ## License
 

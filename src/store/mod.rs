@@ -51,6 +51,16 @@ CREATE TABLE thumb(
 INSERT INTO channel(id, name, position) VALUES(0, 'Default', 0);
 ";
 
+/// What a clip puts back on the clipboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Payload {
+    /// CF_UNICODETEXT, without the NUL.
+    pub text: Option<String>,
+    /// The other formats, by name (`CF_<id>` or a registered name), in the
+    /// order they were stored.
+    pub formats: Vec<(String, Vec<u8>)>,
+}
+
 const META_COLUMNS: &str = "id, channel_id, created_utc, kind, size, preview, fixed, tags, hash, source_exe";
 
 pub struct Store {
@@ -119,15 +129,53 @@ impl Store {
         Ok(out)
     }
 
-    /// The hash of the newest clip in a channel.
-    pub fn newest_hash(&self, channel: u32) -> Result<Option<Hash>> {
-        let mut s = self.db.prepare("SELECT hash FROM clip WHERE channel_id = ?1 ORDER BY ord DESC LIMIT 1")?;
+    /// The id and hash of the newest clip in a channel.
+    pub fn newest(&self, channel: u32) -> Result<Option<(i64, Hash)>> {
+        let mut s = self.db.prepare("SELECT id, hash FROM clip WHERE channel_id = ?1 ORDER BY ord DESC LIMIT 1")?;
         s.bind_i64(1, channel as i64)?;
         if !s.step()? {
             return Ok(None);
         }
-        let blob = s.col_blob(0);
-        Ok(Hash::try_from(blob.as_slice()).ok())
+        let blob = s.col_blob(1);
+        Ok(Some((s.col_i64(0), Hash::try_from(blob.as_slice()).unwrap_or_default())))
+    }
+
+    /// The data of a clip, for putting it back on the clipboard. None if the
+    /// clip doesn't exist (any more).
+    pub fn payload(&self, id: i64) -> Result<Option<Payload>> {
+        let mut s = self.db.prepare("SELECT text FROM clip WHERE id = ?1")?;
+        s.bind_i64(1, id)?;
+        if !s.step()? {
+            return Ok(None);
+        }
+        let text = s.col_text(0);
+        drop(s);
+        let mut s = self.db.prepare("SELECT name, data FROM clip_format WHERE clip_id = ?1 ORDER BY rowid")?;
+        s.bind_i64(1, id)?;
+        let mut formats = Vec::new();
+        while s.step()? {
+            formats.push((s.col_text(0).unwrap_or_default(), s.col_blob(1)));
+        }
+        Ok(Some(Payload { text, formats }))
+    }
+
+    /// Deletes a clip and its formats. Returns whether it existed.
+    pub fn delete_clip(&self, id: i64) -> Result<bool> {
+        self.db.transaction(|db| {
+            // Explicit, rather than relying on ON DELETE CASCADE alone.
+            let mut s = db.prepare("DELETE FROM clip_format WHERE clip_id = ?1")?;
+            s.bind_i64(1, id)?;
+            s.run()?;
+            drop(s);
+            let mut s = db.prepare("DELETE FROM thumb WHERE clip_id = ?1")?;
+            s.bind_i64(1, id)?;
+            s.run()?;
+            drop(s);
+            let mut s = db.prepare("DELETE FROM clip WHERE id = ?1")?;
+            s.bind_i64(1, id)?;
+            s.run()?;
+            Ok(db.changes() > 0)
+        })
     }
 
     /// Adds a clip as the newest in `channel`, in one transaction.
@@ -248,7 +296,7 @@ mod tests {
         let s = Store::open(&t.db()).unwrap();
         assert_eq!(s.channel_name(0).unwrap(), "Default");
         assert!(s.list_channel(0).unwrap().is_empty());
-        assert_eq!(s.newest_hash(0).unwrap(), None);
+        assert_eq!(s.newest(0).unwrap(), None);
         assert_eq!(s.db.query_i64("PRAGMA user_version").unwrap(), SCHEMA_VERSION);
     }
 
@@ -260,7 +308,7 @@ mod tests {
             let a = s.add_clip(0, &clip("alpha", 1000)).unwrap();
             let b = s.add_clip(0, &clip("beta", 2000)).unwrap();
             assert!(b.id > a.id);
-            assert_eq!(s.newest_hash(0).unwrap(), Some(b.hash));
+            assert_eq!(s.newest(0).unwrap(), Some((b.id, b.hash)));
             let list = s.list_channel(0).unwrap();
             assert_eq!(list, vec![b.clone(), a.clone()]);
             assert_eq!(s.db.query_i64("SELECT count(*) FROM clip_format").unwrap(), 2);
@@ -271,6 +319,32 @@ mod tests {
         assert_eq!(list.iter().map(|c| c.preview.as_str()).collect::<Vec<_>>(), ["beta", "alpha"]);
         assert_eq!(list[0].source_exe.as_deref(), Some("notepad.exe"));
         assert_eq!(list[0].created_utc, 2000);
+    }
+
+    #[test]
+    fn payload_and_delete() {
+        let t = TempDir::new("delete");
+        let s = Store::open(&t.db()).unwrap();
+        let a = s.add_clip(0, &clip("alpha", 1)).unwrap();
+        let b = s.add_clip(0, &clip("beta", 2)).unwrap();
+        let p = s.payload(a.id).unwrap().unwrap();
+        assert_eq!(p.text.as_deref(), Some("alpha"));
+        assert_eq!(p.formats, vec![("CF_16".to_string(), vec![9, 4, 0, 0])]);
+
+        // A second connection reads what the first wrote (the app's UI thread does this).
+        let r = Store::open_read_only(&t.db()).unwrap();
+        assert_eq!(r.payload(b.id).unwrap().unwrap().text.as_deref(), Some("beta"));
+
+        assert!(s.delete_clip(b.id).unwrap());
+        assert!(!s.delete_clip(b.id).unwrap());
+        assert_eq!(s.payload(b.id).unwrap(), None);
+        assert_eq!(r.payload(b.id).unwrap(), None);
+        assert_eq!(s.list_channel(0).unwrap(), vec![a.clone()]);
+        assert_eq!(s.newest(0).unwrap(), Some((a.id, a.hash)));
+        assert_eq!(s.db.query_i64("SELECT count(*) FROM clip_format").unwrap(), 1);
+        // A new clip after a delete is still the newest.
+        let c = s.add_clip(0, &clip("gamma", 3)).unwrap();
+        assert_eq!(s.list_channel(0).unwrap()[0].id, c.id);
     }
 
     #[test]

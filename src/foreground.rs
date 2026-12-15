@@ -1,0 +1,116 @@
+//! Watches the foreground window, so the hook can leave Ctrl+V alone where
+//! our paste can't arrive (PLAN.md §7).
+//!
+//! Windows blocks `SendInput` into a window of a more privileged (elevated)
+//! process when we aren't elevated (UIPI). If paste mode opened there, the
+//! final Ctrl+V would be lost. So whenever the foreground window changes, its
+//! process is checked here and the hook is told to pass Ctrl+V through.
+//! Ignore lists (M4/M8) will hook in here as well.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
+use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EVENT_SYSTEM_FOREGROUND, GetForegroundWindow, GetWindowThreadProcessId, WINEVENT_OUTOFCONTEXT,
+};
+
+use crate::{dlog, hook};
+
+static WE_ARE_ELEVATED: AtomicBool = AtomicBool::new(false);
+static LAST_PASSTHROUGH: AtomicBool = AtomicBool::new(false);
+
+/// Keeps the WinEvent hook; it is removed when dropped. Callbacks arrive
+/// through the message loop of the thread that created it.
+pub struct Watch(HWINEVENTHOOK);
+
+impl Watch {
+    pub fn start() -> Watch {
+        WE_ARE_ELEVATED.store(token_elevated(unsafe { GetCurrentProcess() }).unwrap_or(false), Ordering::Relaxed);
+        let h = unsafe {
+            SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                None,
+                Some(on_event),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            )
+        };
+        if h.is_invalid() {
+            dlog!("SetWinEventHook failed; Ctrl+V in elevated windows may not paste");
+        }
+        update(unsafe { GetForegroundWindow() });
+        Watch(h)
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = UnhookWinEvent(self.0);
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn on_event(_: HWINEVENTHOOK, _: u32, hwnd: HWND, _: i32, _: i32, _: u32, _: u32) {
+    update(hwnd);
+}
+
+fn update(hwnd: HWND) {
+    let pass = !WE_ARE_ELEVATED.load(Ordering::Relaxed) && window_elevated(hwnd);
+    hook::set_passthrough(pass);
+    if LAST_PASSTHROUGH.swap(pass, Ordering::Relaxed) != pass {
+        dlog!(
+            "foreground window {} elevated: Ctrl+V {}",
+            if pass { "is" } else { "is not" },
+            if pass { "passes through" } else { "opens paste mode" }
+        );
+    }
+}
+
+/// True if the window's process is elevated, or so protected that we can't
+/// even ask (then our paste couldn't reach it either).
+fn window_elevated(hwnd: HWND) -> bool {
+    if hwnd.is_invalid() {
+        return false;
+    }
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid == 0 {
+        return false;
+    }
+    let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else { return true };
+    let r = token_elevated(process).unwrap_or(true);
+    unsafe {
+        let _ = CloseHandle(process);
+    }
+    r
+}
+
+/// None if the token can't be read.
+fn token_elevated(process: HANDLE) -> Option<bool> {
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+        let mut elev = TOKEN_ELEVATION::default();
+        let mut len = 0;
+        let r = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut elev as *mut _ as *mut _),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        );
+        let _ = CloseHandle(token);
+        r.ok()?;
+        Some(elev.TokenIsElevated != 0)
+    }
+}

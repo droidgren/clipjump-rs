@@ -1,0 +1,40 @@
+# Changelog
+
+All notable changes to Clipjump Rust are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Nothing has been released yet. The first release will be 0.1.0, once milestones M0–M4 are done (see [PLAN.md](PLAN.md) §9).
+
+## [Unreleased]
+
+### M2: paste mode for text (2026-12-15)
+
+#### Added
+- **Paste mode.** Hold Ctrl and tap V to see the newest clip in a preview by the mouse. Release Ctrl to paste it. A quick Ctrl+V tap pastes as usual.
+  - V moves to older clips and C to newer ones, both wrapping around. A jumps to the newest clip; 1–9 jump that many clips, and `-` flips their direction.
+  - X switches to Cancel: release Ctrl to close without pasting. X again switches to Delete: release Ctrl to delete the clip shown.
+  - Holding Shift when you release Ctrl pastes the clip and then deletes it (pop).
+  - The next paste mode starts on the clip you pasted last, until you copy something new.
+- If the clipboard holds something that wasn't recorded, paste mode starts on an extra "Clipboard" entry that pastes it unchanged. Examples: a password from a password manager, an image, or whatever was there when the app started. Its contents are never shown.
+- The clipboard is written only when you paste, and not at all when it already holds the chosen clip. Browsing and cancelling leave it untouched.
+- Ctrl+Shift+V and AltGr+V are left alone. So is Ctrl+V in programs running as administrator: Windows doesn't let a program that isn't elevated paste there. Paste mode for those windows is planned for M9.
+- Paste mode closes without pasting if the session is locked, or if Windows hides the Ctrl release (for example on the Ctrl+Alt+Del screen).
+- The app checks every few seconds that its keyboard hook is still installed, and reinstalls it if Windows removed it.
+
+### M1: capture text and persist (2026-12-15)
+
+#### Added
+- Every text copy is stored in a database (`data\clipjump-rs.db`), and a short "Transferred to Clipjump Rust {Default}" note appears by the mouse.
+- Copying the same text as the newest clip again doesn't add a second copy.
+- Copies that the source app marks as private are not recorded; password managers such as KeePass mark passwords this way.
+- Clipboard changes made by the original Clipjump are ignored.
+- The tray tooltip shows the number of clips.
+- `--list` prints the stored clips' number, date, kind, size and source app (never their contents). It works while the app is running.
+- Uses Windows' own SQLite (`winsqlite3.dll`). A `bundled-sqlite` build option compiles SQLite in instead.
+
+### M0: skeleton (2026-12-14)
+
+#### Added
+- A single small exe with no installer and no runtime dependencies (static C runtime).
+- Tray icon with About and Exit. It comes back when Explorer restarts.
+- One instance per Windows session; starting it again tells you it is already running.
+- Portable by default: settings and data next to the exe, or in `%APPDATA%\clipjump-rs` when the exe folder isn't writable. `--data <folder>` overrides both.
+- `--debug` writes a log file. Clip contents never go to the log.
+- New icon, version information, README, Apache-2.0 license and NOTICE crediting the original Clipjump by Avi Aryan.

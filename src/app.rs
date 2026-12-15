@@ -10,6 +10,10 @@
 //! Capture (PLAN.md §4): `WM_CLIPBOARDUPDATE` (re)starts a short timer, so a
 //! burst of changes is read once, in its final state. The worker thread reads
 //! and stores the clip and reports back with `WM_APP_WORKER`.
+//!
+//! Paste mode (PLAN.md §1.2, §5.4): the keyboard hook posts `WM_APP_HOOK`.
+//! Browsing never touches the clipboard; the chosen clip is written once, when
+//! Ctrl is released, and only if the clipboard doesn't already hold it.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -17,22 +21,30 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::DataExchange::{AddClipboardFormatListener, RemoveClipboardFormatListener};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::RemoteDesktop::{
+    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
+};
+use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_CONTROL};
 use windows::Win32::UI::Shell::NIN_SELECT;
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
-    GetMessageW, KillTimer, MSG, MSGFLT_ALLOW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetTimer,
-    TranslateMessage, WM_APP, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_TIMER,
-    WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    GetMessageW, KillTimer, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
+    SetTimer, TranslateMessage, WM_APP, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK,
+    WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::{Error, PCWSTR, w};
 
+use crate::clipboard::{self, Offered};
+use crate::hook::{self, EV_KEY, EV_RELEASE, EV_TRIGGER, Hook};
 use crate::model::{ClipMeta, DEFAULT_CHANNEL};
+use crate::pastemode::{Action, Entry, Outcome, PasteMode, VK_V, View, key_for_vk};
 use crate::paths::Paths;
-use crate::popup::Popup;
+use crate::popup::{self, Block, Popup};
 use crate::store::Store;
 use crate::tray::{Command, Tray};
 use crate::worker::{Event, Worker};
-use crate::{about, dlog, strings};
+use crate::{about, capture, dlog, foreground, paste, strings};
 
 pub const CLASS_NAME: PCWSTR = w!("clipjump-rs.main");
 pub const WM_APP_TRAY: u32 = WM_APP + 1;
@@ -40,6 +52,8 @@ pub const WM_APP_TRAY: u32 = WM_APP + 1;
 pub const WM_APP_ANOTHER_INSTANCE: u32 = WM_APP + 2;
 /// Posted by the worker when it has events.
 const WM_APP_WORKER: u32 = WM_APP + 3;
+/// Posted by the keyboard hook; wParam is a `hook::EV_*` code.
+const WM_APP_HOOK: u32 = WM_APP + 4;
 
 /// `NIN_SELECT | NINF_KEY`: Enter or Space on the focused tray icon.
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
@@ -54,8 +68,30 @@ const CAPTURE_DELAY_MS: u32 = 60;
 const TIMER_TOAST: usize = 3;
 const TOAST_MS: u32 = 600;
 const ERROR_TOAST_MS: u32 = 4000;
+/// While paste mode is open: checks that Ctrl is still down, in case the hook
+/// missed its release (secure desktop, hook removed).
+const TIMER_PM_POLL: usize = 4;
+const PM_POLL_MS: u32 = 100;
+/// Checks that the keyboard hook is still installed (PLAN.md §7).
+const TIMER_WATCHDOG: usize = 5;
+const WATCHDOG_MS: u32 = 2000;
+/// Input this much newer than the hook's last event, with the mouse still,
+/// means the hook missed keys.
+const WATCHDOG_LAG_MS: i32 = 500;
+const WATCHDOG_MIN_INTERVAL_MS: u32 = 10_000;
+
+/// PreserveClipPos. Becomes a setting in M4.
+const PRESERVE_POSITION: bool = true;
 
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+
+/// Watches for input that the keyboard hook didn't see.
+#[derive(Default)]
+struct Watchdog {
+    cursor: POINT,
+    last_input: u32,
+    last_reinstall: Option<u32>,
+}
 
 struct App {
     hinst: HINSTANCE,
@@ -67,7 +103,22 @@ struct App {
     /// Channel 0, newest first.
     clips: Vec<ClipMeta>,
     toast: Option<Popup>,
+    preview: Option<Popup>,
     listening: bool,
+    session_notify: bool,
+    locked: bool,
+    pm: PasteMode,
+    /// The clipboard sequence number at which the clipboard was last known to
+    /// hold a recorded clip (`synced_clip`) or nothing. Any other sequence
+    /// number means it holds something unrecorded.
+    synced_seq: u32,
+    synced_clip: Option<i64>,
+    /// Read-only connection for loading clips to paste, opened when first needed.
+    reader: Option<Store>,
+    watchdog: Watchdog,
+    // Stopped before the worker, so no key reaches a half-closed app.
+    hook: Option<Hook>,
+    fg_watch: Option<foreground::Watch>,
     // Last: dropping it waits briefly for the thread to stop.
     worker: Worker,
 }
@@ -79,13 +130,230 @@ impl App {
 
     fn show_toast(&mut self, hwnd: HWND, text: &str, ms: u32) {
         let Some(toast) = self.toast.as_mut() else { return };
-        let mut pt = POINT::default();
-        unsafe {
-            let _ = GetCursorPos(&mut pt);
-        }
-        toast.show_text(text, pt);
+        toast.show_text(text, cursor_pos());
         unsafe { SetTimer(Some(hwnd), TIMER_TOAST, ms, None) };
     }
+
+    /// Accepts a sequence number reported for the clipboard, unless a newer
+    /// one is already known (events can arrive after our own write).
+    fn sync(&mut self, seq: u32, clip: Option<i64>) {
+        if self.synced_seq == 0 || seq.wrapping_sub(self.synced_seq) as i32 >= 0 {
+            self.synced_seq = seq;
+            self.synced_clip = clip;
+        }
+    }
+
+    fn on_hook(&mut self, hwnd: HWND, ev: usize, arg: isize) {
+        match ev {
+            EV_TRIGGER => {
+                self.pm.abort();
+                // Something unrecorded, unless there is nothing to paste at all.
+                let live = clipboard::sequence_number() != self.synced_seq && clipboard::offered() != Offered::Nothing;
+                let view = self.pm.start(self.clips.len(), live);
+                dlog!("paste mode: open on {:?} of {} clips", view.entry, self.clips.len());
+                self.show_preview(view);
+                unsafe { SetTimer(Some(hwnd), TIMER_PM_POLL, PM_POLL_MS, None) };
+            }
+            EV_KEY => {
+                if let Some(key) = key_for_vk(arg as u32, VK_V)
+                    && let Some(view) = self.pm.key(key)
+                {
+                    self.show_preview(view);
+                }
+            }
+            EV_RELEASE => {
+                if !self.pm.is_active() {
+                    return;
+                }
+                let outcome = self.pm.release(arg != 0);
+                self.end_pm(hwnd);
+                dlog!("paste mode: {outcome:?}");
+                self.commit(hwnd, outcome);
+            }
+            _ => {}
+        }
+    }
+
+    /// Closes paste mode without acting (Ctrl release missed, session locked).
+    fn abort_pm(&mut self, hwnd: HWND, why: &str) {
+        hook::set_idle();
+        if self.pm.abort() {
+            dlog!("paste mode: cancelled ({why})");
+            self.end_pm(hwnd);
+            self.show_toast(hwnd, strings::TOAST_CANCELLED, TOAST_MS);
+        }
+    }
+
+    fn end_pm(&mut self, hwnd: HWND) {
+        unsafe {
+            let _ = KillTimer(Some(hwnd), TIMER_PM_POLL);
+            // Worker events were held back while paste mode was open.
+            let _ = PostMessageW(Some(hwnd), WM_APP_WORKER, WPARAM(0), LPARAM(0));
+        }
+        if let Some(p) = &self.preview {
+            p.hide();
+        }
+    }
+
+    fn show_preview(&mut self, v: View) {
+        let n = self.clips.len();
+        let (header, body) = match v.entry {
+            None => (strings::pm_header(&self.channel_name, 0, 0), strings::PM_EMPTY.to_string()),
+            Some(Entry::Live) => {
+                let what = match clipboard::offered() {
+                    Offered::Nothing => None,
+                    Offered::Text => Some(strings::PM_LIVE_TEXT),
+                    Offered::Image => Some(strings::PM_LIVE_IMAGE),
+                    Offered::Files => Some(strings::PM_LIVE_FILES),
+                    Offered::Other => Some(strings::PM_LIVE_OTHER),
+                };
+                let body = what.map_or_else(|| strings::PM_LIVE_EMPTY.to_string(), strings::pm_live_body);
+                (strings::pm_header_live(&self.channel_name), body)
+            }
+            Some(Entry::Clip(i)) => {
+                let preview = self.clips.get(i).map_or("", |c| c.preview.as_str());
+                let more = preview.chars().count() >= capture::PREVIEW_CHARS;
+                (strings::pm_header(&self.channel_name, i + 1, n), strings::preview_body(preview, more))
+            }
+        };
+        let mut blocks = Vec::with_capacity(4);
+        let titled;
+        let hint;
+        match v.action {
+            Action::Paste => {
+                blocks.push(Block { text: &header, color: popup::ACCENT, bold: true });
+                blocks.push(Block::plain(&body));
+                if v.backwards {
+                    blocks.push(Block { text: strings::PM_BACKWARDS, color: popup::DIM, bold: false });
+                }
+            }
+            Action::Cancel | Action::Delete => {
+                let cancel = v.action == Action::Cancel;
+                let (title, color) = if cancel {
+                    (strings::PM_CANCEL_TITLE, popup::ACCENT_CANCEL)
+                } else {
+                    (strings::PM_DELETE_TITLE, popup::ACCENT_DELETE)
+                };
+                titled = format!("{title} \u{00B7} {header}");
+                hint = match (cancel, v.can_delete) {
+                    (true, true) => format!("{}\n{}", strings::PM_CANCEL_HINT, strings::PM_CANCEL_NEXT),
+                    (true, false) => strings::PM_CANCEL_HINT.to_string(),
+                    (false, _) => format!("{}\n{}", strings::PM_DELETE_HINT, strings::PM_DELETE_NEXT),
+                };
+                blocks.push(Block { text: &titled, color, bold: true });
+                blocks.push(Block::plain(&hint));
+                if v.entry.is_some() {
+                    blocks.push(Block { text: &body, color: popup::DIM, bold: false });
+                }
+            }
+        }
+        if let Some(p) = self.preview.as_mut() {
+            p.show(&blocks, cursor_pos());
+        }
+    }
+
+    fn commit(&mut self, hwnd: HWND, outcome: Outcome) {
+        match outcome {
+            Outcome::Nothing => {}
+            Outcome::Cancelled => self.show_toast(hwnd, strings::TOAST_CANCELLED, TOAST_MS),
+            Outcome::PasteLive => self.send_paste(hwnd),
+            Outcome::Paste { index, pop } => {
+                let Some(id) = self.clips.get(index).map(|c| c.id) else { return };
+                if let Err(e) = self.put_on_clipboard(hwnd, id) {
+                    dlog!("paste: {e}");
+                    self.show_toast(hwnd, &strings::paste_failed_toast(&e), ERROR_TOAST_MS);
+                    return;
+                }
+                self.send_paste(hwnd);
+                if pop {
+                    self.delete_at(index);
+                }
+            }
+            Outcome::Delete { index } => {
+                self.delete_at(index);
+                self.show_toast(hwnd, strings::TOAST_DELETED, TOAST_MS);
+            }
+        }
+    }
+
+    fn send_paste(&mut self, hwnd: HWND) {
+        if let Err(e) = paste::send_ctrl_v() {
+            dlog!("paste: {e}");
+            self.show_toast(hwnd, &strings::paste_failed_toast(&e), ERROR_TOAST_MS);
+        }
+    }
+
+    /// Makes clip `id` the clipboard's content, unless it already is.
+    fn put_on_clipboard(&mut self, hwnd: HWND, id: i64) -> Result<(), String> {
+        if clipboard::sequence_number() == self.synced_seq && self.synced_clip == Some(id) {
+            return Ok(());
+        }
+        if self.reader.is_none() {
+            let r = Store::open_read_only(&self.paths.db_file()).map_err(|e| format!("cannot read the clips: {e}"))?;
+            self.reader = Some(r);
+        }
+        let reader = self.reader.as_ref().expect("just opened");
+        let payload = reader
+            .payload(id)
+            .map_err(|e| format!("cannot read the clip: {e}"))?
+            .ok_or_else(|| "the clip is no longer stored".to_string())?;
+        clipboard::write_payload(Some(hwnd), &payload)?;
+        self.synced_seq = clipboard::own_seq();
+        self.synced_clip = Some(id);
+        Ok(())
+    }
+
+    fn delete_at(&mut self, index: usize) {
+        if index >= self.clips.len() {
+            return;
+        }
+        let meta = self.clips.remove(index);
+        self.worker.delete(meta.id);
+        if self.synced_clip == Some(meta.id) {
+            // The clipboard keeps the text, but it's no longer a clip.
+            self.synced_clip = None;
+        }
+        self.update_tip();
+    }
+
+    fn check_watchdog(&mut self) {
+        let Some(hook) = &self.hook else { return };
+        let mut lii = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+        if !unsafe { GetLastInputInfo(&mut lii) }.as_bool() {
+            return;
+        }
+        // GetCursorPos fails while the secure desktop (UAC prompt, Ctrl+Alt+Del)
+        // has the input, where the hook can't see keys anyway.
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_err() {
+            return;
+        }
+        let wd = &mut self.watchdog;
+        let fresh_input = lii.dwTime != wd.last_input;
+        let mouse_still = pt == wd.cursor;
+        wd.last_input = lii.dwTime;
+        wd.cursor = pt;
+        // Keys typed into an elevated window or on the lock screen never reach the hook.
+        if !fresh_input || !mouse_still || self.locked || hook::passthrough() {
+            return;
+        }
+        let lag = lii.dwTime.wrapping_sub(hook::last_event_time()) as i32;
+        let now = unsafe { GetTickCount() };
+        let recent = wd.last_reinstall.is_some_and(|t| now.wrapping_sub(t) < WATCHDOG_MIN_INTERVAL_MS);
+        if lag > WATCHDOG_LAG_MS && !recent {
+            dlog!("watchdog: input {lag} ms after the hook's last key, mouse still; reinstalling the hook");
+            wd.last_reinstall = Some(now);
+            hook.reinstall();
+        }
+    }
+}
+
+fn cursor_pos() -> POINT {
+    let mut pt = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+    }
+    pt
 }
 
 thread_local! {
@@ -157,7 +425,10 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
                 return Err(format!("cannot start the worker thread: {e}"));
             }
         };
+        // Learn whether the clipboard already holds the newest clip.
+        worker.probe();
         let toast = Popup::new(hinst).inspect_err(|e| dlog!("popup window: {e}")).ok();
+        let preview = Popup::new(hinst).inspect_err(|e| dlog!("preview window: {e}")).ok();
 
         let mut tray = Tray::new(hwnd, hinst);
         tray.set_tip(strings::tray_tip(&channel_name, clips.len()));
@@ -172,6 +443,16 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
                 return Err(format!("cannot watch the clipboard: {e}"));
             }
         };
+        let session_notify = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION)
+            .inspect_err(|e| dlog!("WTSRegisterSessionNotification: {e}"))
+            .is_ok();
+
+        let fg_watch = foreground::Watch::start();
+        let hook = Hook::start(hwnd, WM_APP_HOOK).inspect_err(|e| dlog!("{e}"));
+        let hook_error = hook.as_ref().err().cloned();
+        if hook.is_ok() {
+            SetTimer(Some(hwnd), TIMER_WATCHDOG, WATCHDOG_MS, None);
+        }
 
         APP.with(|cell| {
             *cell.borrow_mut() = Some(App {
@@ -183,10 +464,23 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
                 channel_name,
                 clips,
                 toast,
+                preview,
                 listening,
+                session_notify,
+                locked: false,
+                pm: PasteMode::new(PRESERVE_POSITION),
+                synced_seq: 0,
+                synced_clip: None,
+                reader: None,
+                watchdog: Watchdog::default(),
+                hook: hook.ok(),
+                fg_watch: Some(fg_watch),
                 worker,
             })
         });
+        if let Some(e) = hook_error {
+            with_app(|a| a.show_toast(hwnd, &format!("{e}\nPaste mode is off."), ERROR_TOAST_MS));
+        }
         dlog!("window created; watching the clipboard; entering message loop");
 
         let mut msg = MSG::default();
@@ -204,7 +498,7 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
             DispatchMessageW(&msg);
         }
 
-        // Dropping the app removes the tray icon and stops the worker.
+        // Dropping the app removes the tray icon and stops the threads.
         APP.with(|cell| cell.borrow_mut().take());
         Ok(msg.wParam.0 as i32)
     }
@@ -215,6 +509,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_CLIPBOARDUPDATE => {
             // Restarting the timer collapses a burst of changes into one read.
             unsafe { SetTimer(Some(hwnd), TIMER_CAPTURE, CAPTURE_DELAY_MS, None) };
+            LRESULT(0)
+        }
+        WM_APP_HOOK => {
+            with_app(|a| a.on_hook(hwnd, wparam.0, lparam.0));
             LRESULT(0)
         }
         WM_APP_WORKER => {
@@ -234,6 +532,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             on_timer(hwnd, wparam.0);
             LRESULT(0)
         }
+        WM_WTSSESSION_CHANGE => {
+            match wparam.0 as u32 {
+                WTS_SESSION_LOCK => {
+                    with_app(|a| {
+                        a.locked = true;
+                        a.abort_pm(hwnd, "session locked");
+                    });
+                }
+                WTS_SESSION_UNLOCK => {
+                    with_app(|a| a.locked = false);
+                }
+                _ => {}
+            }
+            LRESULT(0)
+        }
         WM_CLOSE => {
             unsafe {
                 let _ = DestroyWindow(hwnd);
@@ -242,14 +555,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_DESTROY => {
             with_app(|a| {
+                a.hook = None;
+                a.fg_watch = None;
                 if a.listening {
                     unsafe {
                         let _ = RemoveClipboardFormatListener(hwnd);
                     }
                     a.listening = false;
                 }
-                if let Some(t) = &a.toast {
-                    t.hide();
+                if a.session_notify {
+                    unsafe {
+                        let _ = WTSUnRegisterSessionNotification(hwnd);
+                    }
+                    a.session_notify = false;
+                }
+                for p in [&a.toast, &a.preview].into_iter().flatten() {
+                    p.hide();
                 }
                 a.tray.remove();
             });
@@ -287,6 +608,16 @@ fn on_timer(hwnd: HWND, id: usize) {
                 }
             });
         }
+        TIMER_PM_POLL => {
+            // Posted messages go before WM_TIMER, so a release the hook saw
+            // has already been handled by now.
+            if unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } >= 0 {
+                with_app(|a| a.abort_pm(hwnd, "Ctrl is up but its release was missed"));
+            }
+        }
+        TIMER_WATCHDOG => {
+            with_app(|a| a.check_watchdog());
+        }
         TIMER_TRAY_RETRY => {
             let done = with_app(|a| {
                 a.tray_retries += 1;
@@ -303,17 +634,24 @@ fn on_timer(hwnd: HWND, id: usize) {
     }
 }
 
-/// Drains the worker's events.
+/// Drains the worker's events, except while paste mode is open: a new clip
+/// would shift the clips under the cursor. `end_pm` asks again afterwards.
 fn on_worker(hwnd: HWND) {
     with_app(|a| {
+        if a.pm.is_active() {
+            return;
+        }
         while let Some(event) = a.worker.try_event() {
             match event {
-                Event::Added(meta) => {
+                Event::Added { meta, seq } => {
+                    a.sync(seq, Some(meta.id));
                     a.clips.insert(0, meta);
+                    a.pm.clip_added();
                     a.update_tip();
                     let text = strings::copied_toast(&a.channel_name);
                     a.show_toast(hwnd, &text, TOAST_MS);
                 }
+                Event::Synced { seq, clip } => a.sync(seq, clip),
                 Event::Failed(e) => a.show_toast(hwnd, &strings::save_failed_toast(&e), ERROR_TOAST_MS),
             }
         }

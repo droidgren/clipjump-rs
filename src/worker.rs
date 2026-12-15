@@ -18,12 +18,26 @@ use crate::model::{ClipMeta, DEFAULT_CHANNEL};
 use crate::store::Store;
 
 enum Job {
+    /// Read the clipboard and record it.
     Capture,
+    /// Read the clipboard only to learn whether it holds the newest clip.
+    Probe,
+    Delete(i64),
     Quit,
 }
 
 pub enum Event {
-    Added(ClipMeta),
+    /// A clip was recorded from clipboard sequence number `seq`.
+    Added {
+        meta: ClipMeta,
+        seq: u32,
+    },
+    /// At sequence number `seq` the clipboard holds clip `clip` (an
+    /// identical copy of the newest one), or is empty (`None`).
+    Synced {
+        seq: u32,
+        clip: Option<i64>,
+    },
     Failed(String),
 }
 
@@ -55,6 +69,15 @@ impl Worker {
         let _ = self.jobs.send(Job::Capture);
     }
 
+    /// Asks whether the clipboard holds the newest clip, without recording it.
+    pub fn probe(&self) {
+        let _ = self.jobs.send(Job::Probe);
+    }
+
+    pub fn delete(&self, id: i64) {
+        let _ = self.jobs.send(Job::Delete(id));
+    }
+
     pub fn try_event(&self) -> Option<Event> {
         self.events.try_recv().ok()
     }
@@ -84,7 +107,18 @@ fn run(store: Store, jobs: Receiver<Job>, events: Sender<Event>, notify: isize, 
     for job in jobs {
         let event = match job {
             Job::Quit => break,
-            Job::Capture => capture(&store, our_pid, &mut last_seq),
+            Job::Capture => capture(&store, our_pid, &mut last_seq, true),
+            Job::Probe => capture(&store, our_pid, &mut last_seq, false),
+            Job::Delete(id) => match store.delete_clip(id) {
+                Ok(found) => {
+                    dlog!("clip {id} deleted{}", if found { "" } else { " (was already gone)" });
+                    None
+                }
+                Err(e) => {
+                    dlog!("delete_clip {id}: {e}");
+                    Some(Event::Failed(e.to_string()))
+                }
+            },
         };
         if let Some(e) = event {
             if events.send(e).is_err() {
@@ -98,7 +132,8 @@ fn run(store: Store, jobs: Receiver<Job>, events: Sender<Event>, notify: isize, 
     dlog!("worker stopped");
 }
 
-fn capture(store: &Store, our_pid: u32, last_seq: &mut u32) -> Option<Event> {
+/// Reads the clipboard; with `record`, stores a new clip.
+fn capture(store: &Store, our_pid: u32, last_seq: &mut u32, record: bool) -> Option<Event> {
     let ctx = Ctx { own_seq: clipboard::own_seq(), our_pid, last_seq: *last_seq, ignore_exes: DEFAULT_IGNORE_EXES };
     let (read, seq) = match clipboard::read(&ctx, now_utc_ms()) {
         Ok(r) => r,
@@ -107,9 +142,12 @@ fn capture(store: &Store, our_pid: u32, last_seq: &mut u32) -> Option<Event> {
             return None;
         }
     };
-    *last_seq = seq;
+    if record {
+        *last_seq = seq;
+    }
     let clip = match read {
         Read::Clip(c) => c,
+        Read::Skipped(Skip::Empty) => return Some(Event::Synced { seq, clip: None }),
         Read::Skipped(skip) => {
             if skip != Skip::Unchanged {
                 dlog!("capture seq {seq}: skipped ({skip:?})");
@@ -117,13 +155,18 @@ fn capture(store: &Store, our_pid: u32, last_seq: &mut u32) -> Option<Event> {
             return None;
         }
     };
-    match store.newest_hash(DEFAULT_CHANNEL) {
-        Ok(Some(h)) if h == clip.hash => {
-            dlog!("capture seq {seq}: skipped ({:?})", Skip::Duplicate);
-            return None;
+    match store.newest(DEFAULT_CHANNEL) {
+        Ok(Some((id, h))) if h == clip.hash => {
+            if record {
+                dlog!("capture seq {seq}: skipped ({:?})", Skip::Duplicate);
+            }
+            return Some(Event::Synced { seq, clip: Some(id) });
         }
         Ok(_) => {}
-        Err(e) => dlog!("newest_hash: {e}"),
+        Err(e) => dlog!("newest: {e}"),
+    }
+    if !record {
+        return None;
     }
     match store.add_clip(DEFAULT_CHANNEL, &clip) {
         Ok(meta) => {
@@ -135,7 +178,7 @@ fn capture(store: &Store, our_pid: u32, last_seq: &mut u32) -> Option<Event> {
                 meta.size,
                 meta.source_exe.as_deref().unwrap_or("?")
             );
-            Some(Event::Added(meta))
+            Some(Event::Added { meta, seq })
         }
         Err(e) => {
             dlog!("add_clip: {e}");

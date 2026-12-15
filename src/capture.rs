@@ -130,6 +130,15 @@ pub fn format_name(id: u32) -> String {
     format!("CF_{id}")
 }
 
+/// The id of a standard format stored as `CF_<id>`.
+pub fn standard_format_id(name: &str) -> Option<u32> {
+    let digits = name.strip_prefix("CF_")?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|&id| id != 0)
+}
+
 /// The dedupe hash of a text clip. Locale is left out: the same text copied
 /// from two apps is the same clip. M3 extends this to rich formats.
 pub fn text_hash(text: &str) -> Hash {
@@ -261,6 +270,15 @@ mod tests {
         let c = build(&header(&[CF_UNICODETEXT]), &body, 0).unwrap();
         assert_eq!(c.preview.chars().count(), PREVIEW_CHARS);
         assert_eq!(c.text.unwrap().chars().count(), PREVIEW_CHARS + 5);
+    }
+
+    #[test]
+    fn standard_format_names_round_trip() {
+        assert_eq!(standard_format_id(&format_name(CF_LOCALE)), Some(CF_LOCALE));
+        assert_eq!(standard_format_id("CF_13"), Some(13));
+        for bad in ["CF_", "CF_0", "CF_x1", "CF_+1", "CF_99999999999", "HTML Format", "cf_13", ""] {
+            assert_eq!(standard_format_id(bad), None, "{bad}");
+        }
     }
 
     #[test]

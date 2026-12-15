@@ -1,6 +1,6 @@
 # Clipjump Rust — Plan
 
-Status: plan approved 2026-12-14 (decisions in §10). M0 (toolchain and skeleton) done 2026-12-14. M1 (capture text and persist) built 2026-12-14; its live clipboard checks are pending (see `docs/manual-tests.md`).
+Status: plan approved 2026-12-14 (decisions in §10). M0 (toolchain and skeleton) done 2026-12-14. M1 (capture text and persist) built 2026-12-14. M2 (paste mode, text) built 2026-12-15; its release exe passed the Windows Sandbox check (M0 #13), and the M2 manual checks were run, which led to one fix (an OLE-emptied clipboard counts as empty). Paste mode in administrator windows moved to M9 (decision 13).
 
 **Sources read**
 - `aviaryan/Clipjump` at `6777987` (2016-04-22, v12.5). This is the original. Paths below without a prefix refer to this repo.
@@ -417,6 +417,12 @@ Milestone order follows daily use: paste formats come first after v0.1.
 - Channel Organizer.
 - Win-based shortcuts option.
 
+**v0.6: administrator windows (M9)**
+- Paste mode in windows of programs running as administrator. Windows' UIPI hides their keys from a program that isn't elevated and drops its simulated keys, so until then Ctrl+V there is a normal paste (M2).
+- The candidate is an optional installed variant with `uiAccess="true"` in the manifest: signed (real code signing, or a self-signed certificate trusted on the machine) and installed under Program Files, with data in `%APPDATA%`. The portable exe stays as it is.
+- Running the whole app as administrator already works, but where UAC asks for a separate admin account (the developer's machine), it would run as that other account, prompt at every start and can't start at logon.
+- Check first that the organization allows trusting the certificate.
+
 **Drop**
 - AHK plugins and the plugin manager.
 - `ClipjumpCustom.ini` scripting. Replace it with plain `[hotkeys]` entries in the TOML file, such as `disable = "Ctrl+Alt+Shift+F12"`, bound to built-in actions.
@@ -529,6 +535,7 @@ src/
 - **Owner check.** If `GetClipboardOwner()` is our hwnd, skip.
 - **Paste-time writes.** In paste mode we **do not touch the clipboard while browsing**. This differs from the original, which loads every visited clip. We write once at commit. If the chosen clip is the newest one and the live clipboard sequence is still the one we captured, we don't write at all and just send Ctrl+V. That preserves every format of the live clipboard, including delayed-rendered ones. Cancel therefore needs no restore.
 - **Pause flag.** A `suppress_until` tick covers internal operations such as "S" (to the system clipboard) and Sync.
+- **Unrecorded clipboard (added in M2).** The app remembers the sequence number at which the clipboard last held a recorded clip (a capture, a duplicate of the newest clip, our own write) or was empty. If the sequence differs when paste mode opens, the clipboard holds something not recorded: a password marked private, an image before M3, a copy not yet read, or whatever was there at startup. Paste mode then shows an extra first entry, "Clipboard", without its contents; releasing Ctrl on it sends a plain Ctrl+V. So a Ctrl+V tap always pastes what is really on the clipboard. The original records every copy and doesn't need this. A start-up probe checks whether the clipboard already holds the newest clip.
 
 ### 5.5 Data model
 
@@ -628,7 +635,7 @@ run_at_login = false
 | Risk | Mitigation |
 |---|---|
 | **The LL hook is silently removed** after it exceeds `LowLevelHooksTimeout` (Windows 7 and later). | The hook does O(1) work on atomics; all real work happens on the UI thread. A watchdog compares `GetLastInputInfo().dwTime` with the last hook callback tick every 2 s; if input happened and the hook saw none, it reinstalls the hook and logs it. |
-| **Elevated (admin) windows.** UIPI hides their keystrokes from our medium-integrity hook, and `SendInput` into them fails. | Document it. Offer "Run elevated at logon" later through Task Scheduler (`schtasks /RL HIGHEST`); the original also recommends running as admin. `uiAccess=true` needs signing plus Program Files, which conflicts with portable, so no. When the foreground window is elevated and we are not (checked with `OpenProcessToken`/`TokenElevation`), the hook passes Ctrl+V through untouched so paste still works. |
+| **Elevated (admin) windows.** UIPI hides their keystrokes from our medium-integrity hook, and `SendInput` into them fails. | When the foreground window is elevated and we are not (checked with `OpenProcessToken`/`TokenElevation`), the hook passes Ctrl+V through untouched so paste still works (M2). Running the app as administrator lifts the limit. Making paste mode work there without that is M9: an optional installed `uiAccess` variant (signed, under Program Files) next to the portable exe; see §3 v0.6 and decision 13. |
 | **Secure desktop, lock screen, Ctrl+Alt+Del** while PM is open, so the Ctrl key-up is never seen. | `GetAsyncKeyState` poll plus `WTS_SESSION_LOCK` cancel PM. |
 | **Clipboard locked** by another app (`OpenClipboard` fails). | Retry with backoff on the worker thread. Never hold the clipboard open while encoding. If all retries fail, log it and skip; never block. |
 | **Delayed rendering.** Reading a format makes the source app render it (Excel or a big Photoshop selection can take seconds), or the source app exits mid-read. | Read only an allowlist (CF_UNICODETEXT, CF_LOCALE, CF_HDROP + `Preferred DropEffect`, CF_DIBV5/CF_DIB, PNG, `HTML Format`, `Rich Text Format`), with a per-format size cap (default 64 MB). Read on the worker thread. A "store all formats" option comes later. |
@@ -708,6 +715,7 @@ Each milestone ends with a runnable `target\release\clipjump-rs.exe` and a check
 | **M6** → v0.3 | Channels (Up/Down, move/copy chooser, delete-all, protected, pit, PitSwap), Action Mode, one-time stop. | The channel steps of `docs/compare.md` match the reference Clipjump step by step. |
 | **M7** → v0.4 | History DB, retention, History window, search-paste mode. | Copy 5 items, find one by search, insta-paste it. Set retention to 0 days and restart: history is empty. |
 | **M8** → v0.5 | Edit clip, copy path/folder/file data, hold clip, ignore-windows UI, organizer, Win-shortcut option. | Edit a clip with H and paste the edited text. Add Notepad to the ignore list with "pick window": copies there aren't recorded. Reorder clips in the Organizer and see the new order in PM. |
+| **M9** → v0.6 | Administrator windows: an optional installed `uiAccess` variant (signed, under Program Files) so paste mode works in elevated windows without running the app as administrator. | In Notepad started as administrator, hold Ctrl, V, V, release: the 2nd-newest clip is pasted. The portable exe still passes Ctrl+V through there. |
 
 ---
 
@@ -727,3 +735,4 @@ All open questions are answered. Kept here so the reasons stay with the plan.
 10. **Import from Clipjump: dropped.**
 11. **Milestone order: paste formats move to v0.2**, because they are the feature you use daily. Channels follow in v0.3, history in v0.4.
 12. **Display name: "Clipjump Rust"** (decided after M0). It is used wherever people read the name: UI text, tray tooltip, About, version resource, README and NOTICE. Technical identifiers stay `clipjump-rs`: the exe name (decision 1), the crate, the GitHub repo, `clipjump-rs.toml`, `%APPDATA%\clipjump-rs`, the mutex and the window class. Where this plan says "clipjump-rs" in prose, it means the project.
+13. **Administrator windows: deferred to M9** (decided 2026-12-15, after the M2 checks). Until then Ctrl+V in an elevated window is a normal paste. M9 looks at an installed `uiAccess` variant, because running as administrator means a separate admin account on the developer's machine (§3 v0.6).

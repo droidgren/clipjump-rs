@@ -1,0 +1,281 @@
+//! The low-level keyboard hook (PLAN.md §4, §5.3) on its own thread.
+//!
+//! The hook callback must return fast, or Windows silently removes it
+//! (`LowLevelHooksTimeout`). It only reads and writes atomics and posts
+//! messages to the app window; it never locks, allocates or does I/O. The app
+//! (UI thread) does the real work.
+//!
+//! What it does:
+//! - **Trigger.** V pressed with Ctrl held, and no Shift, Alt or Win: opens
+//!   paste mode. The V is swallowed. AltGr (Ctrl+RAlt) never triggers.
+//! - **In paste mode.** The paste-mode keys (`pastemode::key_for_vk`) are
+//!   swallowed and sent to the app. Other keys pass through.
+//! - **Release.** When the last Ctrl key goes up, paste mode ends. Modifier
+//!   events are never swallowed, and a key-up is swallowed only if its key-down
+//!   was, so nothing is left stuck down in the target app.
+//! - **Injected keys** pass through untouched: ours (tagged with `INJECT_TAG`)
+//!   and those of other programs (AutoHotkey, remote tools).
+
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::thread::JoinHandle;
+
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{
+    GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_CONTROL, VK_LCONTROL, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RWIN, VK_SHIFT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PM_NOREMOVE, PeekMessageW,
+    PostMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_APP, WM_KEYDOWN,
+    WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+};
+use windows::core::PCWSTR;
+
+use crate::dlog;
+use crate::pastemode::{VK_V, key_for_vk};
+
+/// `dwExtraInfo` of the input we send, so the hook lets it through.
+pub const INJECT_TAG: usize = 0x434A_5253; // "CJRS"
+
+/// `wParam` of the message posted to the app window.
+pub const EV_TRIGGER: usize = 1;
+/// `lParam` is the virtual-key code.
+pub const EV_KEY: usize = 2;
+/// `lParam` is 1 if Shift was down.
+pub const EV_RELEASE: usize = 3;
+
+const MODE_IDLE: u8 = 0;
+const MODE_ACTIVE: u8 = 1;
+
+/// Asks the hook thread to install a fresh hook.
+const WM_HOOK_REINSTALL: u32 = WM_APP + 1;
+
+static MODE: AtomicU8 = AtomicU8::new(MODE_IDLE);
+static TRIGGER_VK: AtomicU32 = AtomicU32::new(VK_V);
+/// The foreground window can't receive our paste (elevated): let Ctrl+V through.
+static PASSTHROUGH: AtomicBool = AtomicBool::new(false);
+static NOTIFY_HWND: AtomicIsize = AtomicIsize::new(0);
+static NOTIFY_MSG: AtomicU32 = AtomicU32::new(0);
+/// `KBDLLHOOKSTRUCT::time` of the last event the hook saw (watchdog).
+static LAST_EVENT_TIME: AtomicU32 = AtomicU32::new(0);
+/// Keys whose key-down was swallowed, so their key-up is swallowed too.
+static SWALLOWED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+fn swallowed_mark(vk: u32) {
+    SWALLOWED[(vk as usize >> 6) & 3].fetch_or(1 << (vk & 63), Ordering::Relaxed);
+}
+
+/// Clears the mark and says whether it was set.
+fn swallowed_take(vk: u32) -> bool {
+    let bit = 1u64 << (vk & 63);
+    SWALLOWED[(vk as usize >> 6) & 3].fetch_and(!bit, Ordering::Relaxed) & bit != 0
+}
+
+fn down(vk: u16) -> bool {
+    (unsafe { GetAsyncKeyState(vk as i32) }) < 0
+}
+
+fn post(ev: usize, arg: isize) {
+    let hwnd = NOTIFY_HWND.load(Ordering::Relaxed);
+    if hwnd != 0 {
+        unsafe {
+            let _ =
+                PostMessageW(Some(HWND(hwnd as *mut _)), NOTIFY_MSG.load(Ordering::Relaxed), WPARAM(ev), LPARAM(arg));
+        }
+    }
+}
+
+/// Paste mode was closed by the app (Ctrl release missed, session locked).
+pub fn set_idle() {
+    MODE.store(MODE_IDLE, Ordering::Relaxed);
+}
+
+pub fn set_passthrough(on: bool) {
+    PASSTHROUGH.store(on, Ordering::Relaxed);
+}
+
+pub fn passthrough() -> bool {
+    PASSTHROUGH.load(Ordering::Relaxed)
+}
+
+pub fn last_event_time() -> u32 {
+    LAST_EVENT_TIME.load(Ordering::Relaxed)
+}
+
+/// AltGr sends a fake left Ctrl with this scan code (0x21D).
+const ALTGR_FAKE_CTRL_SCAN: u32 = 0x200;
+
+unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        if handle(wparam.0 as u32, kb) {
+            return LRESULT(1);
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// Decides one event; true = swallow it.
+fn handle(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
+    LAST_EVENT_TIME.store(kb.time, Ordering::Relaxed);
+    if kb.dwExtraInfo == INJECT_TAG || kb.flags.contains(LLKHF_INJECTED) {
+        return false;
+    }
+    let vk = kb.vkCode;
+    let active = MODE.load(Ordering::Relaxed) == MODE_ACTIVE;
+    match msg {
+        WM_KEYUP | WM_SYSKEYUP => {
+            if swallowed_take(vk) {
+                return true;
+            }
+            let is_ctrl = vk == VK_LCONTROL.0 as u32 || vk == VK_RCONTROL.0 as u32 || vk == VK_CONTROL.0 as u32;
+            if active && is_ctrl && kb.scanCode & ALTGR_FAKE_CTRL_SCAN == 0 {
+                // The async state of the key going up isn't updated yet; check the other one.
+                let other = if vk == VK_RCONTROL.0 as u32 { VK_LCONTROL } else { VK_RCONTROL };
+                if !down(other.0) {
+                    MODE.store(MODE_IDLE, Ordering::Relaxed);
+                    post(EV_RELEASE, down(VK_SHIFT.0) as isize);
+                }
+            }
+            false
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            let trigger = TRIGGER_VK.load(Ordering::Relaxed);
+            if active {
+                if key_for_vk(vk, trigger).is_some() {
+                    swallowed_mark(vk);
+                    post(EV_KEY, vk as isize);
+                    return true;
+                }
+                return false;
+            }
+            if vk == trigger
+                && !PASSTHROUGH.load(Ordering::Relaxed)
+                && down(VK_CONTROL.0)
+                && !down(VK_MENU.0)
+                && !down(VK_SHIFT.0)
+                && !down(VK_LWIN.0)
+                && !down(VK_RWIN.0)
+            {
+                MODE.store(MODE_ACTIVE, Ordering::Relaxed);
+                swallowed_mark(vk);
+                post(EV_TRIGGER, 0);
+                return true;
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// The hook thread. Dropping it removes the hook and stops the thread.
+pub struct Hook {
+    thread_id: u32,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Hook {
+    /// Installs the hook on a new thread; it posts `notify_msg` to `notify`
+    /// with an `EV_*` code in wParam.
+    pub fn start(notify: HWND, notify_msg: u32) -> Result<Hook, String> {
+        NOTIFY_HWND.store(notify.0 as isize, Ordering::Relaxed);
+        NOTIFY_MSG.store(notify_msg, Ordering::Relaxed);
+        MODE.store(MODE_IDLE, Ordering::Relaxed);
+        let (tx, rx) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("hook".into())
+            .spawn(move || run(tx))
+            .map_err(|e| format!("cannot start the keyboard hook thread: {e}"))?;
+        match rx.recv() {
+            Ok(Ok(thread_id)) => Ok(Hook { thread_id, thread: Some(thread) }),
+            Ok(Err(e)) => {
+                let _ = thread.join();
+                Err(e)
+            }
+            Err(_) => Err("the keyboard hook thread stopped".into()),
+        }
+    }
+
+    /// Replaces the hook with a fresh one (watchdog).
+    pub fn reinstall(&self) {
+        unsafe {
+            let _ = PostThreadMessageW(self.thread_id, WM_HOOK_REINSTALL, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+impl Drop for Hook {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        NOTIFY_HWND.store(0, Ordering::Relaxed);
+    }
+}
+
+fn install() -> windows::core::Result<HHOOK> {
+    unsafe {
+        let hinst = HINSTANCE(GetModuleHandleW(PCWSTR::null())?.0);
+        SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), Some(hinst), 0)
+    }
+}
+
+fn run(ready: mpsc::Sender<Result<u32, String>>) {
+    unsafe {
+        // The hook runs on this thread; it must never wait behind anything.
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        // Create the message queue before anyone posts to it.
+        let mut msg = MSG::default();
+        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+        let mut hook = match install() {
+            Ok(h) => h,
+            Err(e) => {
+                let _ = ready.send(Err(format!("cannot install the keyboard hook: {e}")));
+                return;
+            }
+        };
+        let _ = ready.send(Ok(GetCurrentThreadId()));
+        dlog!("keyboard hook installed");
+        // LL hooks are called through this thread's message loop.
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            if msg.hwnd.is_invalid() && msg.message == WM_HOOK_REINSTALL {
+                match install() {
+                    Ok(new) => {
+                        let _ = UnhookWindowsHookEx(hook);
+                        hook = new;
+                        dlog!("keyboard hook reinstalled");
+                    }
+                    Err(e) => dlog!("keyboard hook reinstall failed: {e}"),
+                }
+            }
+        }
+        let _ = UnhookWindowsHookEx(hook);
+        dlog!("keyboard hook removed");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swallowed_set() {
+        for vk in [0u32, 0x41, 0x56, 0xBD, 0xFF] {
+            assert!(!swallowed_take(vk));
+            swallowed_mark(vk);
+            assert!(swallowed_take(vk));
+            assert!(!swallowed_take(vk));
+        }
+        swallowed_mark(0x41);
+        swallowed_mark(0x42);
+        assert!(swallowed_take(0x42));
+        assert!(swallowed_take(0x41));
+    }
+}

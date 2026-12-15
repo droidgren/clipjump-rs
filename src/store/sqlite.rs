@@ -68,6 +68,7 @@ struct Api {
     column_text: unsafe extern "C" fn(*mut RawStmt, c_int) -> *const u8,
     column_type: unsafe extern "C" fn(*mut RawStmt, c_int) -> c_int,
     last_insert_rowid: unsafe extern "C" fn(*mut RawDb) -> i64,
+    changes: unsafe extern "C" fn(*mut RawDb) -> c_int,
 }
 
 /// Fills the table from `winsqlite3.dll` in System32 (never from the exe folder
@@ -113,6 +114,7 @@ fn load() -> std::result::Result<Api, String> {
         column_text: f!("sqlite3_column_text"),
         column_type: f!("sqlite3_column_type"),
         last_insert_rowid: f!("sqlite3_last_insert_rowid"),
+        changes: f!("sqlite3_changes"),
     })
 }
 
@@ -154,6 +156,7 @@ fn load() -> std::result::Result<Api, String> {
         column_text: f!(s::sqlite3_column_text),
         column_type: f!(s::sqlite3_column_type),
         last_insert_rowid: f!(s::sqlite3_last_insert_rowid),
+        changes: f!(s::sqlite3_changes),
     })
 }
 
@@ -305,6 +308,11 @@ impl Db {
 
     pub fn last_insert_rowid(&self) -> i64 {
         unsafe { (self.api.last_insert_rowid)(self.raw) }
+    }
+
+    /// Rows changed by the last INSERT, UPDATE or DELETE.
+    pub fn changes(&self) -> i64 {
+        unsafe { (self.api.changes)(self.raw) as i64 }
     }
 }
 
