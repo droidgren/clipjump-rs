@@ -1,6 +1,6 @@
 # Clipjump Rust — Plan
 
-Status: plan approved 2026-12-14 (decisions in §10). M0 (toolchain and skeleton) done 2026-12-14.
+Status: plan approved 2026-12-14 (decisions in §10). M0 (toolchain and skeleton) done 2026-12-14. M1 (capture text and persist) built 2026-12-14; its live clipboard checks are pending (see `docs/manual-tests.md`).
 
 **Sources read**
 - `aviaryan/Clipjump` at `6777987` (2016-04-22, v12.5). This is the original. Paths below without a prefix refer to this repo.

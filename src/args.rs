@@ -9,6 +9,8 @@ pub struct Args {
     pub debug: bool,
     /// `--data <dir>`: overrides the portable / %APPDATA% choice.
     pub data_dir: Option<PathBuf>,
+    /// `--list`: print the clips' metadata and exit.
+    pub list: bool,
 }
 
 impl Args {
@@ -19,6 +21,8 @@ impl Args {
             let s = arg.to_string_lossy();
             if s == "--debug" {
                 out.debug = true;
+            } else if s == "--list" {
+                out.list = true;
             } else if s == "--data" {
                 let dir = it.next().ok_or("--data needs a folder")?;
                 out.data_dir = Some(non_empty(dir.into())?);
@@ -54,8 +58,9 @@ mod tests {
         let a = parse(&["--debug", "--data", r"C:\x y"]).unwrap();
         assert!(a.debug);
         assert_eq!(a.data_dir, Some(PathBuf::from(r"C:\x y")));
-        let b = parse(&["--data=rel"]).unwrap();
+        let b = parse(&["--data=rel", "--list"]).unwrap();
         assert_eq!(b.data_dir, Some(PathBuf::from("rel")));
+        assert!(b.list && !b.debug);
     }
 
     #[test]

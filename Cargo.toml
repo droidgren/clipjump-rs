@@ -8,7 +8,30 @@ publish = false
 build = "build.rs"
 
 [dependencies]
-windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Controls", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_Diagnostics_Debug", "Win32_Graphics_Gdi", "Win32_Security"] }
+windows = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# Only with the bundled-sqlite feature (PLAN.md §6).
+libsqlite3-sys = { version = "0.41.0", features = ["bundled"], optional = true }
+
+[features]
+# Compile SQLite in (+~1.1 MB) instead of using Windows' winsqlite3.dll.
+bundled-sqlite = ["dep:libsqlite3-sys"]
 
 [build-dependencies]
 embed-resource = "3.0.12"

@@ -105,6 +105,18 @@ impl Tray {
         self.add()
     }
 
+    /// Changes the tooltip; shown at once if the icon is there, and kept for
+    /// later adds otherwise.
+    pub fn set_tip(&mut self, tip: String) {
+        if tip == self.tip {
+            return;
+        }
+        self.tip = tip;
+        if self.added && !unsafe { Shell_NotifyIconW(NIM_MODIFY, &self.data()) }.as_bool() {
+            dlog!("Shell_NotifyIconW(NIM_MODIFY) failed");
+        }
+    }
+
     /// Makes sure the icon is there, e.g. when a second instance was started.
     pub fn ensure(&mut self) -> bool {
         if self.added && unsafe { Shell_NotifyIconW(NIM_MODIFY, &self.data()) }.as_bool() {

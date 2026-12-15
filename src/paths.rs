@@ -6,7 +6,7 @@
 //! 3. Otherwise `%APPDATA%\clipjump-rs\`.
 //!
 //! The layout below the root is the same in all three cases:
-//! `clipjump-rs.toml` and `data\` (database, log).
+//! `clipjump-rs.toml` and `data\` (database `clipjump-rs.db`, log).
 
 use std::fs;
 use std::io;
@@ -37,6 +37,9 @@ impl Paths {
     }
     pub fn log_file(&self) -> PathBuf {
         self.data_dir().join("clipjump-rs.log")
+    }
+    pub fn db_file(&self) -> PathBuf {
+        self.data_dir().join("clipjump-rs.db")
     }
 }
 
@@ -116,6 +119,7 @@ mod tests {
         assert_eq!(p.mode, Mode::Override);
         assert_eq!(p.settings_file(), PathBuf::from(r"E:\t\clipjump-rs.toml"));
         assert_eq!(p.log_file(), PathBuf::from(r"E:\t\data\clipjump-rs.log"));
+        assert_eq!(p.db_file(), PathBuf::from(r"E:\t\data\clipjump-rs.db"));
     }
 
     #[test]

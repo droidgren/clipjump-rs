@@ -20,3 +20,21 @@ Build first: `cargo build --release`. The exe is `target\release\clipjump-rs.exe
 | 11 | Explorer > right-click the exe > Properties > Details. | File description, version, product name and copyright are filled in. |
 | 12 | Developer prompt: `dumpbin /dependents target\release\clipjump-rs.exe`. | Only system DLLs (KERNEL32, USER32, SHELL32, COMCTL32, ...). No `VCRUNTIME*.dll`, no `api-ms-win-crt-*`. |
 | 13 | Windows Sandbox (needs the optional feature): open `tools\sandbox\clipjump-rs.wsb`. | The exe starts in a clean Windows without the VC++ redistributable and the tray icon appears. The mapped folder is read-only, so About shows the %APPDATA% fallback. |
+
+## M1: capture text and persist
+
+Exit the original Clipjump first, or it will record these test copies too. Start from an empty data folder: `clipjump-rs.exe --data %TEMP%\cjrs-m1 --debug`.
+
+| # | Step | Expected |
+|---|---|---|
+| 1 | Hover over the tray icon. | "Clipjump Rust {Default} — 0 clips". |
+| 2 | In Notepad, type and copy three different lines, one at a time (Ctrl+C). | After each copy a dark note "Transferred to Clipjump Rust {Default}" appears below-right of the mouse for about half a second, without taking focus (the caret keeps blinking in Notepad). The tooltip then says 3 clips. |
+| 3 | Copy the third line again. | No note; still 3 clips. |
+| 4 | Copy the first line again. | A note; 4 clips (only a repeat of the *newest* clip is skipped). |
+| 5 | Copy a password from KeePass (or KeePassXC). | No note; the count doesn't change. The log says `skipped (Excluded)`. |
+| 6 | In Explorer, copy a file; in Paint, copy a selection. | No note, no new clip (images and files come in M3). The log says `skipped (Unsupported)`. |
+| 7 | Move the mouse to the right or bottom edge of a screen and copy something. | The note flips to stay on that screen. On a monitor with a different scale (150 %), its text is sharp and the same physical size. |
+| 8 | PowerShell: `.\clipjump-rs.exe --data $env:TEMP\cjrs-m1 --list \| Out-Host` while it runs. | A table of the clips, newest first: number, id, date and time, `text`, size, source exe (`notepad.exe`). No clip text is shown. |
+| 9 | Exit from the tray menu and start it again with the same `--data`. | The tooltip shows the same count. `--list` shows the same clips. |
+| 10 | Start the original Clipjump alongside, copy something, then hold Ctrl, tap V twice to browse its clips, and release Ctrl (it pastes). | Clipjump Rust records your copy once; Clipjump's own clipboard writes while browsing are not recorded (log: `IgnoredApp`). |
+| 11 | `data\clipjump-rs.log` | Lines like `capture seq 123: clip 4 text 24 B from notepad.exe`. Clip contents never appear in the log. |

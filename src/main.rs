@@ -6,13 +6,20 @@
 mod about;
 mod app;
 mod args;
+mod capture;
+mod clipboard;
 mod instance;
+mod list;
 mod logger;
+mod model;
 mod paths;
+mod popup;
 mod res;
+mod store;
 mod strings;
 mod tray;
 mod wide;
+mod worker;
 
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW};
 use windows::core::PCWSTR;
@@ -29,6 +36,18 @@ fn main() {
             std::process::exit(2);
         }
     };
+
+    // --list reads the database next to a running instance; no mutex needed.
+    if args.list {
+        let code = match paths::resolve(args.data_dir.as_deref()) {
+            Ok(p) => list::run(&p),
+            Err(e) => {
+                error_box(&e);
+                1
+            }
+        };
+        std::process::exit(code);
+    }
 
     // Before touching the disk: a second instance only notifies and exits.
     let instance = match instance::acquire() {
@@ -61,7 +80,16 @@ fn main() {
         paths.root.display()
     );
 
-    let code = match app::run(paths) {
+    let store = match open_store(&paths) {
+        Ok(s) => s,
+        Err(e) => {
+            dlog!("fatal: {e}");
+            error_box(&e);
+            std::process::exit(1);
+        }
+    };
+
+    let code = match app::run(paths, store) {
         Ok(c) => c,
         Err(e) => {
             dlog!("fatal: {e}");
@@ -72,6 +100,15 @@ fn main() {
     dlog!("exiting with code {code}");
     drop(instance);
     std::process::exit(code);
+}
+
+fn open_store(paths: &paths::Paths) -> Result<store::Store, String> {
+    let db = paths.db_file();
+    let fail = |e: &dyn std::fmt::Display| format!("Cannot open the clip database\n{}\n\n{e}", db.display());
+    std::fs::create_dir_all(paths.data_dir()).map_err(|e| fail(&e))?;
+    let s = store::Store::open(&db).map_err(|e| fail(&e))?;
+    dlog!("database {} (SQLite {})", db.display(), store::sqlite::version().unwrap_or_default());
+    Ok(s)
 }
 
 /// Release builds use panic=abort, so without this a panic would vanish

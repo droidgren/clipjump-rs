@@ -5,6 +5,25 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub const TRAY_TIP: &str = "Clipjump Rust";
 
+/// "1 clip", "3 clips".
+pub fn clip_count(n: usize) -> String {
+    if n == 1 { "1 clip".into() } else { format!("{n} clips") }
+}
+
+/// The tray tooltip: "Clipjump Rust {Default} — 3 clips".
+pub fn tray_tip(channel: &str, n: usize) -> String {
+    format!("{TRAY_TIP} {{{channel}}} \u{2014} {}", clip_count(n))
+}
+
+/// The toast after a copy is recorded.
+pub fn copied_toast(channel: &str) -> String {
+    format!("Transferred to {APP_NAME} {{{channel}}}")
+}
+
+pub fn save_failed_toast(err: &str) -> String {
+    format!("{APP_NAME} could not save the clip:\n{err}")
+}
+
 pub const MENU_ABOUT: &str = "&About Clipjump Rust";
 pub const MENU_EXIT: &str = "E&xit";
 
@@ -28,6 +47,22 @@ pub const MODE_OVERRIDE: &str = "set by --data";
 
 pub const ERR_TITLE: &str = "Clipjump Rust - error";
 
-pub const USAGE: &str = "Usage: clipjump-rs.exe [--debug] [--data <folder>]\n\n\
+pub const USAGE: &str = "Usage: clipjump-rs.exe [--debug] [--data <folder>] [--list]\n\n\
 --debug          write a log file to the data folder\n\
---data <folder>  keep settings and data in <folder>";
+--data <folder>  keep settings and data in <folder>\n\
+--list           print the stored clips' details (not their contents) and exit";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_and_tips() {
+        assert_eq!(clip_count(0), "0 clips");
+        assert_eq!(clip_count(1), "1 clip");
+        assert_eq!(tray_tip("Default", 3), "Clipjump Rust {Default} \u{2014} 3 clips");
+        assert_eq!(copied_toast("Default"), "Transferred to Clipjump Rust {Default}");
+        // The tray tooltip holds 127 characters.
+        assert!(tray_tip("Default", usize::MAX).encode_utf16().count() < 128);
+    }
+}

@@ -1,0 +1,347 @@
+//! The clip store: one SQLite database, `data\clipjump-rs.db` (PLAN.md §6).
+//!
+//! A narrow API over `sqlite`. The app's worker thread owns the read-write
+//! connection; `--list` opens a second, read-only one (WAL allows readers
+//! while the app writes).
+
+pub mod sqlite;
+
+use std::path::Path;
+
+use crate::model::{ClipMeta, Hash, Kind, NewClip};
+use sqlite::{Access, Db, Error, Result};
+
+/// The schema version this build writes (`PRAGMA user_version`).
+pub const SCHEMA_VERSION: i64 = 1;
+
+/// Version 1. `clip.ord` orders a channel: higher is newer. The text of a
+/// clip is kept once, in `clip.text`; `clip_format` holds the other formats.
+const SCHEMA_V1: &str = "
+CREATE TABLE channel(
+  id        INTEGER PRIMARY KEY,
+  name      TEXT NOT NULL,
+  position  INTEGER NOT NULL,
+  max_clips INTEGER
+);
+CREATE TABLE clip(
+  id          INTEGER PRIMARY KEY,
+  channel_id  INTEGER NOT NULL REFERENCES channel(id),
+  ord         INTEGER NOT NULL,
+  created_utc INTEGER NOT NULL,
+  kind        INTEGER NOT NULL,
+  size        INTEGER NOT NULL,
+  preview     TEXT NOT NULL,
+  text        TEXT,
+  fixed       INTEGER NOT NULL DEFAULT 0,
+  tags        TEXT NOT NULL DEFAULT '',
+  hash        BLOB NOT NULL,
+  source_exe  TEXT
+);
+CREATE INDEX clip_channel_ord ON clip(channel_id, ord);
+CREATE TABLE clip_format(
+  clip_id INTEGER NOT NULL REFERENCES clip(id) ON DELETE CASCADE,
+  name    TEXT NOT NULL,
+  data    BLOB NOT NULL,
+  PRIMARY KEY(clip_id, name)
+);
+CREATE TABLE thumb(
+  clip_id INTEGER PRIMARY KEY REFERENCES clip(id) ON DELETE CASCADE,
+  png     BLOB NOT NULL
+);
+INSERT INTO channel(id, name, position) VALUES(0, 'Default', 0);
+";
+
+const META_COLUMNS: &str = "id, channel_id, created_utc, kind, size, preview, fixed, tags, hash, source_exe";
+
+pub struct Store {
+    db: Db,
+}
+
+impl Store {
+    /// Opens the database for reading and writing, creating and migrating it
+    /// as needed.
+    pub fn open(path: &Path) -> Result<Store> {
+        let db = Db::open(path, Access::ReadWriteCreate)?;
+        // journal_mode can't change inside a transaction; it persists in the file.
+        db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;")?;
+        migrate(&db)?;
+        Ok(Store { db })
+    }
+
+    /// Opens an existing database for reading only.
+    pub fn open_read_only(path: &Path) -> Result<Store> {
+        let db = Db::open(path, Access::ReadOnly)?;
+        let v = db.query_i64("PRAGMA user_version")?;
+        if v > SCHEMA_VERSION {
+            return Err(newer_schema(v));
+        }
+        if v < 1 {
+            return Err(Error::other("the database has no Clipjump Rust tables"));
+        }
+        Ok(Store { db })
+    }
+
+    pub fn channel_name(&self, channel: u32) -> Result<String> {
+        let mut s = self.db.prepare("SELECT name FROM channel WHERE id = ?1")?;
+        s.bind_i64(1, channel as i64)?;
+        if s.step()? {
+            Ok(s.col_text(0).unwrap_or_default())
+        } else {
+            Err(Error::other(format!("no channel {channel}")))
+        }
+    }
+
+    /// The clips of a channel, newest first.
+    pub fn list_channel(&self, channel: u32) -> Result<Vec<ClipMeta>> {
+        let mut s =
+            self.db.prepare(&format!("SELECT {META_COLUMNS} FROM clip WHERE channel_id = ?1 ORDER BY ord DESC"))?;
+        s.bind_i64(1, channel as i64)?;
+        let mut out = Vec::new();
+        while s.step()? {
+            let mut hash = Hash::default();
+            let blob = s.col_blob(8);
+            if blob.len() == hash.len() {
+                hash.copy_from_slice(&blob);
+            }
+            out.push(ClipMeta {
+                id: s.col_i64(0),
+                channel: s.col_i64(1) as u32,
+                created_utc: s.col_i64(2),
+                kind: Kind::from_i64(s.col_i64(3)),
+                size: s.col_i64(4).max(0) as u64,
+                preview: s.col_text(5).unwrap_or_default(),
+                fixed: s.col_i64(6) != 0,
+                tags: s.col_text(7).unwrap_or_default(),
+                hash,
+                source_exe: s.col_text(9),
+            });
+        }
+        Ok(out)
+    }
+
+    /// The hash of the newest clip in a channel.
+    pub fn newest_hash(&self, channel: u32) -> Result<Option<Hash>> {
+        let mut s = self.db.prepare("SELECT hash FROM clip WHERE channel_id = ?1 ORDER BY ord DESC LIMIT 1")?;
+        s.bind_i64(1, channel as i64)?;
+        if !s.step()? {
+            return Ok(None);
+        }
+        let blob = s.col_blob(0);
+        Ok(Hash::try_from(blob.as_slice()).ok())
+    }
+
+    /// Adds a clip as the newest in `channel`, in one transaction.
+    pub fn add_clip(&self, channel: u32, clip: &NewClip) -> Result<ClipMeta> {
+        let id = self.db.transaction(|db| {
+            let mut s = db.prepare("SELECT COALESCE(MAX(ord), 0) + 1 FROM clip WHERE channel_id = ?1")?;
+            s.bind_i64(1, channel as i64)?;
+            s.step()?;
+            let ord = s.col_i64(0);
+            drop(s);
+
+            let mut s = db.prepare(
+                "INSERT INTO clip(channel_id, ord, created_utc, kind, size, preview, text, hash, source_exe) \
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            )?;
+            s.bind_i64(1, channel as i64)?;
+            s.bind_i64(2, ord)?;
+            s.bind_i64(3, clip.created_utc)?;
+            s.bind_i64(4, clip.kind as i64)?;
+            s.bind_i64(5, clip.size.min(i64::MAX as u64) as i64)?;
+            s.bind_text(6, &clip.preview)?;
+            s.bind_opt_text(7, clip.text.as_deref())?;
+            s.bind_blob(8, &clip.hash)?;
+            s.bind_opt_text(9, clip.source_exe.as_deref())?;
+            s.run()?;
+            drop(s);
+            let id = db.last_insert_rowid();
+
+            if !clip.formats.is_empty() {
+                let mut s = db.prepare("INSERT INTO clip_format(clip_id, name, data) VALUES(?1, ?2, ?3)")?;
+                for (name, data) in &clip.formats {
+                    s.reset();
+                    s.bind_i64(1, id)?;
+                    s.bind_text(2, name)?;
+                    s.bind_blob(3, data)?;
+                    s.run()?;
+                }
+            }
+            Ok(id)
+        })?;
+        Ok(ClipMeta {
+            id,
+            channel,
+            created_utc: clip.created_utc,
+            kind: clip.kind,
+            size: clip.size,
+            preview: clip.preview.clone(),
+            fixed: false,
+            tags: String::new(),
+            hash: clip.hash,
+            source_exe: clip.source_exe.clone(),
+        })
+    }
+}
+
+fn newer_schema(v: i64) -> Error {
+    Error::other(format!(
+        "the database was made by a newer Clipjump Rust (schema version {v}; this version knows up to {SCHEMA_VERSION})"
+    ))
+}
+
+/// Brings the schema up to `SCHEMA_VERSION`, one step per version.
+fn migrate(db: &Db) -> Result<()> {
+    let v = db.query_i64("PRAGMA user_version")?;
+    if v > SCHEMA_VERSION {
+        return Err(newer_schema(v));
+    }
+    if v < 1 {
+        db.transaction(|db| {
+            db.exec(SCHEMA_V1)?;
+            db.exec("PRAGMA user_version = 1")
+        })?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new(name: &str) -> TempDir {
+            let d = std::env::temp_dir().join(format!("clipjump-rs-store-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            TempDir(d)
+        }
+        fn db(&self) -> PathBuf {
+            self.0.join("clipjump-rs.db")
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn clip(text: &str, t: i64) -> NewClip {
+        let mut hash = Hash::default();
+        hash[..text.len().min(16)].copy_from_slice(&text.as_bytes()[..text.len().min(16)]);
+        NewClip {
+            created_utc: t,
+            kind: Kind::Text,
+            size: (text.len() * 2 + 2) as u64,
+            preview: text.to_string(),
+            text: Some(text.to_string()),
+            formats: vec![("CF_16".to_string(), vec![9, 4, 0, 0])],
+            hash,
+            source_exe: Some("notepad.exe".into()),
+        }
+    }
+
+    #[test]
+    fn new_database_has_default_channel_and_no_clips() {
+        let t = TempDir::new("new");
+        let s = Store::open(&t.db()).unwrap();
+        assert_eq!(s.channel_name(0).unwrap(), "Default");
+        assert!(s.list_channel(0).unwrap().is_empty());
+        assert_eq!(s.newest_hash(0).unwrap(), None);
+        assert_eq!(s.db.query_i64("PRAGMA user_version").unwrap(), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn add_list_and_reopen() {
+        let t = TempDir::new("add");
+        {
+            let s = Store::open(&t.db()).unwrap();
+            let a = s.add_clip(0, &clip("alpha", 1000)).unwrap();
+            let b = s.add_clip(0, &clip("beta", 2000)).unwrap();
+            assert!(b.id > a.id);
+            assert_eq!(s.newest_hash(0).unwrap(), Some(b.hash));
+            let list = s.list_channel(0).unwrap();
+            assert_eq!(list, vec![b.clone(), a.clone()]);
+            assert_eq!(s.db.query_i64("SELECT count(*) FROM clip_format").unwrap(), 2);
+        }
+        // Reopening keeps everything and doesn't migrate again.
+        let s = Store::open(&t.db()).unwrap();
+        let list = s.list_channel(0).unwrap();
+        assert_eq!(list.iter().map(|c| c.preview.as_str()).collect::<Vec<_>>(), ["beta", "alpha"]);
+        assert_eq!(list[0].source_exe.as_deref(), Some("notepad.exe"));
+        assert_eq!(list[0].created_utc, 2000);
+    }
+
+    #[test]
+    fn read_only_sees_writes_from_the_open_writer() {
+        let t = TempDir::new("ro");
+        let w = Store::open(&t.db()).unwrap();
+        w.add_clip(0, &clip("one", 1)).unwrap();
+        let r = Store::open_read_only(&t.db()).unwrap();
+        assert_eq!(r.list_channel(0).unwrap().len(), 1);
+        w.add_clip(0, &clip("two", 2)).unwrap();
+        assert_eq!(r.list_channel(0).unwrap().len(), 2);
+        assert!(r.add_clip(0, &clip("three", 3)).is_err());
+    }
+
+    #[test]
+    fn read_only_after_clean_close() {
+        let t = TempDir::new("ro-closed");
+        Store::open(&t.db()).unwrap().add_clip(0, &clip("one", 1)).unwrap();
+        let r = Store::open_read_only(&t.db()).unwrap();
+        assert_eq!(r.list_channel(0).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn newer_schema_is_refused() {
+        let t = TempDir::new("newer");
+        Store::open(&t.db()).unwrap().db.exec("PRAGMA user_version = 99").unwrap();
+        let e = Store::open(&t.db()).err().unwrap();
+        assert!(e.msg.contains("newer"), "{e}");
+        assert!(Store::open_read_only(&t.db()).is_err());
+    }
+
+    #[test]
+    fn read_only_refuses_a_foreign_database() {
+        let t = TempDir::new("foreign");
+        Db::open(&t.db(), Access::ReadWriteCreate).unwrap().exec("CREATE TABLE x(y)").unwrap();
+        assert!(Store::open_read_only(&t.db()).is_err());
+    }
+
+    /// The child half of `survives_crash_mid_transaction`: does nothing unless
+    /// started by it.
+    #[test]
+    #[ignore]
+    fn crash_child() {
+        let Some(path) = std::env::var_os("CLIPJUMP_RS_CRASH_DB") else { return };
+        let s = Store::open(Path::new(&path)).unwrap();
+        s.db.exec("BEGIN IMMEDIATE").unwrap();
+        s.db.exec("INSERT INTO clip(channel_id, ord, created_utc, kind, size, preview, hash) VALUES(0, 99, 0, 0, 0, 'x', x'00')")
+            .unwrap();
+        eprintln!("CRASH-CHILD-ABORTING");
+        // Die with the transaction open: no rollback, no close.
+        std::process::abort();
+    }
+
+    #[test]
+    fn survives_crash_mid_transaction() {
+        let t = TempDir::new("crash");
+        Store::open(&t.db()).unwrap().add_clip(0, &clip("kept", 1)).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "store::tests::crash_child", "--ignored", "--nocapture"])
+            .env("CLIPJUMP_RS_CRASH_DB", t.db())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("CRASH-CHILD-ABORTING") && !out.status.success(),
+            "child did not crash as planned: {stderr}"
+        );
+        let s = Store::open(&t.db()).unwrap();
+        assert_eq!(s.db.query_i64("SELECT count(*) FROM clip").unwrap(), 1);
+        let mut st = s.db.prepare("PRAGMA integrity_check").unwrap();
+        assert!(st.step().unwrap());
+        assert_eq!(st.col_text(0).as_deref(), Some("ok"));
+    }
+}
