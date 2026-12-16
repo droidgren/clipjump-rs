@@ -1,10 +1,14 @@
 # Changelog
 
-All notable changes to Clipjump Rust are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version 0.1.0 is the first; it covers milestones M0–M4 (see [PLAN.md](PLAN.md) §9).
+All notable changes to Clipjump Rust are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version 0.1.0 is the first; it covers milestones M0–M4. Version 0.2.0 adds M5 (see [PLAN.md](PLAN.md) §9).
 
 ## [Unreleased]
 
-### M5: paste formats and the rest of paste mode
+## [0.2.0] - 2026-12-16
+
+Paste formats and the rest of paste mode within one channel: Z and the Common Formats window, fixed clips, tags, move to top, export, multi-paste and the key list. Built in milestone M5.
+
+### M5: paste formats and the rest of paste mode (2026-12-15)
 
 #### Added
 - **Paste formats.** In paste mode, Z changes the format the clip is pasted in, and the preview shows the result. By default Z steps through Common Formats, Trim formatting and Sentence case, then back to none. The format lasts until you change it.
