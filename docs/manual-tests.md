@@ -537,9 +537,9 @@ In Notepad, type the lines `hello world`, `held text` and `win copy`, and leave 
   **Expected:** Alt+C shows "Held, not recorded" with the entry (Esc closes it). Ctrl+H opens it in Notepad as "Clipjump Rust history N.txt"; change and save it: the History window shows the new text. The right-click menu has Hold and Edit too.
 - [x] **32.** **The trigger.** In `clipjump-rs.toml`, set `trigger = "Ctrl+H"` and save.\
   **Expected:** A note names the line: "can't be Ctrl+H: H is a paste-mode key"; Ctrl+V keeps working. Set it back.
-- [ ] **33.** **Settings only in the dialog.** Right-click the tray icon; then choose Settings.\
+- [x] **33.** **Settings only in the dialog.** Right-click the tray icon; then choose Settings.\
   **Expected:** The menu has Settings... and Open data folder, but no "Edit settings file" or "Reload settings". The Settings dialog has no "Edit settings file" button; under "Go back to this format after each paste" it says "Z in paste mode steps through: Common Formats, Trim formatting and Sentence case." with a "Formats for Z..." button.
-- [ ] **34.** Press "Formats for Z...". Untick Trim formatting, tick UPPERCASE, and with UPPERCASE selected press Move up until it is first. OK, then OK in Settings. In Notepad, copy `zz test`, hold Ctrl, press V, tap Z four times, then X and release.\
+- [x] **34.** Press "Formats for Z...". Untick Trim formatting, tick UPPERCASE, and with UPPERCASE selected press Move up until it is first. OK, then OK in Settings. In Notepad, copy `zz test`, hold Ctrl, press V, tap Z four times, then X and release.\
   **Expected:** The window lists the formats with check boxes, the ticked ones first, and the line under the list describes the selected one; Space ticks too. After OK the Settings line reads "… UPPERCASE, Common Formats and Sentence case." Z goes UPPERCASE, Common Formats, Sentence case, then back to none. `clipjump-rs.toml` has `cycle_formats = ["uppercase", "common", "sentence_case"]`. Put back the original three (Common Formats, Trim formatting, Sentence case) the same way; Cancel in the window changes nothing.
 - [x] **35.** Exit.\
   **Expected:** `%TEMP%\clipjump-rs-edit` is gone. The log has `editing`, `hold`, `organizer` and `ignore list` lines, and no clip text.

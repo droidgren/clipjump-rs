@@ -54,8 +54,8 @@ BEGIN
     AUTOCHECKBOX    "Show a &note after each copy", 1003, 15, 47, 256, 10
     AUTOCHECKBOX    "Play a &sound after each copy", 1004, 15, 60, 256, 10
     AUTOCHECKBOX    "Record only copies made with Win+C and Win+X; Ctrl+C and Ctrl+X copy &just to the clipboard", 1026, 15, 73, 256, 18, BS_MULTILINE | BS_TOP
-    LTEXT           "", 1025, 15, 97, 186, 16, SS_NOPREFIX
-    PUSHBUTTON      "&Programs to ignore...", 1005, 205, 95, 66, 14
+    LTEXT           "", 1025, 15, 97, 168, 16, SS_NOPREFIX
+    PUSHBUTTON      "&Programs to ignore...", 1005, 187, 95, 84, 14
 
     GROUPBOX        "Paste mode", -1, 7, 122, 272, 152
     LTEXT           "&Open paste mode with", -1, 15, 137, 78, 8
