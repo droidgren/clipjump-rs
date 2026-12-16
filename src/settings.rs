@@ -51,8 +51,14 @@ pub struct Settings {
     pub store_duplicates: bool,
     pub copy_toast: bool,
     pub copy_beep: bool,
-    /// Exe file names whose clipboard changes are never recorded.
+    /// Exe file names whose copies are never recorded, and in whose windows
+    /// Ctrl+V is a normal paste.
     pub ignore_apps: Vec<String>,
+    /// The same for windows of these classes.
+    pub ignore_classes: Vec<String>,
+    /// Ctrl+C and Ctrl+X copy without recording; Win+C and Win+X copy and
+    /// record (the original's `winClipjump`).
+    pub win_shortcuts: bool,
     // [paste_mode]
     pub trigger: Trigger,
     pub preserve_position: bool,
@@ -76,6 +82,16 @@ pub struct Settings {
     pub one_time_stop_key: Option<Hotkey>,
     /// Opens the History window.
     pub history_key: Option<Hotkey>,
+    /// Opens the Channel Organizer.
+    pub organizer_key: Option<Hotkey>,
+    /// Hold clip: copy without recording, and show it.
+    pub hold_clip_key: Option<Hotkey>,
+    /// Copy the paths of the files selected in File Explorer.
+    pub copy_file_path_key: Option<Hotkey>,
+    /// Copy the path of the folder open in File Explorer.
+    pub copy_folder_path_key: Option<Hotkey>,
+    /// Copy the contents of the file selected in File Explorer.
+    pub copy_file_data_key: Option<Hotkey>,
     // [history]
     /// Days a history entry is kept; 0 = no history.
     pub keep_days: u32,
@@ -83,6 +99,11 @@ pub struct Settings {
     pub store_images: bool,
     /// The History window closes after pasting from it.
     pub close_after_paste: bool,
+    // [edit]
+    /// The program that edits text clips (H in paste mode).
+    pub text_editor: String,
+    /// The program that edits image clips.
+    pub image_editor: String,
     // [startup]
     pub run_at_login: bool,
 }
@@ -97,6 +118,8 @@ impl Default for Settings {
             // The original Clipjump writes every clip it shows in paste mode to
             // the clipboard; recording those would copy its history.
             ignore_apps: vec!["Clipjump.exe".into(), "Clipjump_x64.exe".into()],
+            ignore_classes: Vec::new(),
+            win_shortcuts: false,
             trigger: Trigger::DEFAULT,
             preserve_position: true,
             preview_delay_ms: 0,
@@ -112,10 +135,18 @@ impl Default for Settings {
             pitswap_key: None,
             one_time_stop_key: None,
             history_key: None,
+            organizer_key: None,
+            hold_clip_key: None,
+            copy_file_path_key: None,
+            copy_folder_path_key: None,
+            copy_file_data_key: None,
             // As in the original (Days_to_store, Store_Images, HisCloseOnInstaPaste).
             keep_days: 30,
             store_images: false,
             close_after_paste: true,
+            // As in the original (default_editor, default_image_editor).
+            text_editor: "notepad.exe".into(),
+            image_editor: "mspaint.exe".into(),
             run_at_login: false,
         }
     }
@@ -130,6 +161,11 @@ impl Settings {
             pitswap_key: None,
             one_time_stop_key: None,
             history_key: None,
+            organizer_key: None,
+            hold_clip_key: None,
+            copy_file_path_key: None,
+            copy_folder_path_key: None,
+            copy_file_data_key: None,
             ..Settings::default()
         }
     }
@@ -143,10 +179,10 @@ pub const MAX_KEEP_DAYS: u32 = 36_500;
 /// Written on the first run. Parses to `Settings::default()` (tested).
 pub const DEFAULT_FILE: &str = r#"# Clipjump Rust settings.
 #
-# Clipjump Rust reloads this file a few seconds after you save it. If a value
-# is wrong, it names the line and keeps the settings it had. Delete a line to
-# get its default back. The Settings dialog (tray menu) changes the same
-# values and keeps your comments.
+# Every setting here is in the Settings dialog (tray menu), which keeps your
+# comments when it saves. You can also edit this file: Clipjump Rust reloads
+# it a few seconds after you save it. If a value is wrong, it names the line
+# and keeps the settings it had. Delete a line to get its default back.
 
 [capture]
 # The most clips to keep; the oldest are deleted first. 0 = no limit.
@@ -157,13 +193,21 @@ store_duplicates = false
 copy_toast = true
 # Play a short tone after each copy, even with no Windows sound scheme.
 copy_beep = false
-# Programs whose copies are never recorded, by exe file name. The original
-# Clipjump is listed so that running both doesn't record its paste mode.
+# The ignore list: copies made in these programs (by exe file name) or in
+# front of these windows (by window class) are never recorded, and Ctrl+V
+# there is a normal paste. The original Clipjump is listed so that running
+# both doesn't record its paste mode. Action Mode L (or "Programs to ignore"
+# in the Settings dialog) opens a window that can pick a window to add.
 ignore_apps = ["Clipjump.exe", "Clipjump_x64.exe"]
+ignore_classes = []
+# Ctrl+C and Ctrl+X copy without recording, and Win+C and Win+X copy and
+# record, as the original's "Win-based shortcuts". Win+C and Win+X then no
+# longer reach Windows.
+win_shortcuts = false
 
 [paste_mode]
 # Hold Ctrl and tap this key to open paste mode: "Ctrl+" and a letter, a
-# digit, F1 to F24 or Insert. C, X, A, Z, Q, S, E, T, F, F1 and 1-9 are
+# digit, F1 to F24 or Insert. C, X, A, Z, Q, S, E, T, F, H, F1 and 1-9 are
 # paste-mode keys.
 trigger = "Ctrl+V"
 # Start on the clip pasted last, until something new is copied.
@@ -201,6 +245,17 @@ one_time_stop = ""
 # The History window: every copy of the last keep_days days, to search and
 # paste again.
 history = ""
+# The Channel Organizer: channels and their clips, to sort and edit.
+organizer = ""
+# Hold clip: copy what is selected without recording it, and show it.
+hold_clip = ""
+# Copy the paths of the files selected in File Explorer or on the desktop.
+copy_file_path = ""
+# Copy the path of the folder open in File Explorer.
+copy_folder_path = ""
+# Copy the contents of the file selected in File Explorer: an image file as
+# an image, any other file as text.
+copy_file_data = ""
 
 [history]
 # Days to keep each copy in the history. 0 = no history: nothing is added,
@@ -210,6 +265,12 @@ keep_days = 30
 store_images = false
 # Close the History window after pasting from it.
 close_after_paste = true
+
+[edit]
+# The programs that edit a clip (H in paste mode): a program name or a full
+# path. The clip's file is given to it; each save changes the clip.
+text_editor = "notepad.exe"
+image_editor = "mspaint.exe"
 
 [startup]
 # Start Clipjump Rust when you log on to Windows.
@@ -255,7 +316,7 @@ struct Field {
     write: fn(&Settings) -> Value,
 }
 
-const SECTIONS: [&str; 5] = ["capture", "paste_mode", "hotkeys", "history", "startup"];
+const SECTIONS: [&str; 6] = ["capture", "paste_mode", "hotkeys", "history", "edit", "startup"];
 
 const FIELDS: &[Field] = &[
     Field {
@@ -294,6 +355,25 @@ const FIELDS: &[Field] = &[
             Ok(())
         },
         write: |s| Value::Array(s.ignore_apps.iter().map(String::as_str).collect::<Array>()),
+    },
+    Field {
+        section: "capture",
+        key: "ignore_classes",
+        read: |s, i| {
+            let list = string_list(i)?;
+            for class in &list {
+                check_class_name(class)?;
+            }
+            s.ignore_classes = list;
+            Ok(())
+        },
+        write: |s| Value::Array(s.ignore_classes.iter().map(String::as_str).collect::<Array>()),
+    },
+    Field {
+        section: "capture",
+        key: "win_shortcuts",
+        read: |s, i| boolean(i).map(|v| s.win_shortcuts = v),
+        write: |s| Value::from(s.win_shortcuts),
     },
     Field {
         section: "paste_mode",
@@ -394,6 +474,36 @@ const FIELDS: &[Field] = &[
         write: |s| Value::from(hotkey::hotkey_text(s.history_key)),
     },
     Field {
+        section: "hotkeys",
+        key: "organizer",
+        read: |s, i| check_hotkey(string(i)?).map(|v| s.organizer_key = v),
+        write: |s| Value::from(hotkey::hotkey_text(s.organizer_key)),
+    },
+    Field {
+        section: "hotkeys",
+        key: "hold_clip",
+        read: |s, i| check_hotkey(string(i)?).map(|v| s.hold_clip_key = v),
+        write: |s| Value::from(hotkey::hotkey_text(s.hold_clip_key)),
+    },
+    Field {
+        section: "hotkeys",
+        key: "copy_file_path",
+        read: |s, i| check_hotkey(string(i)?).map(|v| s.copy_file_path_key = v),
+        write: |s| Value::from(hotkey::hotkey_text(s.copy_file_path_key)),
+    },
+    Field {
+        section: "hotkeys",
+        key: "copy_folder_path",
+        read: |s, i| check_hotkey(string(i)?).map(|v| s.copy_folder_path_key = v),
+        write: |s| Value::from(hotkey::hotkey_text(s.copy_folder_path_key)),
+    },
+    Field {
+        section: "hotkeys",
+        key: "copy_file_data",
+        read: |s, i| check_hotkey(string(i)?).map(|v| s.copy_file_data_key = v),
+        write: |s| Value::from(hotkey::hotkey_text(s.copy_file_data_key)),
+    },
+    Field {
         section: "history",
         key: "keep_days",
         read: |s, i| int(i, 0, MAX_KEEP_DAYS as i64).map(|v| s.keep_days = v as u32),
@@ -410,6 +520,18 @@ const FIELDS: &[Field] = &[
         key: "close_after_paste",
         read: |s, i| boolean(i).map(|v| s.close_after_paste = v),
         write: |s| Value::from(s.close_after_paste),
+    },
+    Field {
+        section: "edit",
+        key: "text_editor",
+        read: |s, i| check_program(string(i)?).map(|v| s.text_editor = v),
+        write: |s| Value::from(s.text_editor.as_str()),
+    },
+    Field {
+        section: "edit",
+        key: "image_editor",
+        read: |s, i| check_program(string(i)?).map(|v| s.image_editor = v),
+        write: |s| Value::from(s.image_editor.as_str()),
     },
     Field {
         section: "startup",
@@ -459,6 +581,24 @@ pub fn check_app_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A window class for `ignore_classes`.
+pub fn check_class_name(name: &str) -> Result<(), String> {
+    let n = name.trim();
+    if n.is_empty() || n.chars().count() > 255 || n.chars().any(char::is_control) {
+        return Err(format!("must hold window class names, such as \"Notepad\", not {n:?}"));
+    }
+    Ok(())
+}
+
+/// An editor: a program name or path, without quotes.
+pub fn check_program(name: &str) -> Result<String, String> {
+    let n = name.trim();
+    if n.is_empty() || n.contains('"') || n.chars().any(char::is_control) || n.chars().count() > 260 {
+        return Err("must be a program name or a full path without quotes, such as \"notepad.exe\"".into());
+    }
+    Ok(n.to_string())
+}
+
 /// A trigger that parses and isn't one of the keys paste mode itself uses.
 pub fn check_trigger(s: &str) -> Result<Trigger, String> {
     let t = Trigger::parse(s)?;
@@ -480,12 +620,17 @@ pub fn check_hotkey(s: &str) -> Result<Option<Hotkey>, String> {
 }
 
 /// The `[hotkeys]` keys with their values, in file order.
-pub fn hotkeys(s: &Settings) -> [(&'static str, Option<Hotkey>); 4] {
+pub fn hotkeys(s: &Settings) -> [(&'static str, Option<Hotkey>); 9] {
     [
         ("action_mode", s.action_mode_key),
         ("pitswap", s.pitswap_key),
         ("one_time_stop", s.one_time_stop_key),
         ("history", s.history_key),
+        ("organizer", s.organizer_key),
+        ("hold_clip", s.hold_clip_key),
+        ("copy_file_path", s.copy_file_path_key),
+        ("copy_folder_path", s.copy_folder_path_key),
+        ("copy_file_data", s.copy_file_data_key),
     ]
 }
 
@@ -497,6 +642,9 @@ pub fn hotkey_clash(s: &Settings) -> Option<(&'static str, String)> {
         let Some(h) = h else { continue };
         if h.is_ctrl_plus(s.trigger.vk) {
             return Some((name, format!("can't be {h}: that opens paste mode (trigger)")));
+        }
+        if s.win_shortcuts && (h.is_win_plus(0x43) || h.is_win_plus(0x58)) {
+            return Some((name, format!("can't be {h}: with win_shortcuts it copies or cuts")));
         }
         if let Some((other, _)) = keys[..i].iter().find(|(_, o)| *o == Some(h)) {
             return Some((name, format!("can't be {h}: {other} has it already")));
@@ -510,6 +658,11 @@ fn clear_hotkey(s: &mut Settings, name: &str, base: &Settings) {
         "action_mode" => s.action_mode_key = base.action_mode_key,
         "pitswap" => s.pitswap_key = base.pitswap_key,
         "history" => s.history_key = base.history_key,
+        "organizer" => s.organizer_key = base.organizer_key,
+        "hold_clip" => s.hold_clip_key = base.hold_clip_key,
+        "copy_file_path" => s.copy_file_path_key = base.copy_file_path_key,
+        "copy_folder_path" => s.copy_folder_path_key = base.copy_folder_path_key,
+        "copy_file_data" => s.copy_file_data_key = base.copy_file_data_key,
         _ => s.one_time_stop_key = base.one_time_stop_key,
     }
 }
@@ -700,6 +853,8 @@ store_duplicates = true
 copy_toast = false
 copy_beep = true
 ignore_apps = ["KeePass.exe", " a.EXE "]
+ignore_classes = ["Notepad", "Chrome_WidgetWin_1"]
+win_shortcuts = true
 [paste_mode]
 trigger = "ctrl+b"
 preserve_position = false
@@ -715,10 +870,18 @@ action_mode = "Alt+F2"
 pitswap = "ctrl+alt+p"
 one_time_stop = "Win+Shift+O"
 history = "Ctrl+Alt+H"
+organizer = "Ctrl+Alt+O"
+hold_clip = "Ctrl+Alt+B"
+copy_file_path = "Ctrl+Shift+C"
+copy_folder_path = "Ctrl+Shift+X"
+copy_file_data = "Ctrl+Shift+F"
 [history]
 keep_days = 7
 store_images = true
 close_after_paste = false
+[edit]
+text_editor = " C:\\Tools\\Notepad++\\notepad++.exe "
+image_editor = "paint.net"
 [startup]
 run_at_login = true
 "#;
@@ -733,6 +896,8 @@ run_at_login = true
                 copy_toast: false,
                 copy_beep: true,
                 ignore_apps: vec!["KeePass.exe".into(), "a.EXE".into()],
+                ignore_classes: vec!["Notepad".into(), "Chrome_WidgetWin_1".into()],
+                win_shortcuts: true,
                 trigger: Trigger { vk: 0x42 },
                 preserve_position: false,
                 preview_delay_ms: 250,
@@ -746,9 +911,16 @@ run_at_login = true
                 pitswap_key: Some(Hotkey { mods: hotkey::MOD_CONTROL | hotkey::MOD_ALT, vk: 0x50 }),
                 one_time_stop_key: Some(Hotkey { mods: hotkey::MOD_WIN | hotkey::MOD_SHIFT, vk: 0x4F }),
                 history_key: Some(Hotkey { mods: hotkey::MOD_CONTROL | hotkey::MOD_ALT, vk: 0x48 }),
+                organizer_key: Some(Hotkey { mods: hotkey::MOD_CONTROL | hotkey::MOD_ALT, vk: 0x4F }),
+                hold_clip_key: Some(Hotkey { mods: hotkey::MOD_CONTROL | hotkey::MOD_ALT, vk: 0x42 }),
+                copy_file_path_key: Some(Hotkey { mods: hotkey::MOD_CONTROL | hotkey::MOD_SHIFT, vk: 0x43 }),
+                copy_folder_path_key: Some(Hotkey { mods: hotkey::MOD_CONTROL | hotkey::MOD_SHIFT, vk: 0x58 }),
+                copy_file_data_key: Some(Hotkey { mods: hotkey::MOD_CONTROL | hotkey::MOD_SHIFT, vk: 0x46 }),
                 keep_days: 7,
                 store_images: true,
                 close_after_paste: false,
+                text_editor: "C:\\Tools\\Notepad++\\notepad++.exe".into(),
+                image_editor: "paint.net".into(),
                 run_at_login: true,
             }
         );
@@ -788,10 +960,14 @@ run_at_login = true
         assert!(err("[paste_mode]\ntrigger = \"Ctrl+5\"").contains("paste-mode key"));
         assert!(err("[paste_mode]\ntrigger = \"Ctrl+C\"").contains("paste-mode key"));
         // The paste-mode keys added in M5.
-        for k in ["Z", "Q", "S", "E", "T", "F1", "F"] {
+        for k in ["Z", "Q", "S", "E", "T", "F1", "F", "H"] {
             assert!(err(&format!("[paste_mode]\ntrigger = \"Ctrl+{k}\"")).contains("paste-mode key"), "{k}");
         }
         assert!(err("[paste_mode]\npreview_anchor = \"top\"").contains("\"mouse\""));
+        assert!(err("[capture]\nignore_classes = [\"\"]").contains("window class names"));
+        assert!(err("[capture]\nignore_classes = \"Notepad\"").contains("list"));
+        assert!(err("[edit]\ntext_editor = \"\"").contains("program name"));
+        assert!(err("[edit]\nimage_editor = \"\\\"a b\\\" c\"").contains("without quotes"));
         assert!(err("[history]\nkeep_days = -1").contains("0 to 36500"));
         assert!(err("[history]\nstore_images = \"yes\"").contains("true or false"));
         assert!(err("[paste_mode]\npreview_delay_ms = 6000").contains("0 to 5000"));
@@ -840,6 +1016,15 @@ run_at_login = true
             ["line 4: action_mode can't be Ctrl+B: that opens paste mode (trigger)"]
         );
         assert_eq!(l.settings.action_mode_key, Settings::default().action_mode_key);
+        // With win_shortcuts, Win+C and Win+X copy and cut.
+        let l =
+            load("[capture]\nwin_shortcuts = true\n[hotkeys]\norganizer = \"Win+C\"\nhold_clip = \"Win+Shift+X\"\n");
+        assert_eq!(
+            l.errors.iter().map(|p| p.to_string()).collect::<Vec<_>>(),
+            ["line 4: organizer can't be Win+C: with win_shortcuts it copies or cuts"]
+        );
+        assert_eq!((l.settings.organizer_key, l.settings.hold_clip_key.is_some()), (None, true));
+        assert!(load("[hotkeys]\norganizer = \"Win+C\"\n").errors.is_empty());
         // A clash with the default as well leaves no key.
         let l = load(
             "[paste_mode]\ntrigger = \"Ctrl+B\"\n[hotkeys]\naction_mode = \"Ctrl+B\"\npitswap = \"Ctrl+Shift+A\"\n",

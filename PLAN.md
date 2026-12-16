@@ -1,6 +1,6 @@
 # Clipjump Rust — Plan
 
-Status: plan approved 2026-12-14 (decisions in §10). M0 (toolchain and skeleton) done 2026-12-14. M1 (capture text and persist) built 2026-12-14. M2 (paste mode, text) built 2026-12-15; its release exe passed the Windows Sandbox check (M0 #13), and the M2 manual checks were run, which led to one fix (an OLE-emptied clipboard counts as empty). Paste mode in administrator windows moved to M9 (decision 13). M3 (images, files, rich text) built 2026-12-15; its clipboard tests and a scripted capture run passed in Windows Sandbox. The manual checks are in progress: tests 10 and 11 (Word formatting) led to changes in decision 14 and are to be rerun. M4 (settings and tray) built 2026-12-15; the settings choices are decision 15. Its manual checks passed 2026-12-15 after one fix (`copy_beep` plays the original's tone, which needs no Windows sound scheme), and the version became 0.1.0. M5 (paste formats and the rest of paste mode) built 2026-12-15; the choices made while building it are decision 16. Its manual checks passed 2026-12-16, and the version became 0.2.0. M6 (channels, Action Mode, PitSwap and one-time stop) built 2026-12-16; the choices made while building it are decision 17. Its manual checks passed 2026-12-16, and the version became 0.3.0. M7 (history, History window, search-paste mode) built 2026-12-16; the choices made while building it are decision 18. Its manual checks passed 2026-12-16, and the version became 0.4.0.
+Status: plan approved 2026-12-14 (decisions in §10). M0 (toolchain and skeleton) done 2026-12-14. M1 (capture text and persist) built 2026-12-14. M2 (paste mode, text) built 2026-12-15; its release exe passed the Windows Sandbox check (M0 #13), and the M2 manual checks were run, which led to one fix (an OLE-emptied clipboard counts as empty). Paste mode in administrator windows moved to M9 (decision 13). M3 (images, files, rich text) built 2026-12-15; its clipboard tests and a scripted capture run passed in Windows Sandbox. The manual checks are in progress: tests 10 and 11 (Word formatting) led to changes in decision 14 and are to be rerun. M4 (settings and tray) built 2026-12-15; the settings choices are decision 15. Its manual checks passed 2026-12-15 after one fix (`copy_beep` plays the original's tone, which needs no Windows sound scheme), and the version became 0.1.0. M5 (paste formats and the rest of paste mode) built 2026-12-15; the choices made while building it are decision 16. Its manual checks passed 2026-12-16, and the version became 0.2.0. M6 (channels, Action Mode, PitSwap and one-time stop) built 2026-12-16; the choices made while building it are decision 17. Its manual checks passed 2026-12-16, and the version became 0.3.0. M7 (history, History window, search-paste mode) built 2026-12-16; the choices made while building it are decision 18. Its manual checks passed 2026-12-16, and the version became 0.4.0. M8 (edit clip, hold clip, copying paths and file contents from File Explorer, the ignore-list window, the Channel Organizer and Win shortcuts) built 2026-12-16; the choices made while building it are decision 19. Its manual checks are next.
 
 **Sources read**
 - `aviaryan/Clipjump` at `6777987` (2016-04-22, v12.5). This is the original. Paths below without a prefix refer to this repo.
@@ -379,9 +379,9 @@ The cleanup query compares this *local* time against `date('now')`, which is UTC
    - Disable / Enable;
    - Incognito: comes with history in v0.4 (decision 15);
    - Run at startup;
-   - Open data folder, Edit settings, Reload settings;
+   - Settings, Open data folder;
    - About, Exit.
-5. **Settings:** a native Settings dialog, backed by `clipjump-rs.toml` next to the exe (§6). A tray item "Edit settings file" opens it in Notepad, and the app reloads it automatically after hand edits.
+5. **Settings:** a native Settings dialog, backed by `clipjump-rs.toml` next to the exe (§6). Every setting is in the dialog; the app also reloads the file automatically after hand edits. (Until M8 the tray also had "Edit settings file" and "Reload settings"; decision 19.)
 6. Portable data location, single instance, logging behind `--debug`.
 
 Milestone order follows daily use: paste formats come first after v0.1.
@@ -456,7 +456,7 @@ Milestone order follows daily use: paste formats come first after v0.1.
 | Run at startup | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value (`RegSetValueExW`), rewritten with the current exe path at each start, which keeps it portable. |
 | Single instance | `CreateMutexW("Local\\clipjump-rs")`. A second start finds the window (`FindWindowW` by class), posts it a message to show the tray menu or a toast, and exits. |
 | Settings dialog | A dialog template in the `.rc` file (`DialogBoxParamW`), Common Controls v6, with `WM_DPICHANGED` handling. OK writes `clipjump-rs.toml` and applies the change at once (for example a new trigger key) without a restart. |
-| Settings file reload | After hand edits: reloaded on the "Reload" menu item, and by a 2 s timer when the file's `GetFileTime` changes. That avoids a watcher thread. A parse error keeps the previous settings and shows a toast with the line number. |
+| Settings file reload | After hand edits: reloaded by a 2 s timer when the file's `GetFileTime` changes. That avoids a watcher thread. A parse error keeps the previous settings and shows a toast with the line number. |
 | Resources | Icon, version info and manifest (PerMonitorV2, Common Controls v6, `asInvoker`, Win10/11 `supportedOS`, UTF-8 active code page, longPathAware), compiled by the `embed-resource` build-dependency. |
 
 ---
@@ -612,7 +612,7 @@ The settings file is our own design, not a copy of Clipjump's `settings.ini`.
 - **Saving from the dialog** keeps the user's comments and key order: only values that changed are rewritten, each keeping the comment after it.
 - **Style:** sections by feature, snake_case keys, real booleans and enums, readable hotkeys (`"Ctrl+Shift+A"`) instead of AHK symbols.
 
-The keys as of M7 (the file the app writes explains each one):
+The keys as of M8 (the file the app writes explains each one):
 
 ```toml
 [capture]
@@ -620,7 +620,9 @@ max_clips = 0             # 0 = unlimited
 store_duplicates = false  # skip a clip identical to the newest one
 copy_toast = true
 copy_beep = false
-ignore_apps = ["Clipjump.exe", "Clipjump_x64.exe"]  # exe names of clipboard owners
+ignore_apps = ["Clipjump.exe", "Clipjump_x64.exe"]  # exe names: clipboard owner or window in front
+ignore_classes = []       # window classes of the window in front
+win_shortcuts = false     # Win+C/Win+X copy and record; Ctrl+C/Ctrl+X don't record
 
 [paste_mode]
 trigger = "Ctrl+V"        # Ctrl and a letter, digit, F1-F24 or Insert
@@ -638,17 +640,24 @@ action_mode = "Ctrl+Shift+A"
 pitswap = ""              # e.g. "Ctrl+Alt+P"
 one_time_stop = ""
 history = ""              # opens the History window
+organizer = ""            # opens the Channel Organizer
+hold_clip = ""            # copy without recording, and show it
+copy_file_path = ""       # File Explorer: the selected files' paths
+copy_folder_path = ""     # File Explorer: the open folder's path
+copy_file_data = ""       # File Explorer: the selected file's contents
 
 [history]
 keep_days = 30            # 0 = no history, and what is there is deleted
 store_images = false      # images at preview size
 close_after_paste = true
 
+[edit]
+text_editor = "notepad.exe"   # H in paste mode opens a clip in these
+image_editor = "mspaint.exe"
+
 [startup]
 run_at_login = false
 ```
-
-Later milestones add keys: window classes for the ignore list (v0.5).
 
 ---
 
@@ -772,7 +781,7 @@ All open questions are answered. Kept here so the reasons stay with the plan.
     - **Disable is not saved.** It lasts until Enable or the next start, as in the original. The tray icon turns grey, copies aren't recorded and the trigger passes through.
     - **Incognito is not in the tray menu yet.** There is no history until v0.4, so the item would do nothing; it comes with history.
     - **Run at startup** is the `run_at_login` setting. The Run value is named `clipjump-rs` and holds the exe path, plus `--data` if one was given. Turning the setting off removes the value only if it points at this exe.
-    - **"Edit settings file" opens Notepad**, as the original's "Advanced" link did; whatever is registered for `.toml` may not be a text editor.
+    - **"Edit settings file" opens Notepad**, as the original's "Advanced" link did; whatever is registered for `.toml` may not be a text editor. (Removed in M8, decision 19: every setting is in the dialog.)
 16. **Paste formats and the rest of paste mode in M5** (decided 2026-12-15, while building M5; change any of them if daily use says otherwise).
     - **Z steps through `cycle_formats`**, after "none". The default is the original's three: Common Formats, Trim formatting, Sentence case. A `default_format` outside the list is added at its end. Changing the default also replaces the format in effect, so the next paste mode starts with it.
     - **The format lasts across paste modes** unless `revert_format` is on, as in the original (`revFormat2def`).
@@ -807,3 +816,12 @@ All open questions are answered. Kept here so the reasons stay with the plan.
     - **Preview window:** text with a Find box (case-insensitive, wraps around), the search text from the History window filled in; or the image over white, fitted without enlarging. Copy, then it closes.
     - **Search-paste mode:** F in paste mode opens the box at the preview's top-left and the preview moves below it; the box takes the focus. It searches the text and tags of all channels (the preview text where a clip has no plain text), the active channel first and then the ones after it, newest first. Up is the next (older) match and Down the previous, as in the original. Enter pastes the match without changing the active channel; Common Formats opens its window as in paste mode. Ctrl+Enter pastes and stays. Ctrl+F goes back to paste mode on the match, switching channel. Esc cancels; **Home is not a cancel key** (it moves the cursor in the box). Clicking another window cancels too. With nothing typed the preview shows paste mode's clip; with no match it says "No match" and Enter does nothing. Releasing Ctrl doesn't paste, as in the original. The original's `startSearch` setting (open paste mode in search) isn't carried over.
     - **Keys:** Action Mode H opens the History window; `[hotkeys] history` has no default, as the original's `history_k`.
+19. **Tools and polish in M8** (decided 2026-12-16, while building M8; change any of them if daily use says otherwise).
+    - **Edit clip** is H in paste mode, Ctrl+H (or a button) in the Channel Organizer and Ctrl+H in the History window (text entries only). The clip is written to `%TEMP%\clipjump-rs-edit\Clipjump Rust clip N.txt` (UTF-8 with a BOM) or `.png`, and opened with `text_editor` (default `notepad.exe`) or `image_editor` (default `mspaint.exe`). **It doesn't wait for the editor**, as the original did: Windows 11's Notepad and Paint hand the file to a running copy and exit at once. Instead the file is looked at every second and **each save replaces the clip**. The watch ends when the editor that was started exits after running at least 3 seconds, when the same clip is edited again, or at exit (at most 16 at once). The folder is emptied at startup and at exit. An edited clip keeps its place, fixed mark, tags, time and source program; edited text is plain text (its HTML and RTF are dropped). Clips of copied files can't be edited. If the edited clip was on the clipboard, paste mode writes the new version.
+    - **Hold clip** is Action Mode B and the `hold_clip` key, as the original's; Alt+C in the History window holds an entry. It sends Ctrl+C to the window in front and shows what arrives in the preview popup without recording it (one-time stop and the duplicate check don't apply; the ignore list and the privacy markers do). Insert records it in the active channel, F2 opens Common Formats on its text and pastes the result, Esc closes. **Ctrl+V while it shows opens paste mode as usual**, on its "Clipboard" entry, so releasing Ctrl pastes the held copy. Nothing copied within 1.5 seconds gives a note.
+    - **Copy file paths, folder path and file contents** are Action Mode C, X and F and their keys (`copy_file_path`, `copy_folder_path`, `copy_file_data`). They ask File Explorer (the active tab) or the desktop through the shell's `IShellWindows`; elsewhere a note says they work there only (the original sent Ctrl+C or Alt+D instead). Paths go one per line, and the copy is recorded like any other. File contents need exactly one file: png, jpg, jpeg, bmp, gif, tif, tiff, ico and jxr files become an image, other files their text (UTF-8, UTF-16 with a BOM, else the ANSI code page; binary files and files over 32 MB are refused).
+    - **The ignore list** is `ignore_apps` (exe names) and new `ignore_classes` (window classes). A copy is not recorded when the program that made it **or the window in front** is on the list, and Ctrl+V in such a window is a normal paste. Its window (Action Mode L, or "Programs to ignore..." in Settings) lists both, with "Pick a window" (click the window, then choose its program or its class), "Add a program...", "Add a window class..." and Remove.
+    - **Channel Organizer** (Action Mode O, the tray menu, the `organizer` key): channels on the left, the selected one's clips on the right in paste-mode order, with position, size, date, program and tags. Channels: make active (Enter or double-click), new, rename (F2), delete (Del, asks first; later channels move down a number), move up and down (Alt+Up, Alt+Down; channel 0 stays first). Clips: preview, paste (into the window in front before, which stays in front), edit, move up and down (swapping neighbours, fixed clips too), move or copy to a channel (Alt+X, Alt+C), delete. **Not carried over:** the original's search box, new clip (Ctrl+N), clip properties and "open in paste mode".
+    - **Win shortcuts** (`win_shortcuts`, default off) is the original's `winClipjump`: Win+C and Win+X copy and cut and the copy is recorded; Ctrl+C and Ctrl+X copy and cut without recording (paste mode shows it as its "Clipboard" entry). Win+C and Win+X then never reach Windows, and they can't be hotkeys. The original's `WinForPasteMode` (paste mode on Win+V) is not carried over: Win+V stays Windows' clipboard history.
+    - **Keys:** Action Mode now has O, B, C, X, F and L too; all new hotkeys have no default, as in the original. Ctrl+H can no longer be the trigger, since H is a paste-mode key.
+    - **Every setting is in the Settings dialog**, so the tray's "Edit settings file" and "Reload settings" and the dialog's "Edit settings file" button are gone. `cycle_formats`, the one setting the dialog lacked, gets "Formats for Z...": a list of the formats with check boxes (the ticked ones first, in their order) and Move up and Move down. The file is still reloaded when it changes on disk, so a hand edit still works.

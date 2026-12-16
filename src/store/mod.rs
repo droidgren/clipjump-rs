@@ -152,25 +152,128 @@ impl Store {
         s.bind_i64(1, channel as i64)?;
         let mut out = Vec::new();
         while s.step()? {
-            let mut hash = Hash::default();
-            let blob = s.col_blob(8);
-            if blob.len() == hash.len() {
-                hash.copy_from_slice(&blob);
-            }
-            out.push(ClipMeta {
-                id: s.col_i64(0),
-                channel: s.col_i64(1) as u32,
-                created_utc: s.col_i64(2),
-                kind: Kind::from_i64(s.col_i64(3)),
-                size: s.col_i64(4).max(0) as u64,
-                preview: s.col_text(5).unwrap_or_default(),
-                fixed: s.col_i64(6) != 0,
-                tags: s.col_text(7).unwrap_or_default(),
-                hash,
-                source_exe: s.col_text(9),
-            });
+            out.push(meta_row(&s));
         }
         Ok(out)
+    }
+
+    /// One clip's metadata; None if there is no such clip.
+    pub fn clip_meta(&self, id: i64) -> Result<Option<ClipMeta>> {
+        let mut s = self.db.prepare(&format!("SELECT {META_COLUMNS} FROM clip WHERE id = ?1"))?;
+        s.bind_i64(1, id)?;
+        Ok(if s.step()? { Some(meta_row(&s)) } else { None })
+    }
+
+    /// Gives clip `id` the contents of `clip` (an edited clip): its kind,
+    /// text, formats, picture, size, preview and hash. Its place, channel,
+    /// fixed mark, tags, time and source stay. Returns the clip's new
+    /// metadata, or None if there is no such clip.
+    pub fn edit_clip(&self, id: i64, clip: &NewClip) -> Result<Option<ClipMeta>> {
+        let found = self.db.transaction(|db| {
+            let mut s =
+                db.prepare("UPDATE clip SET kind = ?2, size = ?3, preview = ?4, text = ?5, hash = ?6 WHERE id = ?1")?;
+            s.bind_i64(1, id)?;
+            s.bind_i64(2, clip.kind as i64)?;
+            s.bind_i64(3, clip.size.min(i64::MAX as u64) as i64)?;
+            s.bind_text(4, &clip.preview)?;
+            s.bind_opt_text(5, clip.text.as_deref())?;
+            s.bind_blob(6, &clip.hash)?;
+            s.run()?;
+            drop(s);
+            if db.changes() == 0 {
+                return Ok(false);
+            }
+            for sql in ["DELETE FROM clip_format WHERE clip_id = ?1", "DELETE FROM thumb WHERE clip_id = ?1"] {
+                let mut s = db.prepare(sql)?;
+                s.bind_i64(1, id)?;
+                s.run()?;
+            }
+            let mut s = db.prepare("INSERT INTO clip_format(clip_id, name, data) VALUES(?1, ?2, ?3)")?;
+            for (name, data) in &clip.formats {
+                s.reset();
+                s.bind_i64(1, id)?;
+                s.bind_text(2, name)?;
+                s.bind_blob(3, data)?;
+                s.run()?;
+            }
+            drop(s);
+            if let Some(png) = &clip.thumb {
+                let mut s = db.prepare("INSERT INTO thumb(clip_id, png) VALUES(?1, ?2)")?;
+                s.bind_i64(1, id)?;
+                s.bind_blob(2, png)?;
+                s.run()?;
+            }
+            Ok(true)
+        })?;
+        if found { self.clip_meta(id) } else { Ok(None) }
+    }
+
+    /// Puts the clips of `channel` in the order `ids` (newest first), which
+    /// must hold exactly the channel's clips (the Organizer). Returns false,
+    /// changing nothing, if it doesn't.
+    pub fn set_order(&self, channel: u32, ids: &[i64]) -> Result<bool> {
+        self.db.transaction(|db| {
+            let mut now: Vec<i64> = channel_order(db, channel)?.into_iter().map(|(id, _)| id).collect();
+            let mut want = ids.to_vec();
+            now.sort_unstable();
+            want.sort_unstable();
+            if now != want {
+                return Ok(false);
+            }
+            write_order(db, ids)?;
+            Ok(true)
+        })
+    }
+
+    /// Swaps two channels: their names, limits and clips (Move up and Move
+    /// down in the Organizer). Channel ids stay, as they have no gaps.
+    pub fn swap_channels(&self, a: u32, b: u32) -> Result<()> {
+        if a == b {
+            return Ok(());
+        }
+        self.db.transaction(|db| {
+            // Read both first: an UPDATE with a subquery would see the row it
+            // changed already.
+            let rows = channel_rows(db, &format!("id IN ({a}, {b})"))?;
+            let [(_, name_a, max_a), (_, name_b, max_b)] = rows.as_slice() else {
+                return Err(Error::other(format!("no channels {a} and {b}")));
+            };
+            set_channel_row(db, a as i64, name_b, *max_b)?;
+            set_channel_row(db, b as i64, name_a, *max_a)?;
+            let mut s = db.prepare(
+                "UPDATE clip SET channel_id = (CASE channel_id WHEN ?1 THEN ?2 ELSE ?1 END) \
+                 WHERE channel_id IN (?1, ?2)",
+            )?;
+            s.bind_i64(1, a as i64)?;
+            s.bind_i64(2, b as i64)?;
+            s.run()
+        })
+    }
+
+    /// Deletes channel `id` (not channel 0) and its clips; the channels after
+    /// it move down one, so ids keep having no gaps. Returns the ids of the
+    /// clips deleted.
+    pub fn delete_channel(&self, id: u32) -> Result<Vec<i64>> {
+        if id == 0 {
+            return Err(Error::other("channel 0 can't be deleted"));
+        }
+        self.db.transaction(|db| {
+            let gone: Vec<i64> = channel_order(db, id)?.into_iter().map(|(x, _)| x).collect();
+            delete_ids(db, &gone)?;
+            let names = channel_rows(db, &format!("id > {id}"))?;
+            for (ch, name, max) in &names {
+                set_channel_row(db, ch - 1, name, *max)?;
+            }
+            let mut s = db.prepare("UPDATE clip SET channel_id = channel_id - 1 WHERE channel_id > ?1")?;
+            s.bind_i64(1, id as i64)?;
+            s.run()?;
+            drop(s);
+            let last = names.last().map_or(id as i64, |(ch, _, _)| *ch);
+            let mut s = db.prepare("DELETE FROM channel WHERE id = ?1")?;
+            s.bind_i64(1, last)?;
+            s.run()?;
+            Ok(gone)
+        })
     }
 
     /// The id and hash of the newest clip in a channel that isn't fixed: the
@@ -542,6 +645,20 @@ impl Store {
         Ok((s.col_i64(0).max(0) as u64, s.col_i64(1).max(0) as u64))
     }
 
+    /// Replaces the text of history entry `id` (a text entry; Ctrl+H in the
+    /// History window). Returns whether there is such an entry.
+    pub fn edit_history(&self, id: i64, text: &str) -> Result<bool> {
+        let mut s =
+            self.db.prepare("UPDATE history SET text = ?2, preview = ?3, size = ?4 WHERE id = ?1 AND kind = ?5")?;
+        s.bind_i64(1, id)?;
+        s.bind_text(2, text)?;
+        s.bind_text(3, &text.chars().take(crate::capture::PREVIEW_CHARS).collect::<String>())?;
+        s.bind_i64(4, text.len() as i64)?;
+        s.bind_i64(5, Kind::Text as i64)?;
+        s.run()?;
+        Ok(self.db.changes() > 0)
+    }
+
     /// Deletes history entries; returns how many there were.
     pub fn delete_history(&self, ids: &[i64]) -> Result<usize> {
         self.db.transaction(|db| {
@@ -581,7 +698,49 @@ fn place_newest(db: &Db, channel: u32) -> Result<Option<Vec<i64>>> {
     Ok(Some(order))
 }
 
+/// A `META_COLUMNS` row.
+fn meta_row(s: &sqlite::Stmt) -> ClipMeta {
+    let mut hash = Hash::default();
+    let blob = s.col_blob(8);
+    if blob.len() == hash.len() {
+        hash.copy_from_slice(&blob);
+    }
+    ClipMeta {
+        id: s.col_i64(0),
+        channel: s.col_i64(1) as u32,
+        created_utc: s.col_i64(2),
+        kind: Kind::from_i64(s.col_i64(3)),
+        size: s.col_i64(4).max(0) as u64,
+        preview: s.col_text(5).unwrap_or_default(),
+        fixed: s.col_i64(6) != 0,
+        tags: s.col_text(7).unwrap_or_default(),
+        hash,
+        source_exe: s.col_text(9),
+    }
+}
+
 /// Deletes clips with their formats and pictures (inside a transaction).
+/// Channel rows (id, name, max_clips) matching `filter`, by id.
+fn channel_rows(db: &Db, filter: &str) -> Result<Vec<(i64, String, Option<i64>)>> {
+    let mut s = db.prepare(&format!("SELECT id, name, max_clips FROM channel WHERE {filter} ORDER BY id"))?;
+    let mut v = Vec::new();
+    while s.step()? {
+        v.push((s.col_i64(0), s.col_text(1).unwrap_or_default(), (!s.col_is_null(2)).then(|| s.col_i64(2))));
+    }
+    Ok(v)
+}
+
+fn set_channel_row(db: &Db, id: i64, name: &str, max_clips: Option<i64>) -> Result<()> {
+    let mut s = db.prepare("UPDATE channel SET name = ?2, max_clips = ?3 WHERE id = ?1")?;
+    s.bind_i64(1, id)?;
+    s.bind_text(2, name)?;
+    match max_clips {
+        Some(m) => s.bind_i64(3, m)?,
+        None => s.bind_null(3)?,
+    }
+    s.run()
+}
+
 fn delete_ids(db: &Db, ids: &[i64]) -> Result<()> {
     for sql in [
         "DELETE FROM clip_format WHERE clip_id = ?1",
@@ -806,6 +965,76 @@ mod tests {
     }
 
     #[test]
+    fn edit_clip_keeps_its_place_and_marks() {
+        let t = TempDir::new("edit");
+        let s = Store::open(&t.db()).unwrap();
+        let a = s.add(0, &clip("a", 1)).unwrap().id;
+        let b = s.add(0, &clip("b", 2)).unwrap().id;
+        s.set_fixed(a, true).unwrap();
+        s.set_tags(a, "t").unwrap();
+        let edited = crate::capture::text_clip("new text", 99);
+        let m = s.edit_clip(a, &edited).unwrap().unwrap();
+        assert_eq!((m.id, m.fixed, m.tags.as_str(), m.created_utc), (a, true, "t", 1));
+        assert_eq!((m.preview.as_str(), m.hash, m.size), ("new text", edited.hash, edited.size));
+        assert_eq!(m.source_exe.as_deref(), Some("notepad.exe"));
+        assert_eq!(s.ids(), [b, a]);
+        // The old formatting is gone with the old text.
+        assert_eq!(s.payload(a).unwrap().unwrap(), Payload { text: Some("new text".into()), formats: vec![] });
+        // An image replaces its picture.
+        let img = NewClip {
+            kind: Kind::Image,
+            text: None,
+            formats: vec![("PNG".into(), b"png2".to_vec())],
+            thumb: Some(b"t2".to_vec()),
+            ..clip("Image", 5)
+        };
+        let m = s.edit_clip(b, &img).unwrap().unwrap();
+        assert_eq!(m.kind, Kind::Image);
+        assert_eq!(s.thumb(b).unwrap().as_deref(), Some(&b"t2"[..]));
+        assert_eq!(s.edit_clip(999, &img).unwrap(), None);
+        assert_eq!(s.clip_meta(999).unwrap(), None);
+    }
+
+    #[test]
+    fn set_order_swap_and_delete_channels() {
+        let t = TempDir::new("organize");
+        let s = Store::open(&t.db()).unwrap();
+        s.add_channel(1, "one").unwrap();
+        s.add_channel(2, "two").unwrap();
+        s.add_channel(3, "three").unwrap();
+        let a = s.add(0, &clip("a", 1)).unwrap().id;
+        let b = s.add(0, &clip("b", 2)).unwrap().id;
+        let c = s.add(0, &clip("c", 3)).unwrap().id;
+        assert!(s.set_order(0, &[a, c, b]).unwrap());
+        assert_eq!(s.ids(), [a, c, b]);
+        assert!(!s.set_order(0, &[a, c]).unwrap(), "every clip of the channel");
+        assert!(!s.set_order(0, &[a, c, 999]).unwrap());
+        assert_eq!(s.ids(), [a, c, b]);
+
+        let x = s.add(1, &clip("x", 4)).unwrap().id;
+        let y = s.add(2, &clip("y", 5)).unwrap().id;
+        let z = s.add(3, &clip("z", 6)).unwrap().id;
+        s.swap_channels(1, 2).unwrap();
+        let names = || s.channels().unwrap().into_iter().map(|(_, n)| n).collect::<Vec<_>>();
+        assert_eq!(names(), ["Default", "two", "one", "three"]);
+        let ids = |ch| s.list_channel(ch).unwrap().iter().map(|m| m.id).collect::<Vec<_>>();
+        assert_eq!((ids(1), ids(2)), (vec![y], vec![x]));
+        assert_eq!(s.list_channel(1).unwrap()[0].channel, 1);
+
+        // Deleting channel 1 ("two") deletes y; the later ones move down.
+        assert_eq!(s.delete_channel(1).unwrap(), [y]);
+        assert_eq!(names(), ["Default", "one", "three"]);
+        assert_eq!((ids(1), ids(2)), (vec![x], vec![z]));
+        assert_eq!(s.channels().unwrap().last().unwrap().0, 2);
+        assert_eq!(s.payload(y).unwrap(), None);
+        // The last channel.
+        assert_eq!(s.delete_channel(2).unwrap(), [z]);
+        assert_eq!(names(), ["Default", "one"]);
+        assert!(s.delete_channel(0).is_err());
+        assert_eq!(ids(0).len(), 3);
+    }
+
+    #[test]
     fn new_database_has_default_channel_and_no_clips() {
         let t = TempDir::new("new");
         let s = Store::open(&t.db()).unwrap();
@@ -989,6 +1218,17 @@ mod tests {
         let clip_id = s.add(0, &clip("kept", 1)).unwrap().id;
         s.delete_clip(clip_id).unwrap();
         assert_eq!(s.history_stats().unwrap().0, 1);
+    }
+
+    #[test]
+    fn edit_history_text() {
+        let t = TempDir::new("edithistory");
+        let s = Store::open(&t.db()).unwrap();
+        let id = s.add_history(&history("old", 1)).unwrap();
+        assert!(s.edit_history(id, "new").unwrap());
+        let row = s.list_history(0).unwrap().remove(0);
+        assert_eq!((row.text.as_deref(), row.preview.as_str(), row.size), (Some("new"), "new", 3));
+        assert!(!s.edit_history(999, "x").unwrap());
     }
 
     #[test]

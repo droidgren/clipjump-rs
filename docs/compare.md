@@ -147,7 +147,7 @@ Run only one of the two programs at a time; both react to Ctrl+V.
 
 ## Known differences
 
-These differ by design (PLAN.md decisions 14–17); they don't count as a mismatch.
+These differ by design (PLAN.md decisions 14–19); they don't count as a mismatch.
 
 - **Wording and look:** the preview, the notes and the windows have their own text and layout.
 - **Format names:** the original's "NoFormatting" is "Trim formatting" here.
@@ -157,8 +157,14 @@ These differ by design (PLAN.md decisions 14–17); they don't count as a mismat
 - **After a multi-paste, releasing Ctrl closes paste mode quietly;** the original shows "Cancelled".
 - **During a multi-paste, Common Formats pastes the clip unchanged on Enter;** the window opens only when you release Ctrl.
 - **E writes a plain file** (`Documents\Clipjump Rust export N.txt`, or `.png` for an image) instead of the original's `Documents\exportN.cj`.
-- **Renaming a channel** is R in Action Mode; Clipjump Rust has no Channel Organizer yet (M8).
+- **Renaming a channel** is R in Action Mode, or F2 in the Channel Organizer.
 - **The Move/Copy window** also lists "(a new channel)" and selects the next channel.
-- **Action Mode** lists only the keys that work so far: 0–9, P, T, D, R, E, F2 and Esc, plus the channel list. H, O, C, X, F, B and L come later (M7, M8); M and U are dropped. Ctrl+Shift+A again closes it.
+- **Action Mode** has 0–9, P, T, D, R, E, H, O, B, C, X, F, L, F2 and Esc, plus the channel list; M (plugin manager) and U (sync the clipboard) are dropped. Ctrl+Shift+A again closes it.
 - **Questions** (Action Mode, Delete all, a protected channel) show in the preview popup and catch only their own keys; Esc always means No or Close.
 - **T again cancels a one-time stop** in Clipjump Rust, and the tray icon is grey while one is on.
+- **Editing a clip (H) doesn't wait for the editor:** each save of the file changes the clip, and edited text is plain text. The editors are settings (`text_editor`, `image_editor`).
+- **Hold clip:** Ctrl+V while it shows opens paste mode on its "Clipboard" entry; a quick tap pastes it as in the original.
+- **C, X and F in Action Mode work in File Explorer and on the desktop only;** elsewhere a note says so, where the original sent Ctrl+C or Alt+D to the window.
+- **The ignore list** also takes window classes and the window in front, and Ctrl+V there is a normal paste; its window picks a window by a click.
+- **The Channel Organizer** has no search box, no new clip (Ctrl+N), no clip properties and no "open in paste mode".
+- **`WinForPasteMode`** (paste mode on Win+V) is not carried over: Win+V stays Windows' clipboard history. Win shortcuts (`winClipjump`) are `win_shortcuts`.

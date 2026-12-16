@@ -21,15 +21,13 @@ use crate::hotkey::{self, Trigger};
 use crate::model::history_cutoff;
 use crate::res::{self, *};
 use crate::settings::{self, Anchor, MAX_CLIPS_LIMIT, MAX_COORD, MAX_DELAY_MS, MAX_KEEP_DAYS, Settings};
-use crate::{dlog, strings};
+use crate::{cycle_dlg, dlog, ignore_dlg, strings};
 
 /// How the dialog was closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Choice {
     Cancel,
-    Save(Settings),
-    /// "Edit settings file": open the file instead.
-    EditFile,
+    Save(Box<Settings>),
 }
 
 struct Ctx<'a> {
@@ -40,6 +38,10 @@ struct Ctx<'a> {
     /// When each history entry was copied, to warn before fewer days delete
     /// some.
     history: &'a [i64],
+    /// The ignore list as the dialog has it: programs, window classes.
+    ignore: ignore_dlg::Lists,
+    /// The formats Z steps through, as the dialog has them.
+    cycle: Vec<Format>,
     choice: Choice,
     /// Set on the dialog; destroyed when it closes.
     icons: Vec<HICON>,
@@ -61,7 +63,16 @@ pub fn focus_if_open() -> bool {
 
 /// Modal; returns when the dialog closes. Don't hold app state borrowed across it.
 pub fn show(hinst: HINSTANCE, current: &Settings, clips: usize, history: &[i64]) -> Choice {
-    let mut ctx = Ctx { hinst, initial: current.clone(), clips, history, choice: Choice::Cancel, icons: Vec::new() };
+    let mut ctx = Ctx {
+        hinst,
+        initial: current.clone(),
+        clips,
+        history,
+        ignore: (current.ignore_apps.clone(), current.ignore_classes.clone()),
+        cycle: current.cycle_formats.clone(),
+        choice: Choice::Cancel,
+        icons: Vec::new(),
+    };
     let r = unsafe {
         DialogBoxParamW(
             Some(hinst),
@@ -99,7 +110,11 @@ fn init(hwnd: HWND, ctx: &mut Ctx) {
     set_check(hwnd, IDC_STORE_DUPLICATES, s.store_duplicates);
     set_check(hwnd, IDC_COPY_TOAST, s.copy_toast);
     set_check(hwnd, IDC_COPY_BEEP, s.copy_beep);
-    set_text(hwnd, IDC_IGNORE_APPS, &s.ignore_apps.join(", "));
+    set_check(hwnd, IDC_WIN_SHORTCUTS, s.win_shortcuts);
+    show_ignore(hwnd, &ctx.ignore);
+    show_cycle(hwnd, &ctx.cycle);
+    set_text(hwnd, IDC_TEXT_EDITOR, &s.text_editor);
+    set_text(hwnd, IDC_IMAGE_EDITOR, &s.image_editor);
 
     let mut keys: Vec<u32> = hotkey::all_keys().filter(|&vk| !settings::is_paste_mode_key(vk)).collect();
     if !keys.contains(&s.trigger.vk) {
@@ -147,6 +162,31 @@ fn init(hwnd: HWND, ctx: &mut Ctx) {
     }
 }
 
+fn show_ignore(hwnd: HWND, (apps, classes): &ignore_dlg::Lists) {
+    set_text(hwnd, IDC_IGNORE_SUMMARY, &strings::ignore_summary(apps.len(), classes.len()));
+}
+
+/// "Programs to ignore...": the ignore list, on top of this dialog.
+fn edit_ignore(hwnd: HWND, ctx: &mut Ctx) {
+    if let Some(lists) = ignore_dlg::show(ctx.hinst, Some(hwnd), &ctx.ignore) {
+        ctx.ignore = lists;
+        show_ignore(hwnd, &ctx.ignore);
+    }
+}
+
+fn show_cycle(hwnd: HWND, cycle: &[Format]) {
+    let names: Vec<&str> = cycle.iter().map(|f| f.name()).collect();
+    set_text(hwnd, IDC_CYCLE_SUMMARY, &strings::cycle_summary(&names));
+}
+
+/// "Formats for Z...": the formats Z steps through, on top of this dialog.
+fn edit_cycle(hwnd: HWND, ctx: &mut Ctx) {
+    if let Some(cycle) = cycle_dlg::show(ctx.hinst, Some(hwnd), &ctx.cycle) {
+        ctx.cycle = cycle;
+        show_cycle(hwnd, &ctx.cycle);
+    }
+}
+
 fn selected_anchor(hwnd: HWND) -> Anchor {
     combo_value(hwnd, IDC_ANCHOR).and_then(|i| Anchor::ALL.get(i).copied()).unwrap_or(Anchor::Mouse)
 }
@@ -171,32 +211,40 @@ fn number(hwnd: HWND, id: i32, what: &str, lo: i64, hi: i64) -> Result<i64, Inva
 }
 
 /// The global hotkey edits and their values.
-fn hotkey_fields(s: &Settings) -> [(i32, Option<hotkey::Hotkey>); 4] {
-    [
-        (IDC_ACTION_MODE_KEY, s.action_mode_key),
-        (IDC_PITSWAP_KEY, s.pitswap_key),
-        (IDC_ONE_TIME_STOP_KEY, s.one_time_stop_key),
-        (IDC_HISTORY_KEY, s.history_key),
-    ]
+fn hotkey_fields(s: &Settings) -> [(i32, Option<hotkey::Hotkey>); 9] {
+    let keys = settings::hotkeys(s);
+    std::array::from_fn(|i| (hotkey_control(keys[i].0).0, keys[i].1))
 }
 
-fn hotkey_field(hwnd: HWND, id: i32, what: &str) -> Result<Option<hotkey::Hotkey>, Invalid> {
+/// The edit of a hotkey, by its name in `settings::hotkeys`, and what the
+/// messages call it.
+fn hotkey_control(name: &str) -> (i32, &'static str) {
+    match name {
+        "action_mode" => (IDC_ACTION_MODE_KEY, strings::FIELD_ACTION_MODE),
+        "pitswap" => (IDC_PITSWAP_KEY, strings::FIELD_PITSWAP),
+        "history" => (IDC_HISTORY_KEY, strings::FIELD_HISTORY_KEY),
+        "organizer" => (IDC_ORGANIZER_KEY, strings::FIELD_ORGANIZER_KEY),
+        "hold_clip" => (IDC_HOLD_CLIP_KEY, strings::FIELD_HOLD_CLIP_KEY),
+        "copy_file_path" => (IDC_COPY_FILE_PATH_KEY, strings::FIELD_COPY_FILE_PATH_KEY),
+        "copy_folder_path" => (IDC_COPY_FOLDER_PATH_KEY, strings::FIELD_COPY_FOLDER_PATH_KEY),
+        "copy_file_data" => (IDC_COPY_FILE_DATA_KEY, strings::FIELD_COPY_FILE_DATA_KEY),
+        _ => (IDC_ONE_TIME_STOP_KEY, strings::FIELD_ONE_TIME_STOP),
+    }
+}
+
+fn hotkey_field(hwnd: HWND, name: &str) -> Result<Option<hotkey::Hotkey>, Invalid> {
+    let (id, what) = hotkey_control(name);
     settings::check_hotkey(&text(hwnd, id)).map_err(|e| Invalid(id, strings::invalid_field(what, &e)))
 }
 
+fn program_field(hwnd: HWND, id: i32, what: &str) -> Result<String, Invalid> {
+    settings::check_program(&text(hwnd, id)).map_err(|e| Invalid(id, strings::invalid_field(what, &e)))
+}
+
 /// The settings as the dialog shows them, checked.
-fn read(hwnd: HWND, initial: &Settings) -> Result<Settings, Invalid> {
+fn read(hwnd: HWND, ctx: &Ctx) -> Result<Settings, Invalid> {
+    let (initial, ignore) = (&ctx.initial, &ctx.ignore);
     let max_clips = number(hwnd, IDC_MAX_CLIPS, strings::FIELD_MAX_CLIPS, 0, MAX_CLIPS_LIMIT as i64)? as u32;
-    let ignore_apps: Vec<String> = text(hwnd, IDC_IGNORE_APPS)
-        .split([',', ';'])
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .collect();
-    for app in &ignore_apps {
-        settings::check_app_name(app)
-            .map_err(|e| Invalid(IDC_IGNORE_APPS, strings::invalid_field(strings::FIELD_IGNORE_APPS, &e)))?;
-    }
     let trigger = combo_value(hwnd, IDC_TRIGGER).map(|vk| Trigger { vk: vk as u32 }).unwrap_or(initial.trigger);
     let preview_anchor = selected_anchor(hwnd);
     let (preview_x, preview_y) = if preview_anchor == Anchor::Fixed {
@@ -209,17 +257,26 @@ fn read(hwnd: HWND, initial: &Settings) -> Result<Settings, Invalid> {
         // Ignored, and greyed out: keep what the file had.
         (initial.preview_x, initial.preview_y)
     };
-    let action_mode_key = hotkey_field(hwnd, IDC_ACTION_MODE_KEY, strings::FIELD_ACTION_MODE)?;
-    let pitswap_key = hotkey_field(hwnd, IDC_PITSWAP_KEY, strings::FIELD_PITSWAP)?;
-    let one_time_stop_key = hotkey_field(hwnd, IDC_ONE_TIME_STOP_KEY, strings::FIELD_ONE_TIME_STOP)?;
-    let history_key = hotkey_field(hwnd, IDC_HISTORY_KEY, strings::FIELD_HISTORY_KEY)?;
+    let action_mode_key = hotkey_field(hwnd, "action_mode")?;
+    let pitswap_key = hotkey_field(hwnd, "pitswap")?;
+    let one_time_stop_key = hotkey_field(hwnd, "one_time_stop")?;
+    let history_key = hotkey_field(hwnd, "history")?;
+    let organizer_key = hotkey_field(hwnd, "organizer")?;
+    let hold_clip_key = hotkey_field(hwnd, "hold_clip")?;
+    let copy_file_path_key = hotkey_field(hwnd, "copy_file_path")?;
+    let copy_folder_path_key = hotkey_field(hwnd, "copy_folder_path")?;
+    let copy_file_data_key = hotkey_field(hwnd, "copy_file_data")?;
+    let text_editor = program_field(hwnd, IDC_TEXT_EDITOR, strings::FIELD_TEXT_EDITOR)?;
+    let image_editor = program_field(hwnd, IDC_IMAGE_EDITOR, strings::FIELD_IMAGE_EDITOR)?;
     let keep_days = number(hwnd, IDC_KEEP_DAYS, strings::FIELD_KEEP_DAYS, 0, MAX_KEEP_DAYS as i64)? as u32;
     let s = Settings {
         max_clips,
         store_duplicates: checked(hwnd, IDC_STORE_DUPLICATES),
         copy_toast: checked(hwnd, IDC_COPY_TOAST),
         copy_beep: checked(hwnd, IDC_COPY_BEEP),
-        ignore_apps,
+        ignore_apps: ignore.0.clone(),
+        ignore_classes: ignore.1.clone(),
+        win_shortcuts: checked(hwnd, IDC_WIN_SHORTCUTS),
         trigger,
         preserve_position: checked(hwnd, IDC_PRESERVE),
         preview_delay_ms: number(hwnd, IDC_DELAY, strings::FIELD_DELAY, 0, MAX_DELAY_MS as i64)? as u32,
@@ -230,24 +287,25 @@ fn read(hwnd: HWND, initial: &Settings) -> Result<Settings, Invalid> {
             .and_then(|d| d.checked_sub(1))
             .and_then(|i| Format::ALL.get(i).copied()),
         revert_format: checked(hwnd, IDC_REVERT_FORMAT),
-        // Only in the file.
-        cycle_formats: initial.cycle_formats.clone(),
+        cycle_formats: ctx.cycle.clone(),
         run_at_login: checked(hwnd, IDC_RUN_AT_LOGIN),
         action_mode_key,
         pitswap_key,
         one_time_stop_key,
         history_key,
+        organizer_key,
+        hold_clip_key,
+        copy_file_path_key,
+        copy_folder_path_key,
+        copy_file_data_key,
         keep_days,
         store_images: checked(hwnd, IDC_STORE_IMAGES),
         close_after_paste: checked(hwnd, IDC_CLOSE_AFTER_PASTE),
+        text_editor,
+        image_editor,
     };
     if let Some((name, e)) = settings::hotkey_clash(&s) {
-        let (id, what) = match name {
-            "action_mode" => (IDC_ACTION_MODE_KEY, strings::FIELD_ACTION_MODE),
-            "pitswap" => (IDC_PITSWAP_KEY, strings::FIELD_PITSWAP),
-            "history" => (IDC_HISTORY_KEY, strings::FIELD_HISTORY_KEY),
-            _ => (IDC_ONE_TIME_STOP_KEY, strings::FIELD_ONE_TIME_STOP),
-        };
+        let (id, what) = hotkey_control(name);
         return Err(Invalid(id, strings::invalid_field(what, &e)));
     }
     Ok(s)
@@ -259,7 +317,7 @@ fn message(hwnd: HWND, text: &str, flags: windows::Win32::UI::WindowsAndMessagin
 
 /// OK: check, confirm a limit that deletes clips, and close.
 fn on_ok(hwnd: HWND, ctx: &mut Ctx) {
-    let s = match read(hwnd, &ctx.initial) {
+    let s = match read(hwnd, ctx) {
         Ok(s) => s,
         Err(Invalid(id, msg)) => {
             message(hwnd, &msg, MB_OK | MB_ICONWARNING);
@@ -288,7 +346,7 @@ fn on_ok(hwnd: HWND, ctx: &mut Ctx) {
             }
         }
     }
-    ctx.choice = Choice::Save(s);
+    ctx.choice = Choice::Save(Box::new(s));
     unsafe {
         let _ = EndDialog(hwnd, 1);
     }
@@ -316,11 +374,9 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     _ if id == IDCANCEL.0 => {
                         let _ = EndDialog(hwnd, 1);
                     }
-                    IDC_EDIT_FILE => {
-                        ctx.choice = Choice::EditFile;
-                        let _ = EndDialog(hwnd, 1);
-                    }
                     IDC_ANCHOR if code == CBN_SELCHANGE => update_fixed(hwnd),
+                    IDC_IGNORE_LIST => edit_ignore(hwnd, ctx),
+                    IDC_CYCLE_FORMATS => edit_cycle(hwnd, ctx),
                     _ => return 0,
                 }
                 1
@@ -348,6 +404,8 @@ mod tests {
             copy_toast: false,
             copy_beep: true,
             ignore_apps: vec!["KeePass.exe".into(), "Other.EXE".into()],
+            ignore_classes: vec!["Notepad".into()],
+            win_shortcuts: true,
             trigger: Trigger { vk: 0x7B },
             preserve_position: false,
             preview_delay_ms: 150,
@@ -362,13 +420,28 @@ mod tests {
             pitswap_key: hotkey::Hotkey::parse("Ctrl+Alt+P").unwrap(),
             one_time_stop_key: hotkey::Hotkey::parse("Win+Shift+O").unwrap(),
             history_key: hotkey::Hotkey::parse("Ctrl+Alt+H").unwrap(),
+            organizer_key: hotkey::Hotkey::parse("Ctrl+Alt+O").unwrap(),
+            hold_clip_key: hotkey::Hotkey::parse("Ctrl+Alt+B").unwrap(),
+            copy_file_path_key: hotkey::Hotkey::parse("Ctrl+Alt+1").unwrap(),
+            copy_folder_path_key: hotkey::Hotkey::parse("Ctrl+Alt+2").unwrap(),
+            copy_file_data_key: hotkey::Hotkey::parse("Ctrl+Alt+3").unwrap(),
             keep_days: 7,
             store_images: true,
             close_after_paste: false,
+            text_editor: r"C:\Tools\Notepad++\notepad++.exe".into(),
+            image_editor: "mspaint.exe".into(),
         };
         for s in [initial, Settings::default()] {
-            let mut ctx =
-                Ctx { hinst, initial: s.clone(), clips: 0, history: &[], choice: Choice::Cancel, icons: Vec::new() };
+            let mut ctx = Ctx {
+                hinst,
+                initial: s.clone(),
+                clips: 0,
+                history: &[],
+                ignore: (s.ignore_apps.clone(), s.ignore_classes.clone()),
+                cycle: s.cycle_formats.clone(),
+                choice: Choice::Cancel,
+                icons: Vec::new(),
+            };
             let hwnd = unsafe {
                 CreateDialogParamW(
                     Some(hinst),
@@ -379,7 +452,7 @@ mod tests {
                 )
             }
             .expect("the dialog template is embedded");
-            let back = read(hwnd, &s).map_err(|Invalid(id, m)| format!("{id}: {m}"));
+            let back = read(hwnd, &ctx).map_err(|Invalid(id, m)| format!("{id}: {m}"));
             unsafe {
                 let _ = DestroyWindow(hwnd);
             }

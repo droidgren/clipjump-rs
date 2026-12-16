@@ -199,3 +199,14 @@ pub fn destroy_icons(icons: &mut Vec<HICON>) {
         }
     }
 }
+
+/// After a control handled an Alt+key itself: removes the WM_SYSCHAR that
+/// the key already queued, so the dialog doesn't look for an access key (and
+/// beep when there is none).
+pub fn drop_syschar(control: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW, WM_SYSCHAR};
+    let mut msg = MSG::default();
+    unsafe {
+        let _ = PeekMessageW(&mut msg, Some(control), WM_SYSCHAR, WM_SYSCHAR, PM_REMOVE);
+    }
+}

@@ -4,6 +4,23 @@ All notable changes to Clipjump Rust are listed here, newest first. The format f
 
 ## [Unreleased]
 
+### M8: tools and polish (2026-12-16)
+
+#### Added
+- **Edit a clip:** H in paste mode opens the clip in Notepad (`text_editor`), or an image clip in Paint (`image_editor`). Each time you save the file, the clip changes; it keeps its place, fixed mark and tags. Clipjump Rust doesn't wait for the editor to close. Ctrl+H edits in the Channel Organizer, and a text entry in the History window. Clips of copied files can't be edited.
+- **Hold clip** (Action Mode B, or the `hold_clip` key): copies what is selected without recording it, and shows it. Ctrl+V pastes it as usual, Insert records it in the active channel, F2 opens Common Formats on it, Esc closes. Alt+C in the History window holds an entry.
+- **Copy from File Explorer** (or the desktop): Action Mode C copies the paths of the selected files, X the path of the open folder, and F the contents of the one selected file (an image file as an image, any other as text). Each has a key of its own (`copy_file_path`, `copy_folder_path`, `copy_file_data`).
+- **Ignore list window** (Action Mode L, or "Programs to ignore..." in Settings): the programs and window classes whose copies aren't recorded, with "Pick a window" to add the program or class of a window you click. Copies are now also skipped when an ignored window is in front, and Ctrl+V there is a normal paste. New setting `ignore_classes`.
+- **Channel Organizer** (Action Mode O, the tray menu, or the `organizer` key): the channels and their clips side by side. Make a channel active, add, rename, delete or reorder channels; preview, paste, edit, reorder, move, copy and delete clips. Right-click menus, and keys such as Alt+Up and Alt+Down.
+- **Win shortcuts** (`win_shortcuts`, the "Record only copies made with Win+C and Win+X" checkbox): Win+C and Win+X copy and record; Ctrl+C and Ctrl+X copy without recording.
+- **Settings:** `ignore_classes`, `win_shortcuts`, the five new keys under `[hotkeys]`, and `[edit]` with `text_editor` and `image_editor`. The Settings dialog has them all; the ignore list moved to its own window.
+
+- **Formats for Z** (a button in the Settings dialog's Paste mode group): tick the formats Z steps through in paste mode and put them in order. This was `cycle_formats` in the file only.
+
+#### Changed
+- Ctrl+H can't be the paste-mode trigger any more: H is a paste-mode key.
+- Every setting is now in the Settings dialog, so the tray menu no longer has "Edit settings file" and "Reload settings", and the dialog no longer has an "Edit settings file" button. A hand edit of the file is still picked up a few seconds after you save it.
+
 ## [0.4.0] - 2026-12-16
 
 History and search: every copy is kept in a history for 30 days, with a History window to search, preview and paste it again, and F in paste mode searches the clips of every channel. Built in milestone M7.

@@ -4,6 +4,7 @@
 //! The UI thread sends jobs; the worker answers with events on a channel and
 //! posts a message to the app window so the UI thread drains them.
 
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -25,6 +26,7 @@ pub struct Config {
     pub max_clips: u32,
     pub store_duplicates: bool,
     pub ignore_apps: Vec<String>,
+    pub ignore_classes: Vec<String>,
     /// Days history entries are kept; 0 = none (`[history]`).
     pub keep_days: u32,
     pub store_images: bool,
@@ -44,6 +46,8 @@ pub struct Target {
     /// Record it even though Clipjump Rust put it on the clipboard (Copy in
     /// the History window).
     pub own: bool,
+    /// Hold clip: read it but don't record it (`Event::Held`).
+    pub hold: bool,
 }
 
 enum Job {
@@ -74,6 +78,18 @@ enum Job {
     AddChannel(u32, String),
     RenameChannel(u32, String),
     DeleteHistory(Vec<i64>),
+    /// The editor saved clip `id`'s file: read it and replace the clip.
+    EditClip {
+        id: i64,
+        path: PathBuf,
+        image: bool,
+    },
+    /// The editor saved history entry `id`'s file.
+    EditHistory(i64, PathBuf),
+    /// The Organizer: a channel's new order, newest first.
+    SetOrder(u32, Vec<i64>),
+    SwapChannels(u32, u32),
+    DeleteChannel(u32),
     /// Delete history entries older than `keep_days`; everything with 0.
     TrimHistory,
     ClearHistory,
@@ -115,9 +131,18 @@ pub enum Event {
     },
     /// Clips of channel 0 deleted to stay within `max_clips`.
     Removed(Vec<i64>),
+    /// Hold clip: what was copied, not recorded.
+    Held {
+        clip: Box<NewClip>,
+        seq: u32,
+    },
+    /// An edited clip was saved: its new metadata.
+    Edited(ClipMeta),
+    /// An edit couldn't be saved.
+    EditFailed(String),
     /// A history entry was added.
     HistoryAdded,
-    /// History entries were deleted by `keep_days` or Clear all.
+    /// History entries were deleted by `keep_days` or Clear all, or edited.
     HistoryRemoved,
     Failed(String),
 }
@@ -163,6 +188,26 @@ impl Worker {
 
     pub fn delete_history(&self, ids: Vec<i64>) {
         let _ = self.jobs.send(Job::DeleteHistory(ids));
+    }
+
+    pub fn edit_clip(&self, id: i64, path: PathBuf, image: bool) {
+        let _ = self.jobs.send(Job::EditClip { id, path, image });
+    }
+
+    pub fn edit_history(&self, id: i64, path: PathBuf) {
+        let _ = self.jobs.send(Job::EditHistory(id, path));
+    }
+
+    pub fn set_order(&self, channel: u32, ids: Vec<i64>) {
+        let _ = self.jobs.send(Job::SetOrder(channel, ids));
+    }
+
+    pub fn swap_channels(&self, a: u32, b: u32) {
+        let _ = self.jobs.send(Job::SwapChannels(a, b));
+    }
+
+    pub fn delete_channel(&self, id: u32) {
+        let _ = self.jobs.send(Job::DeleteChannel(id));
     }
 
     pub fn trim_history(&self) {
@@ -292,6 +337,63 @@ fn run(store: Store, jobs: Receiver<Job>, events: Sender<Event>, notify: isize, 
                     out.push(Event::Failed(e.to_string()));
                 }
             },
+            Job::EditClip { id, path, image } => {
+                let read = if image {
+                    read_image_file(&path)
+                } else {
+                    crate::edit::read_text_file(&path).map(|t| capture::text_clip(&t, 0))
+                };
+                match read.and_then(|c| store.edit_clip(id, &c).map_err(|e| e.to_string())) {
+                    Ok(Some(meta)) => {
+                        dlog!("clip {id} edited: {} {} B", meta.kind.label(), meta.size);
+                        out.push(Event::Edited(meta));
+                    }
+                    Ok(None) => dlog!("clip {id} to edit is gone"),
+                    Err(e) => {
+                        dlog!("edit clip {id}: {e}");
+                        out.push(Event::EditFailed(e));
+                    }
+                }
+            }
+            Job::EditHistory(id, path) => {
+                let done = crate::edit::read_text_file(&path)
+                    .and_then(|t| store.edit_history(id, &t).map_err(|e| e.to_string()));
+                match done {
+                    Ok(found) => {
+                        dlog!("history entry {id} edited{}", if found { "" } else { " (was already gone)" });
+                        out.push(Event::HistoryRemoved);
+                    }
+                    Err(e) => {
+                        dlog!("edit history {id}: {e}");
+                        out.push(Event::EditFailed(e));
+                    }
+                }
+            }
+            Job::SetOrder(channel, ids) => match store.set_order(channel, &ids) {
+                Ok(true) => dlog!("channel {channel}: clips reordered"),
+                Ok(false) => {
+                    dlog!("channel {channel}: reorder skipped, its clips changed meanwhile");
+                    out.push(reload(&store, channel));
+                }
+                Err(e) => {
+                    dlog!("set_order {channel}: {e}");
+                    out.push(Event::Failed(e.to_string()));
+                }
+            },
+            Job::SwapChannels(a, b) => match store.swap_channels(a, b) {
+                Ok(()) => dlog!("channels {a} and {b} swapped"),
+                Err(e) => {
+                    dlog!("swap_channels {a} {b}: {e}");
+                    out.push(Event::Failed(e.to_string()));
+                }
+            },
+            Job::DeleteChannel(id) => match store.delete_channel(id) {
+                Ok(ids) => dlog!("channel {id} deleted with {} clips", ids.len()),
+                Err(e) => {
+                    dlog!("delete_channel {id}: {e}");
+                    out.push(Event::Failed(e.to_string()));
+                }
+            },
             Job::TrimHistory => out.extend(trim_history(&store, &config, false)),
             Job::ClearHistory => out.extend(trim_history(&store, &config, true)),
             Job::Delete(id) => match store.delete_clip(id) {
@@ -382,6 +484,23 @@ fn run(store: Store, jobs: Receiver<Job>, events: Sender<Event>, notify: isize, 
     dlog!("worker stopped");
 }
 
+/// A channel's clips as stored, to put the app's list right.
+fn reload(store: &Store, channel: u32) -> Event {
+    match store.list_channel(channel) {
+        Ok(clips) => Event::Loaded { channel, clips },
+        Err(e) => Event::Failed(e.to_string()),
+    }
+}
+
+/// An image file (an edited clip) as an image clip.
+fn read_image_file(path: &std::path::Path) -> Result<NewClip, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let px = imaging::decode(&bytes)?;
+    let hash = capture::image_hash(px.width, px.height, &px.data);
+    let img = encode_image(&px, 0, Vec::new(), hash)?;
+    Ok(capture::build_image(&Header::default(), img, 0))
+}
+
 /// Deletes history entries older than `keep_days` (all of them with 0, or
 /// with `all`).
 fn trim_history(store: &Store, config: &Config, all: bool) -> Option<Event> {
@@ -445,6 +564,7 @@ fn capture(
 ) -> Option<Event> {
     let record = target.is_some();
     let own = target.as_ref().is_some_and(|(t, _)| t.own);
+    let hold = target.as_ref().is_some_and(|(t, _)| t.hold);
     let history = target.as_ref().is_some_and(|(t, _)| t.history);
     // A copy from the History window: our own write, recorded all the same.
     let ctx = Ctx {
@@ -452,6 +572,7 @@ fn capture(
         our_pid: if own { 0 } else { our_pid },
         last_seq: *last_seq,
         ignore_exes: &config.ignore_apps,
+        ignore_classes: &config.ignore_classes,
     };
     let now = now_utc_ms();
     let (read, seq) = match clipboard::read(&ctx, now) {
@@ -465,7 +586,7 @@ fn capture(
         *last_seq = seq;
     }
     let mut protected = false;
-    if let Some((t, once_used)) = target {
+    if let Some((t, once_used)) = target.filter(|_| !hold) {
         protected = t.protected;
         // One-time stop skips the next real copy: not our own writes, not
         // the clipboard being emptied.
@@ -497,6 +618,17 @@ fn capture(
         Pending::Ready(c) => c.hash,
         Pending::Image { px, .. } => capture::image_hash(px.width, px.height, &px.data),
     };
+    if hold {
+        let clip = match pending {
+            Pending::Ready(c) => c,
+            Pending::Image { header, px, format, data } => match encode_image(&px, format, data, hash) {
+                Ok(img) => capture::build_image(&header, img, now),
+                Err(e) => return Some(Event::Failed(e)),
+            },
+        };
+        dlog!("capture seq {seq}: held, not recorded");
+        return Some(Event::Held { clip: Box::new(clip), seq });
+    }
     match store.newest(channel) {
         // With store_duplicates a copy is recorded again; a probe still learns
         // that the clipboard holds the newest clip.

@@ -1,4 +1,4 @@
-//! Sending Ctrl+V to the focused app (PLAN.md §4).
+//! Sending Ctrl+V (or Ctrl+C, Ctrl+X) to the focused app (PLAN.md §4).
 //!
 //! The keys are tagged with `hook::INJECT_TAG` so our own hook lets them
 //! through. Shift, Alt and Win still held are released first, so the app gets
@@ -30,10 +30,11 @@ pub struct KeyEvent {
     pub extended: bool,
 }
 
-/// The key events for a paste, given which of Shift/Alt/Win (in the order
-/// LShift, RShift, LAlt, RAlt, LWin, RWin) are down. `ctrl_down`: Ctrl is
-/// held by the user, so it isn't pressed or released.
-pub fn paste_sequence(held: [bool; 6], ctrl_down: bool) -> Vec<KeyEvent> {
+/// The key events for Ctrl and `key` (V to paste), given which of
+/// Shift/Alt/Win (in the order LShift, RShift, LAlt, RAlt, LWin, RWin) are
+/// down. `ctrl_down`: Ctrl is held by the user, so it isn't pressed or
+/// released.
+pub fn key_sequence(key: u16, held: [bool; 6], ctrl_down: bool) -> Vec<KeyEvent> {
     const MODS: [(u16, bool); 6] = [
         (VK_LSHIFT.0, false),
         (VK_RSHIFT.0, false),
@@ -54,7 +55,7 @@ pub fn paste_sequence(held: [bool; 6], ctrl_down: bool) -> Vec<KeyEvent> {
         }
     }
     let ctrl = VK_LCONTROL.0;
-    let key_v = VK_V as u16;
+    let key_v = key;
     if !ctrl_down {
         v.push(KeyEvent { vk: ctrl, up: false, extended: false });
     }
@@ -66,11 +67,16 @@ pub fn paste_sequence(held: [bool; 6], ctrl_down: bool) -> Vec<KeyEvent> {
     v
 }
 
-/// Sends Ctrl+V to the foreground window. `ctrl_down`: see `paste_sequence`.
+/// Sends Ctrl+V to the foreground window. `ctrl_down`: see `key_sequence`.
 pub fn send_ctrl_v(ctrl_down: bool) -> Result<(), String> {
+    send_ctrl(VK_V as u16, ctrl_down)
+}
+
+/// Sends Ctrl and `key` (C to copy, X to cut) to the foreground window.
+pub fn send_ctrl(key: u16, ctrl_down: bool) -> Result<(), String> {
     let held = [VK_LSHIFT, VK_RSHIFT, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN]
         .map(|vk| unsafe { GetAsyncKeyState(vk.0 as i32) } < 0);
-    let inputs: Vec<INPUT> = paste_sequence(held, ctrl_down)
+    let inputs: Vec<INPUT> = key_sequence(key, held, ctrl_down)
         .into_iter()
         .map(|k| {
             let mut flags = KEYBD_EVENT_FLAGS(0);
@@ -106,6 +112,10 @@ pub fn send_ctrl_v(ctrl_down: bool) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    fn paste_sequence(held: [bool; 6], ctrl_down: bool) -> Vec<KeyEvent> {
+        key_sequence(VK_V as u16, held, ctrl_down)
+    }
+
     fn names(seq: &[KeyEvent]) -> Vec<String> {
         seq.iter().map(|k| format!("{:02X}{}", k.vk, if k.up { "^" } else { "v" })).collect()
     }
@@ -113,6 +123,12 @@ mod tests {
     #[test]
     fn plain_ctrl_v() {
         assert_eq!(names(&paste_sequence([false; 6], false)), ["A2v", "56v", "56^", "A2^"]);
+    }
+
+    #[test]
+    fn win_c_becomes_ctrl_c_with_win_released() {
+        let seq = key_sequence(0x43, [false, false, false, false, true, false], false);
+        assert_eq!(names(&seq), ["E8v", "E8^", "5B^", "A2v", "43v", "43^", "A2^"]);
     }
 
     #[test]

@@ -51,6 +51,8 @@ pub enum Key {
     Export,
     /// T: close and ask for the clip's tags.
     Tag,
+    /// H: close and open the clip in an editor.
+    Edit,
     /// Enter: paste now and stay open (multi-paste).
     MultiPaste,
     /// F1: show or hide the list of keys.
@@ -91,6 +93,7 @@ pub fn key_for_vk(vk: u32, trigger: u32) -> Option<Key> {
         0x53 => Some(Key::ToSystem),   // S
         0x45 => Some(Key::Export),     // E
         0x54 => Some(Key::Tag),        // T
+        0x48 => Some(Key::Edit),       // H
         0x46 => Some(Key::Search),     // F
         VK_RETURN => Some(Key::MultiPaste),
         VK_F1 => Some(Key::Help),
@@ -184,10 +187,11 @@ pub enum Effect {
     MoveToFirst(usize),
     /// Enter: paste now (`Outcome::Paste` or `PasteLive`); paste mode stays open.
     Paste(Outcome),
-    /// S, E, T: paste mode has closed; act on clip `index`.
+    /// S, E, T, H: paste mode has closed; act on clip `index`.
     ToSystem(usize),
     Export(usize),
     Tag(usize),
+    Edit(usize),
     /// Up (+1) or Down (-1): the app picks the channel and calls `switch`.
     Channel(i32),
     /// F: the app opens the search box. Paste mode stays open meanwhile; the
@@ -425,11 +429,12 @@ impl PasteMode {
                     effect = Effect::MoveToFirst(i);
                 }
             }
-            (Action::Paste, Key::ToSystem | Key::Export | Key::Tag) => {
+            (Action::Paste, Key::ToSystem | Key::Export | Key::Tag | Key::Edit) => {
                 if let Some(i) = s.clip() {
                     effect = match key {
                         Key::ToSystem => Effect::ToSystem(i),
                         Key::Export => Effect::Export(i),
+                        Key::Edit => Effect::Edit(i),
                         _ => Effect::Tag(i),
                     };
                     close = true;
@@ -529,6 +534,12 @@ impl PasteMode {
         {
             *i -= 1;
         }
+    }
+
+    /// Channels were deleted or swapped (the Organizer): the places kept per
+    /// channel no longer fit.
+    pub fn forget_channels(&mut self) {
+        self.saved.clear();
     }
 
     /// Every clip of `channel` was deleted.
@@ -806,8 +817,13 @@ mod tests {
     }
 
     #[test]
-    fn s_e_t_close_on_the_clip() {
-        for (k, e) in [(ToSystem, Effect::ToSystem(2)), (Export, Effect::Export(2)), (Tag, Effect::Tag(2))] {
+    fn s_e_t_h_close_on_the_clip() {
+        for (k, e) in [
+            (ToSystem, Effect::ToSystem(2)),
+            (Export, Effect::Export(2)),
+            (Tag, Effect::Tag(2)),
+            (Edit, Effect::Edit(2)),
+        ] {
             let mut pm = fresh();
             pm.start(0, 5, false);
             pm.key(Digit(2));
@@ -1013,7 +1029,7 @@ mod tests {
         assert_eq!(key_for_vk(b'F' as u32, VK_V), Some(Search));
         assert_eq!(key_for_vk(0x25, VK_V), None); // Left
         assert_eq!(key_for_vk(0x71, VK_V), None); // F2
-        assert_eq!(key_for_vk(b'H' as u32, VK_V), None); // edit: M8
+        assert_eq!(key_for_vk(b'H' as u32, VK_V), Some(Edit));
         assert_eq!(key_for_vk(0xA2, VK_V), None); // Ctrl itself
         // Another trigger key: V is then just a letter.
         assert_eq!(key_for_vk(b'B' as u32, b'B' as u32), Some(Next));

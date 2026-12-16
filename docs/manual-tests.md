@@ -193,6 +193,8 @@ clipjump-rs.exe --data %TEMP%\cjrs-m3 --debug
 
 ## M4: settings and tray
 
+Since M8 the tray menu has no "Edit settings file" or "Reload settings" (every setting is in the Settings dialog). To rerun the steps that use them, open `clipjump-rs.toml` from Open data folder; saving it still reloads it.
+
 Exit the original Clipjump first. Start from an empty data folder, with Notepad at hand:
 
 ```bat
@@ -454,3 +456,90 @@ In Notepad, type the lines `apple pie`, `banana split`, `cherry tart`, `apple cr
   **Expected:** History has that one entry after the restart.
 - [x] **22.** Exit.\
   **Expected:** The log has `history entry`, `search-paste mode` and `history window` lines, and no clip text, search text or tags.
+
+## M8: tools and polish
+
+Start from an empty data folder, with Notepad and File Explorer at hand:
+
+```bat
+:: cmd
+clipjump-rs.exe --data %TEMP%\cjrs-m8 --debug
+```
+
+```powershell
+# PowerShell
+.\clipjump-rs.exe --data $env:TEMP\cjrs-m8 --debug
+```
+
+In Notepad, type the lines `hello world`, `held text` and `win copy`, and leave empty lines below them for the pastes. In File Explorer, make a test folder with a short `.txt` file and a `.png` file in it.
+
+- [x] **1.** Tray menu > Settings.\
+  **Expected:** The Copying group has a "Record only copies made with Win+C and Win+X…" checkbox (off) and "Copies aren't recorded in 2 programs." with a "Programs to ignore..." button. "Keys that work in any program" lists nine keys, all empty but Action Mode. "Editing clips" shows `notepad.exe` and `mspaint.exe`. Cancel.
+- [x] **2.** **Edit a clip.** Copy `hello world`. Hold Ctrl, V, T, tag it `keep`. Hold Ctrl, V, H.\
+  **Expected:** Paste mode closes and Notepad opens "Clipjump Rust clip 1.txt" (on Windows 11, as a new tab) holding `hello world`. A note says "{Default} Clip 1 is open in notepad.exe. Each time you save the file, the clip changes."
+- [x] **3.** In that file, change the text to `hello edited` and press Ctrl+S. Go back to your document. Hold Ctrl, V.\
+  **Expected:** Within about a second of the save, "Clip changed" appears. Paste mode shows `hello edited` as Clip 1 with "Tags: keep"; releasing Ctrl pastes `hello edited`. The tray tooltip still says 1 clip. (This is the M8 check "Edit a clip with H and paste the edited text".)
+- [x] **4.** Change the text again to `hello twice` and save. Hold Ctrl, V; release.\
+  **Expected:** "Clip changed" again, and `hello twice` is pasted. Close the editor's tab without saving anything else.
+- [x] **5.** **Images.** Snip a screenshot (Win+Shift+S). Hold Ctrl, V, H.\
+  **Expected:** Paint opens "Clipjump Rust clip 2.png". Draw a line, Ctrl+S: "Clip changed", and Hold Ctrl, V shows the picture with the line. X, release. Close Paint.
+- [x] **6.** In File Explorer, select the `.txt` file and press Ctrl+C. Hold Ctrl, V, H.\
+  **Expected:** A note: "Clipjump Rust could not edit the clip: Clips of copied files can't be edited."
+- [x] **7.** **Hold clip.** In Notepad, select `held text`. Action Mode, B.\
+  **Expected:** The popup "Held, not recorded" shows `held text` and "Ctrl+V: paste it · Insert: record it in {Default} · F2: Common Formats · Esc: close". The tray tooltip's count doesn't change.
+- [x] **8.** Click an empty line in Notepad and tap Ctrl+V.\
+  **Expected:** The popup closes and `held text` is pasted (paste mode opens on its "Clipboard" entry for that moment). The count still hasn't changed.
+- [x] **9.** Select `held text` again; Action Mode, B; press Insert.\
+  **Expected:** "Transferred to Clipjump Rust {Default}": now it is a clip (one more in the tooltip).
+- [x] **10.** Select `held text`; Action Mode, B; press F2. Choose UPPERCASE and Paste.\
+  **Expected:** The Common Formats window opens on `held text`; `HELD TEXT` is pasted into Notepad.
+- [x] **11.** Click in Notepad without selecting anything; Action Mode, B.\
+  **Expected:** After about a second and a half: "Nothing was copied, so there is nothing to hold."
+- [x] **12.** **Copy from File Explorer.** In the test folder, select the `.txt` and the `.png` file. Action Mode, C. Paste into Notepad with a quick Ctrl+V.\
+  **Expected:** "Transferred…" and the two full paths are pasted, one per line.
+- [x] **13.** Action Mode, X; paste. Then select only the `.txt` file, Action Mode, F; paste.\
+  **Expected:** X pastes the folder's path; F pastes the file's text.
+- [x] **14.** Select only the `.png` file; Action Mode, F. Hold Ctrl, V.\
+  **Expected:** The clip is the picture (paste mode shows it). X, release.
+- [x] **15.** Select both files; Action Mode, F. Then in Notepad, Action Mode, C.\
+  **Expected:** "…could not copy the file's contents: Select one file to copy its contents." In Notepad: "…could not copy the path: This works in File Explorer and on the desktop."
+- [x] **16.** On the desktop, select a file or shortcut; Action Mode, C. If File Explorer has two tabs, select a file in the second tab and try C there.\
+  **Expected:** The desktop item's path is copied; in the tab, the path of the file in the tab you see.
+- [x] **17.** **Ignore list.** Action Mode, L.\
+  **Expected:** "Ignore list - Clipjump Rust" lists `Clipjump.exe` and `Clipjump_x64.exe` as Program.
+- [x] **18.** Click "Pick a window", then click in the Notepad window.\
+  **Expected:** The status line says "Click the window to ignore. Esc cancels." After the click, a menu offers "Ignore the program Notepad.exe" and "Ignore windows of the class Notepad". Choose the class: the list gets "Notepad", Window class. OK: "Ignore list saved".
+- [x] **19.** In Notepad, copy `win copy`. Then tap Ctrl+V in Notepad, and Hold Ctrl, V in another program (such as the browser's address bar); X, release.\
+  **Expected:** The copy isn't recorded (no note, same count). In Notepad Ctrl+V is a normal paste (no paste mode). Elsewhere, paste mode shows the copy as its "Clipboard" entry. (This is the M8 check "copies there aren't recorded".)
+- [x] **20.** Settings: the line says "Copies aren't recorded in 2 programs and 1 kind of window." Click "Programs to ignore...", remove Notepad, OK, OK. Copy `win copy` in Notepad.\
+  **Expected:** It is recorded again ("Transferred…").
+- [x] **21.** **Channel Organizer.** Action Mode, O.\
+  **Expected:** "Channel Organizer - Clipjump Rust": on the left "0 - Default (N clips), active", on the right that channel's clips newest first, numbered as in paste mode, with Size, Copied, From and Tags (`keep` on the edited clip). The status line lists the keys.
+- [x] **22.** Select clip 1 and press Alt+Down twice (or "Move down"). Close the window. Hold Ctrl, V, A, V, V.\
+  **Expected:** In the Organizer the clip moves down and stays selected. Paste mode shows the new order: A shows the clip that was 2, and the moved clip is now Clip 3. X, release. (This is the M8 check "Reorder clips in the Organizer and see the new order in PM".)
+- [x] **23.** In the Organizer: "New..." channel `work`; select Default, select a clip, "Move to..." `work`; another clip "Copy to..." `work`. Select `work` and press Enter.\
+  **Expected:** `work` is channel 1 with 2 clips; Default has one clip less. Enter makes `work` active ("active" moves; the tray tooltip says {work}).
+- [x] **24.** Select `work`, F2, rename it `_work`. Make a channel 2 with "New...", then select `_work` and press Alt+Down.\
+  **Expected:** `_work` and channel 2 swap numbers; the clips go with them. Alt+Up on channel 1 doesn't move above Default.
+- [x] **25.** Select `_work` and press Del.\
+  **Expected:** It asks "Delete channel N {_work} and its 2 clips? …". Yes: it is gone, the channels after it move down a number, and Default is active.
+- [x] **26.** In Default, select a clip and press Space; then Ctrl+H on a text clip; then Enter.\
+  **Expected:** Space pastes it into Notepad (Notepad stays in front). Ctrl+H opens it in Notepad. Enter opens the preview; its Copy puts it on the clipboard.
+- [x] **27.** **Win shortcuts.** Settings: check "Record only copies made with Win+C and Win+X…"; OK. In Notepad, select `win copy` and press Ctrl+C. Hold Ctrl, V.\
+  **Expected:** No note, nothing recorded; paste mode opens on "{Default} Clipboard". X, release.
+- [x] **28.** Select `win copy` and press Win+C; then select it and press Win+X.\
+  **Expected:** Win+C copies and records it ("Transferred…"); Win+X cuts it from Notepad and records it. Neither opens anything of Windows' own.
+- [x] **29.** Settings: set Hold to `Win+C`; OK.\
+  **Expected:** "The Hold key can't be Win+C: with win_shortcuts it copies or cuts." Clear it, uncheck the Win shortcuts box, OK. Ctrl+C records again.
+- [x] **30.** **Keys.** Settings: Channel Organizer `Ctrl+Alt+O`, Hold `Ctrl+Alt+B`, Copy file paths `Ctrl+Alt+1`; OK. Try each one (Hold in Notepad with text selected, Copy file paths in File Explorer).\
+  **Expected:** Each does what its Action Mode key does.
+- [x] **31.** **History.** Tray menu > History. Select a text entry, press Alt+C; then Ctrl+H.\
+  **Expected:** Alt+C shows "Held, not recorded" with the entry (Esc closes it). Ctrl+H opens it in Notepad as "Clipjump Rust history N.txt"; change and save it: the History window shows the new text. The right-click menu has Hold and Edit too.
+- [x] **32.** **The trigger.** In `clipjump-rs.toml`, set `trigger = "Ctrl+H"` and save.\
+  **Expected:** A note names the line: "can't be Ctrl+H: H is a paste-mode key"; Ctrl+V keeps working. Set it back.
+- [ ] **33.** **Settings only in the dialog.** Right-click the tray icon; then choose Settings.\
+  **Expected:** The menu has Settings... and Open data folder, but no "Edit settings file" or "Reload settings". The Settings dialog has no "Edit settings file" button; under "Go back to this format after each paste" it says "Z in paste mode steps through: Common Formats, Trim formatting and Sentence case." with a "Formats for Z..." button.
+- [ ] **34.** Press "Formats for Z...". Untick Trim formatting, tick UPPERCASE, and with UPPERCASE selected press Move up until it is first. OK, then OK in Settings. In Notepad, copy `zz test`, hold Ctrl, press V, tap Z four times, then X and release.\
+  **Expected:** The window lists the formats with check boxes, the ticked ones first, and the line under the list describes the selected one; Space ticks too. After OK the Settings line reads "… UPPERCASE, Common Formats and Sentence case." Z goes UPPERCASE, Common Formats, Sentence case, then back to none. `clipjump-rs.toml` has `cycle_formats = ["uppercase", "common", "sentence_case"]`. Put back the original three (Common Formats, Trim formatting, Sentence case) the same way; Cancel in the window changes nothing.
+- [x] **35.** Exit.\
+  **Expected:** `%TEMP%\clipjump-rs-edit` is gone. The log has `editing`, `hold`, `organizer` and `ignore list` lines, and no clip text.

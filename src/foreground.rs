@@ -5,11 +5,13 @@
 //! process when we aren't elevated (UIPI). If paste mode opened there, the
 //! final Ctrl+V would be lost. So whenever the foreground window changes, its
 //! process is checked here and the hook is told to pass Ctrl+V through.
-//! Ignoring Ctrl+V in chosen windows (M8) will hook in here as well.
+//! Windows on the ignore list (`ignore_apps`, `ignore_classes`) get a normal
+//! Ctrl+V the same way, as in the original.
 //!
 //! It also remembers the last window of another program that was in front
 //! (not the taskbar), which is where the History window pastes.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
@@ -30,6 +32,8 @@ static WE_ARE_ELEVATED: AtomicBool = AtomicBool::new(false);
 static LAST_PASSTHROUGH: AtomicBool = AtomicBool::new(false);
 /// The last foreground window of another program, or 0.
 static LAST_OTHER: AtomicIsize = AtomicIsize::new(0);
+/// The ignore list: exe names and window classes.
+static IGNORED: Mutex<(Vec<String>, Vec<String>)> = Mutex::new((Vec::new(), Vec::new()));
 
 /// Shell windows that get the foreground for a moment on the way to our
 /// windows (the tray menu): never the window to paste into.
@@ -83,15 +87,63 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, _: u32, hwnd: HWND, _: i32,
 
 fn update(hwnd: HWND) {
     remember(hwnd);
-    let pass = !WE_ARE_ELEVATED.load(Ordering::Relaxed) && window_elevated(hwnd);
+    let elevated = !WE_ARE_ELEVATED.load(Ordering::Relaxed) && window_elevated(hwnd);
+    let ignored = !elevated && is_ignored(hwnd);
+    let pass = elevated || ignored;
     hook::set_passthrough(pass);
     if LAST_PASSTHROUGH.swap(pass, Ordering::Relaxed) != pass {
-        dlog!(
-            "foreground window {} elevated: Ctrl+V {}",
-            if pass { "is" } else { "is not" },
-            if pass { "passes through" } else { "opens paste mode" }
-        );
+        let why = if elevated {
+            "is elevated"
+        } else if ignored {
+            "is on the ignore list"
+        } else {
+            "is neither elevated nor ignored"
+        };
+        dlog!("foreground window {why}: Ctrl+V {}", if pass { "passes through" } else { "opens paste mode" });
     }
+}
+
+/// New ignore lists (settings); applies them to the window in front now.
+pub fn set_ignored(apps: &[String], classes: &[String]) {
+    if let Ok(mut g) = IGNORED.lock() {
+        *g = (apps.to_vec(), classes.to_vec());
+    }
+    update(unsafe { GetForegroundWindow() });
+}
+
+/// True if `hwnd`'s program or window class is on the ignore list.
+fn is_ignored(hwnd: HWND) -> bool {
+    let Ok(g) = IGNORED.lock() else { return false };
+    let (apps, classes) = &*g;
+    if hwnd.is_invalid() || (apps.is_empty() && classes.is_empty()) {
+        return false;
+    }
+    let (exe, class) = window_program(hwnd);
+    exe.is_some_and(|e| apps.iter().any(|a| a.eq_ignore_ascii_case(&e)))
+        || class.is_some_and(|c| classes.iter().any(|k| k.eq_ignore_ascii_case(&c)))
+}
+
+/// The exe file name of `hwnd`'s program and its window class.
+pub fn window_program(hwnd: HWND) -> (Option<String>, Option<String>) {
+    if hwnd.is_invalid() {
+        return (None, None);
+    }
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    let exe = if pid == 0 { None } else { crate::clipboard::process_exe_name(pid) };
+    (exe, class_name(hwnd))
+}
+
+/// A window's class name.
+pub fn class_name(hwnd: HWND) -> Option<String> {
+    let mut buf = [0u16; 256];
+    let n = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
+    (n > 0).then(|| String::from_utf16_lossy(&buf[..n]))
+}
+
+/// True for the taskbar and the windows that come with it.
+pub fn is_shell_window(hwnd: HWND) -> bool {
+    class_name(hwnd).is_some_and(|c| SHELL_CLASSES.contains(&c.as_str()))
 }
 
 fn remember(hwnd: HWND) {
@@ -103,10 +155,7 @@ fn remember(hwnd: HWND) {
     if pid == 0 || pid == std::process::id() {
         return;
     }
-    let mut buf = [0u16; 64];
-    let n = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
-    let class = String::from_utf16_lossy(&buf[..n]);
-    if !SHELL_CLASSES.contains(&class.as_str()) {
+    if !is_shell_window(hwnd) {
         LAST_OTHER.store(hwnd.0 as isize, Ordering::Relaxed);
     }
 }

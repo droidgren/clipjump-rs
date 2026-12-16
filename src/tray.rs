@@ -36,29 +36,27 @@ pub enum Command {
     About = 1,
     Exit = 2,
     Settings = 3,
-    EditSettingsFile = 4,
-    ReloadSettings = 5,
     OpenDataFolder = 6,
     RunAtStartup = 7,
     ToggleEnabled = 8,
     ActionMode = 9,
     History = 10,
     ToggleIncognito = 11,
+    Organizer = 12,
 }
 
 impl Command {
-    const ALL: [Command; 11] = [
+    const ALL: [Command; 10] = [
         Command::About,
         Command::Exit,
         Command::Settings,
-        Command::EditSettingsFile,
-        Command::ReloadSettings,
         Command::OpenDataFolder,
         Command::RunAtStartup,
         Command::ToggleEnabled,
         Command::ActionMode,
         Command::History,
         Command::ToggleIncognito,
+        Command::Organizer,
     ];
 
     fn from_id(id: u32) -> Option<Command> {
@@ -198,13 +196,12 @@ impl Tray {
     /// command. Runs a modal loop: don't hold app state borrowed across it.
     pub fn show_menu(hwnd: HWND, pt: POINT, state: MenuState) -> Option<Command> {
         let check = |on: bool| if on { MF_CHECKED } else { MENU_ITEM_FLAGS(0) };
-        let items: [Option<(Command, &str, MENU_ITEM_FLAGS)>; 15] = [
+        let items: [Option<(Command, &str, MENU_ITEM_FLAGS)>; 14] = [
             Some((Command::ActionMode, strings::MENU_ACTION_MODE, MENU_ITEM_FLAGS(0))),
             Some((Command::History, strings::MENU_HISTORY, MENU_ITEM_FLAGS(0))),
+            Some((Command::Organizer, strings::MENU_ORGANIZER, MENU_ITEM_FLAGS(0))),
             None,
             Some((Command::Settings, strings::MENU_SETTINGS, MENU_ITEM_FLAGS(0))),
-            Some((Command::EditSettingsFile, strings::MENU_EDIT_SETTINGS_FILE, MENU_ITEM_FLAGS(0))),
-            Some((Command::ReloadSettings, strings::MENU_RELOAD_SETTINGS, MENU_ITEM_FLAGS(0))),
             Some((Command::OpenDataFolder, strings::MENU_OPEN_DATA_FOLDER, MENU_ITEM_FLAGS(0))),
             None,
             Some((Command::RunAtStartup, strings::MENU_RUN_AT_STARTUP, check(state.run_at_login))),

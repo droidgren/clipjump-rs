@@ -37,6 +37,16 @@
 //! except in the pit channel and in incognito mode. The History window runs
 //! modally with the app state released, and asks for changes through
 //! `history_request`.
+//!
+//! Tools (PLAN.md §1.2, §1.5): an edited clip's file is watched by
+//! `edit::Edits` (a timer looks at it) and every save goes through the
+//! worker. Hold clip sends Ctrl+C and shows what arrives in a prompt, without
+//! recording it. Copy file paths, folder path and file contents ask File
+//! Explorer (`explorer`). With `win_shortcuts` the hook turns Win+C and Win+X
+//! into copies that are recorded, and lets Ctrl+C and Ctrl+X make copies that
+//! aren't. The Channel Organizer runs modally like History and asks for
+//! changes through `OrgHost`. Editors and Explorer are called with the app
+//! state released, as the shell and COM may run message loops.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -68,7 +78,7 @@ use crate::clipboard::{self, Offered};
 use crate::formats::Format;
 use crate::formats_dlg::{self, Choice as FormatChoice};
 use crate::history_dlg::{self, Request};
-use crate::hook::{self, EV_KEY, EV_PROMPT_KEY, EV_RELEASE, EV_TRIGGER, Hook};
+use crate::hook::{self, EV_KEY, EV_NATIVE_COPY, EV_PROMPT_KEY, EV_RELEASE, EV_TRIGGER, EV_WIN_COPY, Hook};
 use crate::hotkey::Hotkey;
 use crate::imaging::{self, Pixels};
 use crate::model::{self, ClipMeta, DEFAULT_CHANNEL, Kind, NewClip};
@@ -83,7 +93,10 @@ use crate::store::Store;
 use crate::tray::{Command, MenuState, Tray};
 use crate::wide::to_wide;
 use crate::worker::{self, Event, Target, Worker};
-use crate::{about, capture, caret, channel_dlg, dlog, foreground, paste, startup, strings, tags_dlg};
+use crate::{
+    about, capture, caret, channel_dlg, dlog, edit, explorer, foreground, ignore_dlg, organizer_dlg, paste, startup,
+    strings, tags_dlg,
+};
 
 pub const CLASS_NAME: PCWSTR = w!("clipjump-rs.main");
 pub const WM_APP_TRAY: u32 = WM_APP + 1;
@@ -133,6 +146,15 @@ const SEARCH_SHOW_MS: u32 = 250;
 /// Deletes history entries past `keep_days` while the app runs for days.
 const TIMER_HISTORY_TRIM: usize = 9;
 const HISTORY_TRIM_MS: u32 = 60 * 60 * 1000;
+/// While edits are watched: looks for saved files.
+const TIMER_EDIT: usize = 10;
+const EDIT_POLL_MS: u32 = 1000;
+/// Hold clip: how long to wait for the copy it asked for.
+const TIMER_HOLD: usize = 11;
+const HOLD_WAIT_MS: u32 = 1500;
+/// With `win_shortcuts`, a clipboard change this soon after Ctrl+C or Ctrl+X
+/// isn't recorded.
+const NATIVE_COPY_MS: u32 = 1000;
 
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
@@ -141,6 +163,22 @@ const HK_ACTION_MODE: i32 = 1;
 const HK_PITSWAP: i32 = 2;
 const HK_ONE_TIME_STOP: i32 = 3;
 const HK_HISTORY: i32 = 4;
+const HK_ORGANIZER: i32 = 5;
+const HK_HOLD_CLIP: i32 = 6;
+const HK_COPY_FILE_PATH: i32 = 7;
+const HK_COPY_FOLDER_PATH: i32 = 8;
+const HK_COPY_FILE_DATA: i32 = 9;
+const HK_ALL: [i32; 9] = [
+    HK_ACTION_MODE,
+    HK_PITSWAP,
+    HK_ONE_TIME_STOP,
+    HK_HISTORY,
+    HK_ORGANIZER,
+    HK_HOLD_CLIP,
+    HK_COPY_FILE_PATH,
+    HK_COPY_FOLDER_PATH,
+    HK_COPY_FILE_DATA,
+];
 
 /// Virtual-key codes the prompts wait for.
 const VK_ESCAPE: u32 = 0x1B;
@@ -164,6 +202,8 @@ enum Prompt {
     DeleteAll { channel: u32 },
     /// Record a copy in protected `channel`?
     Protected { clip: Box<NewClip>, channel: u32, seq: u32 },
+    /// Hold clip: what was copied, shown and not recorded.
+    Hold { clip: Box<NewClip>, seq: u32 },
 }
 
 impl Prompt {
@@ -172,12 +212,13 @@ impl Prompt {
         match self {
             Prompt::Action { .. } => {
                 let mut k: Vec<u32> = (0x30..=0x39).chain(VK_NUMPAD0..=VK_NUMPAD0 + 9).collect();
-                k.extend(b"PTDREH".iter().map(|&c| u32::from(c)));
+                k.extend(b"PTDREHOCXFBL".iter().map(|&c| u32::from(c)));
                 k.extend([VK_F2, VK_ESCAPE]);
                 k
             }
             Prompt::DeleteAll { .. } => vec![VK_Y, VK_N, VK_ESCAPE],
             Prompt::Protected { .. } => vec![VK_Y, VK_N, VK_ESCAPE, VK_INSERT],
+            Prompt::Hold { .. } => vec![VK_INSERT, VK_F2, VK_ESCAPE],
         }
     }
 }
@@ -275,6 +316,13 @@ struct App {
     /// The decoded thumbnail of the image clip previewed last (None if it
     /// couldn't be loaded), so moving back and forth doesn't decode it again.
     thumb: Option<(i64, Option<Pixels>)>,
+    /// Clips and history entries open in an editor.
+    edits: edit::Edits,
+    /// Hold clip sent Ctrl+C: the next clipboard change is held.
+    hold_pending: bool,
+    /// `win_shortcuts`: when a Ctrl+C or Ctrl+X went through, so the copy it
+    /// makes isn't recorded.
+    native_copy: Option<u32>,
     watchdog: Watchdog,
     // Stopped before the worker, so no key reaches a half-closed app.
     hook: Option<Hook>,
@@ -288,14 +336,42 @@ struct App {
 enum Deferred {
     /// T: ask for the tags of clip `id`.
     Tag { id: i64, header: String, tags: String, target: HWND },
-    /// Released with Common Formats: choose a format for clip `id`'s text.
-    Choose { id: i64, text: String, pop: bool, target: HWND },
+    /// Released with Common Formats: choose a format for clip `id`'s text
+    /// (None: a held copy's).
+    Choose { id: Option<i64>, text: String, pop: bool, target: HWND },
     /// Released with Move or Copy: choose the channel for clip `id`.
     Channel { id: i64, header: String, copy: bool, target: HWND },
     /// Action Mode R: a new name for `channel`.
     Rename { channel: u32, target: HWND },
     /// A tray command from Action Mode (Settings).
     Command(Command),
+    /// Start the editor of a prepared edit.
+    Edit(EditStart),
+    /// Action Mode C, X or F, or their hotkeys: ask File Explorer.
+    Explorer(FromExplorer),
+    /// Action Mode L: the ignore list.
+    IgnoreList,
+}
+
+/// An edit whose file is written, for the editor to open.
+struct EditStart {
+    target: edit::Target,
+    path: std::path::PathBuf,
+    image: bool,
+    editor: String,
+    /// What the toast calls it.
+    what: String,
+}
+
+/// What to copy from File Explorer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FromExplorer {
+    /// The paths of the selected files, one per line.
+    Paths,
+    /// The path of the folder shown.
+    Folder,
+    /// The contents of the one selected file.
+    FileData,
 }
 
 impl App {
@@ -343,6 +419,8 @@ impl App {
         }
         self.tray.set_tip(tip);
         self.tray.set_paused(!self.enabled || self.once != 0);
+        // The Organizer shows the clips and the active channel.
+        organizer_dlg::notify();
     }
 
     /// Whether a copy recorded in `channel` goes into the history too.
@@ -358,6 +436,7 @@ impl App {
             once: self.once,
             history: self.history_on(self.active),
             own: false,
+            hold: false,
         }
     }
 
@@ -422,6 +501,20 @@ impl App {
                 self.commit(hwnd, outcome)
             }
             EV_PROMPT_KEY => self.answer_prompt(hwnd, arg as u32),
+            EV_WIN_COPY => {
+                // win_shortcuts: Win+C or Win+X copies as Ctrl+C or Ctrl+X
+                // would, and the copy is recorded.
+                self.native_copy = None;
+                let ctrl_down = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } < 0;
+                if let Err(e) = paste::send_ctrl(arg as u16, ctrl_down) {
+                    dlog!("win shortcut: {e}");
+                }
+                None
+            }
+            EV_NATIVE_COPY => {
+                self.native_copy = Some(unsafe { GetTickCount() });
+                None
+            }
             _ => None,
         }
     }
@@ -472,6 +565,17 @@ impl App {
             Effect::Tag(i) => {
                 self.closed_by_key(hwnd);
                 deferred = self.tag_request(hwnd, i);
+            }
+            Effect::Edit(i) => {
+                self.closed_by_key(hwnd);
+                if let Some(id) = self.clips().get(i).map(|c| c.id) {
+                    let what = strings::edit_clip_name(&self.ch().name, i + 1);
+                    let content = self.clip_edit_bytes(id);
+                    match self.prepare_edit(edit::Target::Clip(id), content, what) {
+                        Ok(start) => deferred = Some(Deferred::Edit(start)),
+                        Err(e) => self.edit_failed(hwnd, &e),
+                    }
+                }
             }
             Effect::Search => {
                 self.start_search(hwnd);
@@ -873,7 +977,14 @@ impl App {
         self.end_pm(hwnd);
         if format == Some(Format::Common) && !self.modal {
             match self.clip_payload(id) {
-                Ok(p) => return Some(Deferred::Choose { id, text: p.text.unwrap_or_default(), pop: false, target }),
+                Ok(p) => {
+                    return Some(Deferred::Choose {
+                        id: Some(id),
+                        text: p.text.unwrap_or_default(),
+                        pop: false,
+                        target,
+                    });
+                }
                 Err(e) => {
                     dlog!("paste: {e}");
                     self.show_toast(hwnd, &strings::paste_failed_toast(&e), ERROR_TOAST_MS);
@@ -996,7 +1107,7 @@ impl App {
                 match self.clip_payload(id) {
                     Ok(p) => {
                         let target = unsafe { GetForegroundWindow() };
-                        return Some(Deferred::Choose { id, text: p.text.unwrap_or_default(), pop, target });
+                        return Some(Deferred::Choose { id: Some(id), text: p.text.unwrap_or_default(), pop, target });
                     }
                     Err(e) => {
                         dlog!("paste: {e}");
@@ -1081,7 +1192,8 @@ impl App {
     }
 
     /// The Common Formats window closed: paste what it chose into `target`.
-    fn chosen(&mut self, hwnd: HWND, id: i64, pop: bool, choice: FormatChoice, target: HWND) {
+    /// `id`: the clip, or None for a held copy (on the clipboard already).
+    fn chosen(&mut self, hwnd: HWND, id: Option<i64>, pop: bool, choice: FormatChoice, target: HWND) {
         dlog!(
             "common formats: {}",
             match &choice {
@@ -1097,7 +1209,10 @@ impl App {
             }
             FormatChoice::Original => {
                 foreground::give_back(target);
-                self.put_on_clipboard(hwnd, id, None)
+                match id {
+                    Some(id) => self.put_on_clipboard(hwnd, id, None),
+                    None => Ok(()),
+                }
             }
             FormatChoice::Text(t) => {
                 foreground::give_back(target);
@@ -1107,7 +1222,7 @@ impl App {
         match written {
             Ok(()) => {
                 self.send_paste(hwnd, false);
-                if pop {
+                if pop && let Some(id) = id {
                     self.delete_id(id);
                 }
             }
@@ -1180,6 +1295,219 @@ impl App {
         self.show_toast(hwnd, toast, TOAST_MS * 2);
     }
 
+    // Editing clips.
+
+    /// What clip `id` puts in its editor's file: whether it is a picture,
+    /// and the bytes (UTF-8 text, or a PNG).
+    fn clip_edit_bytes(&mut self, id: i64) -> Result<(bool, Vec<u8>), String> {
+        let (ch, i) = self.find(id).ok_or(strings::EDIT_GONE)?;
+        let kind = self.channels[ch as usize].clips[i].kind;
+        if kind == Kind::Files {
+            return Err(strings::EDIT_FILES.into());
+        }
+        let p = self.clip_payload(id)?;
+        if kind == Kind::Image {
+            let png = p.formats.into_iter().find(|(n, _)| n == capture::FMT_PNG).ok_or(strings::EDIT_NOTHING)?.1;
+            return Ok((true, png));
+        }
+        let text = p.text.ok_or(strings::EDIT_NOTHING)?;
+        Ok((false, text_file_bytes(&text)))
+    }
+
+    /// Writes `content` to the target's file. The editor starts once the app
+    /// state is released (`launch_edit`).
+    fn prepare_edit(
+        &mut self,
+        target: edit::Target,
+        content: Result<(bool, Vec<u8>), String>,
+        what: String,
+    ) -> Result<EditStart, String> {
+        let (image, bytes) = content?;
+        let path = self.edits.prepare(target, image, &bytes)?;
+        let s = &self.settings;
+        let editor = if image { s.image_editor.clone() } else { s.text_editor.clone() };
+        Ok(EditStart { target, path, image, editor, what })
+    }
+
+    fn edit_failed(&mut self, hwnd: HWND, e: &str) {
+        dlog!("edit: {e}");
+        self.show_toast(hwnd, &strings::edit_failed_toast(e), ERROR_TOAST_MS);
+    }
+
+    /// The edit timer: saved files go to the worker.
+    fn poll_edits(&mut self, hwnd: HWND) {
+        for s in self.edits.poll() {
+            match s.target {
+                edit::Target::Clip(id) => self.worker.edit_clip(id, s.path, s.image),
+                edit::Target::History(id) => self.worker.edit_history(id, s.path),
+            }
+        }
+        if self.edits.is_empty() {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_EDIT);
+            }
+        }
+    }
+
+    /// An edited clip was saved: it keeps its place.
+    fn edited(&mut self, hwnd: HWND, meta: ClipMeta) {
+        let id = meta.id;
+        if let Some((ch, i)) = self.find(id) {
+            self.channels[ch as usize].clips[i] = meta;
+        }
+        if matches!(self.thumb, Some((t, _)) if t == id) {
+            self.thumb = None;
+        }
+        if self.synced_clip == Some(id) {
+            // The clipboard holds the old version: paste mode writes the new one.
+            self.synced_clip = None;
+        }
+        self.show_toast(hwnd, strings::TOAST_EDITED, TOAST_MS * 2);
+    }
+
+    // Hold clip and copies from File Explorer.
+
+    /// Hold clip (Action Mode B, its hotkey): copies the selection in the
+    /// window in front; the copy is shown, not recorded.
+    fn hold(&mut self, hwnd: HWND) {
+        if self.pm.is_active() || self.prompt.is_some() {
+            return;
+        }
+        dlog!("hold: sending Ctrl+C");
+        self.hold_pending = true;
+        unsafe { SetTimer(Some(hwnd), TIMER_HOLD, HOLD_WAIT_MS, None) };
+        let ctrl_down = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } < 0;
+        if let Err(e) = paste::send_ctrl(0x43, ctrl_down) {
+            self.hold_pending = false;
+            dlog!("hold: {e}");
+            self.show_toast(hwnd, &strings::copy_failed(&e), ERROR_TOAST_MS);
+        }
+    }
+
+    /// The clipboard changed (after the debounce): record it, hold it, or
+    /// leave it (a Ctrl+C with `win_shortcuts`).
+    fn clipboard_changed(&mut self, hwnd: HWND) {
+        if std::mem::take(&mut self.hold_pending) {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_HOLD);
+            }
+            self.native_copy = None;
+            self.worker.capture(Target { hold: true, ..self.capture_target() });
+            return;
+        }
+        if let Some(t) = self.native_copy.take()
+            && unsafe { GetTickCount() }.wrapping_sub(t) < NATIVE_COPY_MS
+        {
+            dlog!("clipboard changed after Ctrl+C or Ctrl+X: not recorded (win_shortcuts)");
+            return;
+        }
+        if self.enabled {
+            self.worker.capture(self.capture_target());
+        }
+    }
+
+    /// Puts text on the clipboard and records it as a copy.
+    fn copy_text(&mut self, hwnd: HWND, text: &str) -> Result<(), String> {
+        self.put_text(hwnd, text)?;
+        self.worker.capture(Target { own: true, ..self.capture_target() });
+        Ok(())
+    }
+
+    /// Copy file contents: an image file as a picture, else its text.
+    fn copy_file(&mut self, hwnd: HWND, path: &str) -> Result<(), String> {
+        if capture::is_image_file(path) {
+            let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+            let png = imaging::decode(&bytes).and_then(|px| imaging::encode_png(&px))?;
+            let p = crate::store::Payload { text: None, formats: vec![(capture::FMT_PNG.to_string(), png)] };
+            clipboard::write_payload(Some(hwnd), &p)?;
+        } else {
+            let text = edit::read_text_file(std::path::Path::new(path))?;
+            clipboard::write(Some(hwnd), &[(capture::CF_UNICODETEXT, &clipboard::text_bytes(&text))])?;
+        }
+        self.synced_seq = clipboard::own_seq();
+        self.synced_clip = None;
+        self.synced_format = None;
+        self.worker.capture(Target { own: true, ..self.capture_target() });
+        Ok(())
+    }
+
+    /// What File Explorer answered (`explorer_query`), onto the clipboard.
+    fn copy_from_explorer(&mut self, hwnd: HWND, what: FromExplorer, got: Result<Vec<String>, String>) {
+        let done = got.and_then(|paths| match (what, paths.as_slice()) {
+            (_, []) => Err(strings::NOTHING_SELECTED.to_string()),
+            (FromExplorer::FileData, [one]) => self.copy_file(hwnd, one),
+            (FromExplorer::FileData, _) => Err(strings::ONE_FILE.to_string()),
+            _ => self.copy_text(hwnd, &paths.join("\r\n")),
+        });
+        if let Err(e) = done {
+            dlog!("copy from explorer ({what:?}): {e}");
+            let text = if what == FromExplorer::FileData {
+                strings::copy_file_failed(&e)
+            } else {
+                strings::copy_path_failed(&e)
+            };
+            self.show_toast(hwnd, &text, ERROR_TOAST_MS);
+        }
+    }
+
+    // The Channel Organizer.
+
+    /// A change the Organizer asks for (not Edit, Paste: see `OrgHost`).
+    fn organizer_request(&mut self, hwnd: HWND, r: organizer_dlg::Request) -> Result<(), String> {
+        use organizer_dlg::Request as R;
+        let n = self.count();
+        match r {
+            R::NewChannel(name) => {
+                let id = self.new_channel();
+                self.set_channel_name(id, &name);
+            }
+            R::RenameChannel(ch, name) if ch < n => self.set_channel_name(ch, &name),
+            R::DeleteChannel(ch) if ch > 0 && ch < n => {
+                let gone = self.channels.remove(ch as usize);
+                let ids: Vec<i64> = gone.clips.iter().map(|m| m.id).collect();
+                self.worker.delete_channel(ch);
+                self.forget(&ids);
+                let shift = |c: u32| if c > ch { c - 1 } else { c };
+                self.active = if self.active == ch { DEFAULT_CHANNEL } else { shift(self.active) };
+                self.pit_return = self.pit_return.filter(|&c| c != ch).map(shift);
+                self.pm.forget_channels();
+                dlog!("organizer: channel {ch} deleted with {} clips", ids.len());
+            }
+            R::SwapChannels(a, b) if a > 0 && b > 0 && a < n && b < n && a.abs_diff(b) == 1 => {
+                self.channels.swap(a as usize, b as usize);
+                self.worker.swap_channels(a, b);
+                self.active = swapped(self.active, a, b);
+                self.pit_return = self.pit_return.map(|c| swapped(c, a, b));
+                self.pm.forget_channels();
+            }
+            R::SetActive(ch) if ch < n => {
+                self.pit_return = None;
+                self.active = ch;
+                dlog!("organizer: channel {ch} is active");
+            }
+            R::SetOrder(ch, ids) if ch < n => {
+                model::sort_by_ids(&mut self.channels[ch as usize].clips, &ids);
+                self.worker.set_order(ch, ids);
+            }
+            R::MoveClip { id, to, copy } => self.move_or_copy(hwnd, id, to, copy),
+            R::Delete(id) => self.delete_id(id),
+            R::ToClipboard(id) => self.put_on_clipboard(hwnd, id, None)?,
+            r => return Err(format!("not possible now: {r:?}")),
+        }
+        self.update_tip();
+        Ok(())
+    }
+
+    /// Names `channel` (its number if `name` is empty), without a toast.
+    fn set_channel_name(&mut self, channel: u32, name: &str) {
+        let name = model::channel_name(channel, name);
+        let Some(c) = self.channels.get_mut(channel as usize) else { return };
+        if c.name != name {
+            c.name = name.clone();
+            self.worker.rename_channel(channel, name);
+        }
+    }
+
     /// Deletes clip `id` (a pop after Common Formats), wherever it is now.
     fn delete_id(&mut self, id: i64) {
         if let Some((ch, i)) = self.find(id) {
@@ -1214,6 +1542,9 @@ impl App {
         if self.synced_clip.is_some_and(|id| ids.contains(&id)) {
             // The clipboard keeps the text, but it's no longer a clip.
             self.synced_clip = None;
+        }
+        for &id in ids {
+            self.edits.forget(edit::Target::Clip(id));
         }
     }
 
@@ -1386,6 +1717,16 @@ impl App {
                 body = strings::PROTECTED_DETAIL.to_string();
                 lines.push((strings::protected_keys(self.name(DEFAULT_CHANNEL)), popup::DIM));
             }
+            Prompt::Hold { clip, .. } => {
+                title = strings::HOLD_TITLE.to_string();
+                body = if clip.kind == Kind::Image {
+                    clip.preview.clone()
+                } else {
+                    strings::preview_body(&clip.preview, clip.preview.chars().count() >= capture::PREVIEW_CHARS)
+                };
+                let keys = strings::hold_keys(&self.settings.trigger.to_string(), self.name(self.active));
+                lines.push((keys, popup::DIM));
+            }
         }
         let color = if matches!(prompt, Prompt::DeleteAll { .. }) { popup::ACCENT_DELETE } else { popup::ACCENT };
         let mut items = vec![Item::Text(Block { text: &title, color, bold: true }), Item::Text(Block::plain(&body))];
@@ -1437,6 +1778,13 @@ impl App {
                     }
                     0x45 => return Some(Deferred::Command(Command::Settings)),
                     0x48 => return Some(Deferred::Command(Command::History)),
+                    0x4F => return Some(Deferred::Command(Command::Organizer)),
+                    0x42 => self.hold(hwnd),
+                    0x43 => return Some(Deferred::Explorer(FromExplorer::Paths)),
+                    0x58 => return Some(Deferred::Explorer(FromExplorer::Folder)),
+                    0x46 => return Some(Deferred::Explorer(FromExplorer::FileData)),
+                    0x4C if self.modal => self.show_toast(hwnd, strings::TOAST_BUSY, ERROR_TOAST_MS),
+                    0x4C => return Some(Deferred::IgnoreList),
                     _ => {}
                 }
             }
@@ -1454,6 +1802,20 @@ impl App {
                     dlog!("capture seq {seq}: not recorded in protected channel {channel}");
                     self.show_toast(hwnd, strings::TOAST_NOT_RECORDED, TOAST_MS);
                 }
+            },
+            Prompt::Hold { clip, seq } => match vk {
+                VK_INSERT => {
+                    dlog!("hold: capture seq {seq} recorded in channel {}", self.active);
+                    self.worker.store(clip, self.active, seq, self.history_on(self.active));
+                }
+                VK_F2 if clip.kind != Kind::Text => self.show_toast(hwnd, strings::HOLD_NOT_TEXT, ERROR_TOAST_MS),
+                VK_F2 if self.modal => self.show_toast(hwnd, strings::TOAST_BUSY, ERROR_TOAST_MS),
+                VK_F2 => {
+                    let text = clip.text.unwrap_or_default();
+                    let target = unsafe { GetForegroundWindow() };
+                    return Some(Deferred::Choose { id: None, text, pop: false, target });
+                }
+                _ => dlog!("hold: closed"),
             },
         }
         None
@@ -1499,11 +1861,17 @@ impl App {
     /// Registers the `[hotkeys]` settings, replacing what was registered.
     /// Returns a note naming the first key that another program has.
     fn register_hotkeys(&mut self, hwnd: HWND) -> Option<String> {
-        let keys: [(i32, Option<Hotkey>, &str); 4] = [
-            (HK_ACTION_MODE, self.settings.action_mode_key, strings::HOTKEY_ACTION_MODE),
-            (HK_PITSWAP, self.settings.pitswap_key, strings::HOTKEY_PITSWAP),
-            (HK_ONE_TIME_STOP, self.settings.one_time_stop_key, strings::HOTKEY_ONE_TIME_STOP),
-            (HK_HISTORY, self.settings.history_key, strings::HOTKEY_HISTORY),
+        let s = &self.settings;
+        let keys: [(i32, Option<Hotkey>, &str); 9] = [
+            (HK_ACTION_MODE, s.action_mode_key, strings::HOTKEY_ACTION_MODE),
+            (HK_PITSWAP, s.pitswap_key, strings::HOTKEY_PITSWAP),
+            (HK_ONE_TIME_STOP, s.one_time_stop_key, strings::HOTKEY_ONE_TIME_STOP),
+            (HK_HISTORY, s.history_key, strings::HOTKEY_HISTORY),
+            (HK_ORGANIZER, s.organizer_key, strings::HOTKEY_ORGANIZER),
+            (HK_HOLD_CLIP, s.hold_clip_key, strings::HOTKEY_HOLD_CLIP),
+            (HK_COPY_FILE_PATH, s.copy_file_path_key, strings::HOTKEY_COPY_FILE_PATH),
+            (HK_COPY_FOLDER_PATH, s.copy_folder_path_key, strings::HOTKEY_COPY_FOLDER_PATH),
+            (HK_COPY_FILE_DATA, s.copy_file_data_key, strings::HOTKEY_COPY_FILE_DATA),
         ];
         let mut failed = Vec::new();
         for (id, key, what) in keys {
@@ -1537,12 +1905,15 @@ impl App {
             max_clips: s.max_clips,
             store_duplicates: s.store_duplicates,
             ignore_apps: s.ignore_apps.clone(),
+            ignore_classes: s.ignore_classes.clone(),
             keep_days: s.keep_days,
             store_images: s.store_images,
         };
         if first || config(&old) != config(s) {
             self.worker.configure(config(s));
         }
+        foreground::set_ignored(&s.ignore_apps, &s.ignore_classes);
+        hook::set_win_shortcuts(s.win_shortcuts);
         // Every time: a key that another program had may be free now.
         notes.extend(self.register_hotkeys(hwnd));
         let s = &self.settings;
@@ -1556,15 +1927,17 @@ impl App {
         }
         let s = &self.settings;
         dlog!(
-            "settings: trigger {}, max_clips {}, duplicates {}, toast {}, beep {}, ignore {}, preserve {}, \
-             anchor {}, delay {} ms, format {} (revert {}, Z: {}), hotkeys {}, history {} days (images {}, \
-             close after paste {}), run at login {}",
+            "settings: trigger {}, max_clips {}, duplicates {}, toast {}, beep {}, ignore {} / {}, win shortcuts {}, \
+             preserve {}, anchor {}, delay {} ms, format {} (revert {}, Z: {}), hotkeys {}, history {} days (images {}, \
+             close after paste {}), run at login {}, editors {} / {}",
             s.trigger,
             s.max_clips,
             s.store_duplicates,
             s.copy_toast,
             s.copy_beep,
             s.ignore_apps.join(","),
+            s.ignore_classes.join(","),
+            s.win_shortcuts,
             s.preserve_position,
             s.preview_anchor.name(),
             s.preview_delay_ms,
@@ -1575,7 +1948,9 @@ impl App {
             s.keep_days,
             s.store_images,
             s.close_after_paste,
-            s.run_at_login
+            s.run_at_login,
+            s.text_editor,
+            s.image_editor
         );
         notes
     }
@@ -1677,6 +2052,17 @@ impl App {
     }
 }
 
+/// Channel `c` after channels `a` and `b` swapped places.
+fn swapped(c: u32, a: u32, b: u32) -> u32 {
+    if c == a {
+        b
+    } else if c == b {
+        a
+    } else {
+        c
+    }
+}
+
 fn cursor_pos() -> POINT {
     let mut pt = POINT::default();
     unsafe {
@@ -1709,6 +2095,8 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
         dlog!("channel {i}: {} clips", c.clips.len());
     }
     let (settings, settings_stamp, settings_note) = load_settings(&paths);
+    // Files of edits from a run that didn't end cleanly.
+    edit::clean();
     unsafe {
         // A single-threaded apartment, as UI threads should be: WIC (previews)
         // and the shell (links in About) use COM here.
@@ -1828,6 +2216,9 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
                 modal: false,
                 reader: None,
                 thumb: None,
+                edits: edit::Edits::default(),
+                hold_pending: false,
+                native_copy: None,
                 watchdog: Watchdog::default(),
                 hook: hook.ok(),
                 fg_watch: Some(fg_watch),
@@ -1860,8 +2251,10 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
             DispatchMessageW(&msg);
         }
 
-        // Dropping the app removes the tray icon and stops the threads.
+        // Dropping the app removes the tray icon and stops the threads; the
+        // worker has read the last saves of edits by then.
         APP.with(|cell| cell.borrow_mut().take());
+        edit::clean();
         Ok(msg.wParam.0 as i32)
     }
 }
@@ -1870,7 +2263,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     match msg {
         WM_CLIPBOARDUPDATE => {
             // Restarting the timer collapses a burst of changes into one read.
-            if with_app(|a| a.enabled).unwrap_or(true) {
+            if with_app(|a| a.enabled || a.hold_pending).unwrap_or(true) {
                 unsafe { SetTimer(Some(hwnd), TIMER_CAPTURE, CAPTURE_DELAY_MS, None) };
             }
             LRESULT(0)
@@ -1886,11 +2279,25 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             run_command(hwnd, Command::History);
             LRESULT(0)
         }
+        WM_HOTKEY if wparam.0 as i32 == HK_ORGANIZER => {
+            run_command(hwnd, Command::Organizer);
+            LRESULT(0)
+        }
+        WM_HOTKEY if matches!(wparam.0 as i32, HK_COPY_FILE_PATH | HK_COPY_FOLDER_PATH | HK_COPY_FILE_DATA) => {
+            let what = match wparam.0 as i32 {
+                HK_COPY_FILE_PATH => FromExplorer::Paths,
+                HK_COPY_FOLDER_PATH => FromExplorer::Folder,
+                _ => FromExplorer::FileData,
+            };
+            run_deferred(hwnd, Deferred::Explorer(what));
+            LRESULT(0)
+        }
         WM_HOTKEY => {
             with_app(|a| match wparam.0 as i32 {
                 HK_ACTION_MODE => a.action_mode(hwnd),
                 HK_PITSWAP if !a.pm.is_active() => a.pitswap(hwnd),
                 HK_ONE_TIME_STOP => a.toggle_once(hwnd),
+                HK_HOLD_CLIP => a.hold(hwnd),
                 _ => {}
             });
             LRESULT(0)
@@ -1946,8 +2353,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             with_app(|a| {
                 a.hook = None;
                 a.fg_watch = None;
+                // Saves not yet seen go to the worker, which reads them
+                // before it stops.
+                a.poll_edits(hwnd);
                 hook::clear_prompt();
-                for id in [HK_ACTION_MODE, HK_PITSWAP, HK_ONE_TIME_STOP, HK_HISTORY] {
+                for id in HK_ALL {
                     unsafe {
                         let _ = UnregisterHotKey(Some(hwnd), id);
                     }
@@ -1991,7 +2401,21 @@ fn on_timer(hwnd: HWND, id: usize) {
             unsafe {
                 let _ = KillTimer(Some(hwnd), TIMER_CAPTURE);
             }
-            with_app(|a| a.worker.capture(a.capture_target()));
+            with_app(|a| a.clipboard_changed(hwnd));
+        }
+        TIMER_EDIT => {
+            with_app(|a| a.poll_edits(hwnd));
+        }
+        TIMER_HOLD => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_HOLD);
+            }
+            with_app(|a| {
+                if std::mem::take(&mut a.hold_pending) {
+                    dlog!("hold: nothing was copied");
+                    a.show_toast(hwnd, strings::TOAST_HOLD_NOTHING, ERROR_TOAST_MS);
+                }
+            });
         }
         TIMER_TOAST => {
             unsafe {
@@ -2125,7 +2549,15 @@ fn on_worker(hwnd: HWND) {
                 Event::HistoryAdded => history_dlg::notify(false),
                 Event::HistoryRemoved => history_dlg::notify(true),
                 Event::Failed(e) => a.show_toast(hwnd, &strings::save_failed_toast(&e), ERROR_TOAST_MS),
+                Event::Held { clip, seq } => {
+                    dlog!("hold: capture seq {seq} held");
+                    a.open_prompt(Prompt::Hold { clip, seq }, false);
+                }
+                Event::Edited(meta) => a.edited(hwnd, meta),
+                Event::EditFailed(e) => a.edit_failed(hwnd, &e),
             }
+            // The Organizer shows the clips.
+            organizer_dlg::notify();
         }
     });
 }
@@ -2220,6 +2652,109 @@ fn run_deferred(hwnd: HWND, d: Deferred) {
             with_app(|a| a.modal = false);
             run_command(hwnd, cmd);
         }
+        Deferred::Edit(start) => {
+            with_app(|a| a.modal = false);
+            launch_edit(hwnd, start);
+        }
+        Deferred::Explorer(what) => {
+            with_app(|a| a.modal = false);
+            let got = explorer_query(unsafe { GetForegroundWindow() }, what);
+            with_app(|a| a.copy_from_explorer(hwnd, what, got));
+        }
+        Deferred::IgnoreList => {
+            let Some(lists) = with_app(|a| (a.settings.ignore_apps.clone(), a.settings.ignore_classes.clone())) else {
+                return;
+            };
+            let new = ignore_dlg::show(hinst, None, &lists);
+            with_app(|a| {
+                a.modal = false;
+                if let Some((apps, classes)) = new.filter(|n| *n != lists) {
+                    dlog!("ignore list: {} programs, {} window classes", apps.len(), classes.len());
+                    let s = Settings { ignore_apps: apps, ignore_classes: classes, ..a.settings.clone() };
+                    a.save_settings(hwnd, s);
+                    a.show_toast(hwnd, strings::TOAST_IGNORE_SAVED, TOAST_MS * 2);
+                }
+            });
+        }
+    }
+}
+
+/// UTF-8 with a BOM, so editors that would guess another code page don't.
+fn text_file_bytes(text: &str) -> Vec<u8> {
+    let mut v = vec![0xEF, 0xBB, 0xBF];
+    v.extend_from_slice(text.as_bytes());
+    v
+}
+
+/// Starts the editor of a prepared edit, with the app state released (the
+/// shell may run a message loop), and watches its file.
+fn launch_edit(hwnd: HWND, s: EditStart) {
+    let launched = edit::launch(&s.editor, &s.path);
+    with_app(|a| match launched {
+        Ok(process) => {
+            a.edits.watch(s.target, s.path, s.image, process);
+            unsafe { SetTimer(Some(hwnd), TIMER_EDIT, EDIT_POLL_MS, None) };
+            a.show_toast(hwnd, &strings::edit_started_toast(&s.what, &s.editor), ERROR_TOAST_MS);
+        }
+        Err(e) => a.edit_failed(hwnd, &e),
+    });
+}
+
+/// Asks File Explorer `w` for paths: the selected ones, or its folder's.
+/// Outside the app state: COM calls into Explorer run a message loop.
+fn explorer_query(w: HWND, what: FromExplorer) -> Result<Vec<String>, String> {
+    if explorer::kind(w).is_none() {
+        return Err(strings::EXPLORER_ONLY.into());
+    }
+    match what {
+        FromExplorer::Folder => explorer::folder_path(w)?.map(|f| vec![f]).ok_or_else(|| strings::NO_FOLDER.into()),
+        _ => explorer::selected_paths(w),
+    }
+}
+
+/// The app's side of the Channel Organizer. Its calls come from the
+/// Organizer's modal loop, with the app state released.
+struct OrgHost {
+    hwnd: HWND,
+}
+
+impl organizer_dlg::Host for OrgHost {
+    fn snapshot(&mut self) -> organizer_dlg::Snapshot {
+        with_app(|a| organizer_dlg::Snapshot {
+            channels: a.channels.iter().map(|c| (c.name.clone(), c.clips.clone())).collect(),
+            active: a.active,
+        })
+        .unwrap_or_default()
+    }
+
+    fn payload(&mut self, id: i64) -> Result<crate::store::Payload, String> {
+        with_app(|a| a.clip_payload(id)).unwrap_or_else(|| Err(strings::TOAST_BUSY.into()))
+    }
+
+    fn act(&mut self, r: organizer_dlg::Request) -> Result<(), String> {
+        use organizer_dlg::Request as R;
+        let hwnd = self.hwnd;
+        dlog!("organizer: {r:?}");
+        match r {
+            R::Edit(id) => {
+                let start = with_app(|a| {
+                    let (ch, i) = a.find(id).ok_or(strings::EDIT_GONE)?;
+                    let what = strings::edit_clip_name(a.name(ch), i + 1);
+                    let content = a.clip_edit_bytes(id);
+                    a.prepare_edit(edit::Target::Clip(id), content, what)
+                })
+                .unwrap_or_else(|| Err(strings::TOAST_BUSY.into()))?;
+                launch_edit(hwnd, start);
+                Ok(())
+            }
+            R::Paste(id) => {
+                let target = foreground::last_other().ok_or(strings::NO_PASTE_TARGET)?;
+                with_app(|a| a.put_on_clipboard(hwnd, id, None)).unwrap_or_else(|| Err(strings::TOAST_BUSY.into()))?;
+                foreground::give_back(target);
+                paste::send_ctrl_v(false)
+            }
+            r => with_app(|a| a.organizer_request(hwnd, r)).unwrap_or_else(|| Err(strings::TOAST_BUSY.into())),
+        }
     }
 }
 
@@ -2311,34 +2846,9 @@ fn run_command(hwnd: HWND, cmd: Command) {
             }) else {
                 return;
             };
-            match settings_dlg::show(hinst, &current, clips, &history) {
-                Choice::Cancel => {}
-                Choice::Save(new) => {
-                    with_app(|a| a.save_settings(hwnd, new));
-                }
-                Choice::EditFile => run_command(hwnd, Command::EditSettingsFile),
+            if let Choice::Save(new) = settings_dlg::show(hinst, &current, clips, &history) {
+                with_app(|a| a.save_settings(hwnd, *new));
             }
-        }
-        Command::EditSettingsFile => {
-            let path = with_app(|a| {
-                let path = a.paths.settings_file();
-                if !path.exists() {
-                    let current = a.settings.clone();
-                    a.save_settings(hwnd, current);
-                }
-                path
-            });
-            // Notepad, as the original's "Advanced" link did: whatever is
-            // registered for .toml may not be a text editor. Outside the app
-            // state: the shell can run a message loop.
-            if let Some(path) = path
-                && let Err(e) = shell_open(w!("notepad.exe"), Some(&format!("\"{}\"", path.display())))
-            {
-                with_app(|a| a.show_toast(hwnd, &strings::open_failed_toast("the settings file", &e), ERROR_TOAST_MS));
-            }
-        }
-        Command::ReloadSettings => {
-            with_app(|a| a.reload_settings(hwnd, false));
         }
         Command::OpenDataFolder => {
             if let Some(dir) = with_app(|a| a.paths.data_dir()) {
@@ -2385,6 +2895,17 @@ fn run_command(hwnd: HWND, cmd: Command) {
         Command::ToggleIncognito => {
             with_app(|a| a.toggle_incognito(hwnd));
         }
+        Command::Organizer => {
+            if organizer_dlg::focus_if_open() {
+                return;
+            }
+            let Some(hinst) = with_app(|a| a.hinst) else { return };
+            let mut host = OrgHost { hwnd };
+            if let Err(e) = organizer_dlg::show(hinst, &mut host) {
+                dlog!("organizer: {e}");
+                with_app(|a| a.show_toast(hwnd, &e, ERROR_TOAST_MS));
+            }
+        }
         Command::Exit => unsafe {
             let _ = DestroyWindow(hwnd);
         },
@@ -2406,6 +2927,20 @@ fn history_request(hwnd: HWND, r: Request) -> Result<(), String> {
             clipboard::write_payload(Some(hwnd), p)?;
             // Recorded like a copy made in another program.
             with_app(|a| a.worker.capture(Target { own: true, ..a.capture_target() }));
+            Ok(())
+        }
+        Request::Hold(p) => {
+            clipboard::write_payload(Some(hwnd), p)?;
+            with_app(|a| a.worker.capture(Target { own: true, hold: true, ..a.capture_target() }));
+            Ok(())
+        }
+        Request::Edit(id, text) => {
+            let start = with_app(|a| {
+                let content = Ok((false, text_file_bytes(text)));
+                a.prepare_edit(edit::Target::History(id), content, strings::EDIT_HISTORY_NAME.to_string())
+            })
+            .unwrap_or_else(|| Err(strings::TOAST_BUSY.into()))?;
+            launch_edit(hwnd, start);
             Ok(())
         }
         Request::Delete(ids) => {

@@ -10,8 +10,10 @@
 //!
 //! Keys in the list: Space or middle-click pastes into the window that was in
 //! front before, Enter (or a double-click) previews, Ctrl+C copies, Ctrl+E
-//! exports, Del deletes, Ctrl+A selects all, Ctrl+F goes to the search box,
-//! F5 reloads. Down in the search box goes to the list. Esc closes.
+//! exports, Ctrl+H edits (text only), Alt+C holds it (copies it without
+//! recording and shows it, like Action Mode B), Del deletes, Ctrl+A selects
+//! all, Ctrl+F goes to the search box, F5 reloads. Down in the search box goes
+//! to the list. Esc closes.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -36,7 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetCursorPos, GetWindowLongPtrW, HICON, IDCANCEL, IDOK, IDYES, MB_ICONERROR, MB_ICONINFORMATION,
     MB_ICONWARNING, MB_OK, MB_YESNO, MF_SEPARATOR, MF_STRING, PostMessageW, SendMessageW, SetWindowLongPtrW,
     TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WINDOW_LONG_PTR_INDEX, WM_APP, WM_COMMAND, WM_GETMINMAXINFO,
-    WM_INITDIALOG, WM_KEYDOWN, WM_MBUTTONUP, WM_NOTIFY, WM_SIZE,
+    WM_INITDIALOG, WM_KEYDOWN, WM_MBUTTONUP, WM_NOTIFY, WM_SIZE, WM_SYSKEYDOWN,
 };
 use windows::core::PCWSTR;
 
@@ -54,6 +56,10 @@ pub enum Request<'a> {
     Paste(&'a Payload),
     /// Put it on the clipboard and record it as a copy.
     Copy(&'a Payload),
+    /// Put it on the clipboard and show it, without recording it.
+    Hold(&'a Payload),
+    /// Open the text entry in the text editor; saves change it.
+    Edit(i64, &'a str),
     Delete(Vec<i64>),
     /// Delete every entry.
     Clear,
@@ -71,6 +77,8 @@ const CMD_PASTE: i32 = IDC_HIS_PASTE;
 const CMD_DELETE: i32 = IDC_HIS_DELETE;
 const CMD_COPY: i32 = 1;
 const CMD_EXPORT: i32 = 2;
+const CMD_HOLD: i32 = 3;
+const CMD_EDIT: i32 = 4;
 
 /// Columns: the clip, when it was copied, its size, the program.
 const COL_CLIP: usize = 0;
@@ -436,6 +444,44 @@ fn copy(hwnd: HWND, ctx: &mut Ctx) {
     }
 }
 
+/// Alt+C: copy it without recording it, and show it.
+fn hold(hwnd: HWND, ctx: &mut Ctx) {
+    let ids = selected_ids(hwnd, ctx);
+    match payload(ctx, &ids) {
+        Ok(Some((_, p))) => {
+            if let Err(e) = (ctx.handler)(Request::Hold(&p)) {
+                message(hwnd, &strings::copy_failed(&e), MB_OK | MB_ICONERROR);
+            }
+        }
+        Ok(None) => {}
+        Err(e) => {
+            message(hwnd, &e, MB_OK | MB_ICONERROR);
+        }
+    }
+}
+
+/// Ctrl+H: the first selected entry, in the text editor.
+fn edit(hwnd: HWND, ctx: &mut Ctx) {
+    let ids = selected_ids(hwnd, ctx);
+    let Some(&id) = ids.first() else { return };
+    match ctx.store.history_payload(id) {
+        Ok(Some((Kind::Text, Payload { text: Some(t), .. }))) => {
+            if let Err(e) = (ctx.handler)(Request::Edit(id, &t)) {
+                message(hwnd, &strings::edit_failed_toast(&e), MB_OK | MB_ICONERROR);
+            }
+        }
+        Ok(Some(_)) => {
+            message(hwnd, strings::EDIT_HISTORY_TEXT_ONLY, MB_OK | MB_ICONINFORMATION);
+        }
+        Ok(None) => {
+            message(hwnd, strings::HISTORY_GONE, MB_OK | MB_ICONWARNING);
+        }
+        Err(e) => {
+            message(hwnd, &e.to_string(), MB_OK | MB_ICONERROR);
+        }
+    }
+}
+
 fn export(hwnd: HWND, ctx: &mut Ctx) {
     let ids = selected_ids(hwnd, ctx);
     let saved = payload(ctx, &ids).and_then(|p| {
@@ -511,10 +557,12 @@ fn context_menu(hwnd: HWND, ctx: &mut Ctx) {
     if selected_ids(hwnd, ctx).is_empty() {
         return;
     }
-    let items: [(i32, &str); 6] = [
+    let items: [(i32, &str); 8] = [
         (IDOK.0, strings::HIS_MENU_PREVIEW),
         (CMD_PASTE, strings::HIS_MENU_PASTE),
         (CMD_COPY, strings::HIS_MENU_COPY),
+        (CMD_HOLD, strings::HIS_MENU_HOLD),
+        (CMD_EDIT, strings::HIS_MENU_EDIT),
         (CMD_EXPORT, strings::HIS_MENU_EXPORT),
         (0, ""),
         (CMD_DELETE, strings::HIS_MENU_DELETE),
@@ -537,6 +585,8 @@ fn context_menu(hwnd: HWND, ctx: &mut Ctx) {
     };
     match cmd {
         CMD_COPY => copy(hwnd, ctx),
+        CMD_HOLD => hold(hwnd, ctx),
+        CMD_EDIT => edit(hwnd, ctx),
         CMD_EXPORT => export(hwnd, ctx),
         0 => {}
         id => on_command(hwnd, ctx, id, 0),
@@ -575,6 +625,7 @@ fn on_list_key(hwnd: HWND, ctx: &mut Ctx, vk: u16) {
         _ if vk == VK_F5.0 => reload(hwnd, ctx, true),
         0x43 if ctrl => copy(hwnd, ctx),
         0x45 if ctrl => export(hwnd, ctx),
+        0x48 if ctrl => edit(hwnd, ctx),
         0x41 if ctrl => set_state(hwnd, -1, LVIS_SELECTED.0, LVIS_SELECTED.0),
         0x46 if ctrl => focus_search(hwnd),
         _ => {}
@@ -688,7 +739,8 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     }
 }
 
-/// The list: a middle-click pastes the entry under the mouse.
+/// The list: a middle-click pastes the entry under the mouse; Alt+C holds the
+/// selected entry (a list doesn't report keys with Alt).
 unsafe extern "system" fn list_proc(
     list: HWND,
     msg: u32,
@@ -697,6 +749,15 @@ unsafe extern "system" fn list_proc(
     _id: usize,
     dlg_hwnd: usize,
 ) -> LRESULT {
+    if msg == WM_SYSKEYDOWN && wparam.0 == 0x43 {
+        let dlg_hwnd = HWND(dlg_hwnd as *mut _);
+        dlg::drop_syschar(list);
+        let ctx = unsafe { GetWindowLongPtrW(dlg_hwnd, GWLP_USERDATA) } as *mut Ctx;
+        if !ctx.is_null() {
+            hold(dlg_hwnd, unsafe { &mut *ctx });
+        }
+        return LRESULT(0);
+    }
     if msg == WM_MBUTTONUP {
         let dlg_hwnd = HWND(dlg_hwnd as *mut _);
         let mut hit = LVHITTESTINFO {

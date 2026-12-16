@@ -40,41 +40,47 @@ END
 #include <windows.h>
 #include <commctrl.h>
 
-101 DIALOGEX 0, 0, 560, 266
+101 DIALOGEX 0, 0, 560, 338
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 EXSTYLE WS_EX_APPWINDOW
 CAPTION "Clipjump Rust Settings"
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
-    GROUPBOX        "Copying", -1, 7, 4, 272, 100
+    GROUPBOX        "Copying", -1, 7, 4, 272, 114
     LTEXT           "&Keep at most", -1, 15, 19, 48, 8
     EDITTEXT        1001, 64, 17, 38, 12, ES_NUMBER | ES_AUTOHSCROLL
     LTEXT           "clips; the oldest are deleted first (0 = no limit)", -1, 107, 19, 166, 8
     AUTOCHECKBOX    "Record a copy that is &identical to the newest clip", 1002, 15, 34, 256, 10
     AUTOCHECKBOX    "Show a &note after each copy", 1003, 15, 47, 256, 10
     AUTOCHECKBOX    "Play a &sound after each copy", 1004, 15, 60, 256, 10
-    LTEXT           "Don't record copies from these &programs (exe names, separated by commas):", -1, 15, 75, 256, 8
-    EDITTEXT        1005, 15, 86, 256, 12, ES_AUTOHSCROLL
+    AUTOCHECKBOX    "Record only copies made with Win+C and Win+X; Ctrl+C and Ctrl+X copy &just to the clipboard", 1026, 15, 73, 256, 18, BS_MULTILINE | BS_TOP
+    LTEXT           "", 1025, 15, 97, 186, 16, SS_NOPREFIX
+    PUSHBUTTON      "&Programs to ignore...", 1005, 205, 95, 66, 14
 
-    GROUPBOX        "Paste mode", -1, 7, 108, 272, 132
-    LTEXT           "&Open paste mode with", -1, 15, 123, 78, 8
-    LTEXT           "Ctrl +", -1, 95, 123, 20, 8
-    COMBOBOX        1006, 117, 121, 52, 160, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    AUTOCHECKBOX    "S&tart on the clip pasted last, until something new is copied", 1007, 15, 139, 256, 10
-    LTEXT           "Show the p&review", -1, 15, 156, 62, 8
-    COMBOBOX        1008, 79, 154, 96, 60, CBS_DROPDOWNLIST | WS_TABSTOP
-    LTEXT           "&X", 1014, 183, 156, 8, 8
-    EDITTEXT        1009, 193, 154, 32, 12, ES_AUTOHSCROLL
-    LTEXT           "&Y", 1015, 231, 156, 8, 8
-    EDITTEXT        1010, 241, 154, 30, 12, ES_AUTOHSCROLL
-    LTEXT           "Preview &delay", -1, 15, 173, 62, 8
-    EDITTEXT        1011, 79, 171, 38, 12, ES_NUMBER | ES_AUTOHSCROLL
-    LTEXT           "milliseconds (0 = at once)", -1, 122, 173, 150, 8
-    LTEXT           "A fixed position is in screen pixels, from the top-left corner of the main monitor.", -1, 15, 189, 256, 16
-    LTEXT           "Paste &format", -1, 15, 209, 62, 8
-    COMBOBOX        1016, 79, 207, 96, 160, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "(Z changes it in paste mode)", -1, 180, 209, 94, 8
-    AUTOCHECKBOX    "&Go back to this format after each paste", 1017, 15, 224, 256, 10
+    GROUPBOX        "Paste mode", -1, 7, 122, 272, 152
+    LTEXT           "&Open paste mode with", -1, 15, 137, 78, 8
+    LTEXT           "Ctrl +", -1, 95, 137, 20, 8
+    COMBOBOX        1006, 117, 135, 52, 160, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    AUTOCHECKBOX    "S&tart on the clip pasted last, until something new is copied", 1007, 15, 153, 256, 10
+    LTEXT           "Show the p&review", -1, 15, 170, 62, 8
+    COMBOBOX        1008, 79, 168, 96, 60, CBS_DROPDOWNLIST | WS_TABSTOP
+    LTEXT           "&X", 1014, 183, 170, 8, 8
+    EDITTEXT        1009, 193, 168, 32, 12, ES_AUTOHSCROLL
+    LTEXT           "&Y", 1015, 231, 170, 8, 8
+    EDITTEXT        1010, 241, 168, 30, 12, ES_AUTOHSCROLL
+    LTEXT           "Preview &delay", -1, 15, 187, 62, 8
+    EDITTEXT        1011, 79, 185, 38, 12, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "milliseconds (0 = at once)", -1, 122, 187, 150, 8
+    LTEXT           "A fixed position is in screen pixels, from the top-left corner of the main monitor.", -1, 15, 203, 256, 16
+    LTEXT           "Paste &format", -1, 15, 223, 62, 8
+    COMBOBOX        1016, 79, 221, 96, 160, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "(Z changes it in paste mode)", -1, 180, 223, 94, 8
+    AUTOCHECKBOX    "&Go back to this format after each paste", 1017, 15, 238, 256, 10
+    LTEXT           "", 1034, 15, 254, 186, 16, SS_NOPREFIX
+    PUSHBUTTON      "Formats for &Z...", 1035, 205, 252, 66, 14
+
+    GROUPBOX        "Startup", -1, 7, 278, 272, 26
+    AUTOCHECKBOX    "R&un Clipjump Rust when you log on to Windows", 1012, 15, 289, 256, 10
 
     GROUPBOX        "History", -1, 286, 4, 267, 76
     LTEXT           "Remem&ber copies for", -1, 294, 19, 72, 8
@@ -84,23 +90,36 @@ BEGIN
     AUTOCHECKBOX    "&Close the History window after pasting", 1023, 294, 47, 252, 10
     LTEXT           "Copies to the pit channel and while incognito are never kept.", -1, 294, 62, 252, 8
 
-    GROUPBOX        "Keys that work in any program", -1, 286, 84, 267, 78
-    LTEXT           "&Action Mode", -1, 294, 99, 62, 8
-    EDITTEXT        1018, 358, 97, 96, 12, ES_AUTOHSCROLL
-    LTEXT           "PitS&wap", -1, 294, 115, 62, 8
-    EDITTEXT        1019, 358, 113, 96, 12, ES_AUTOHSCROLL
-    LTEXT           "One-ti&me stop", -1, 294, 131, 62, 8
-    EDITTEXT        1020, 358, 129, 96, 12, ES_AUTOHSCROLL
-    LTEXT           "&History", -1, 294, 147, 62, 8
-    EDITTEXT        1024, 358, 145, 96, 12, ES_AUTOHSCROLL
+    GROUPBOX        "Keys that work in any program", -1, 286, 84, 267, 162
+    LTEXT           "&Action Mode", -1, 294, 99, 72, 8
+    EDITTEXT        1018, 368, 97, 88, 12, ES_AUTOHSCROLL
+    LTEXT           "PitS&wap", -1, 294, 115, 72, 8
+    EDITTEXT        1019, 368, 113, 88, 12, ES_AUTOHSCROLL
+    LTEXT           "One-ti&me stop", -1, 294, 131, 72, 8
+    EDITTEXT        1020, 368, 129, 88, 12, ES_AUTOHSCROLL
+    LTEXT           "&History", -1, 294, 147, 72, 8
+    EDITTEXT        1024, 368, 145, 88, 12, ES_AUTOHSCROLL
+    LTEXT           "Channel Organizer", -1, 294, 163, 72, 8
+    EDITTEXT        1033, 368, 161, 88, 12, ES_AUTOHSCROLL
+    LTEXT           "Hold (copy, don't record)", -1, 294, 179, 72, 8
+    EDITTEXT        1032, 368, 177, 88, 12, ES_AUTOHSCROLL
+    LTEXT           "Copy file paths", -1, 294, 195, 72, 8
+    EDITTEXT        1029, 368, 193, 88, 12, ES_AUTOHSCROLL
+    LTEXT           "Copy folder path", -1, 294, 211, 72, 8
+    EDITTEXT        1030, 368, 209, 88, 12, ES_AUTOHSCROLL
+    LTEXT           "Copy file contents", -1, 294, 227, 72, 8
+    EDITTEXT        1031, 368, 225, 88, 12, ES_AUTOHSCROLL
     LTEXT           "Such as Ctrl+Shift+A: Ctrl, Alt or Win, and a letter, a digit, F1 to F24 or Insert. Empty = no key.", -1, 461, 97, 86, 60
 
-    GROUPBOX        "Startup", -1, 286, 166, 267, 26
-    AUTOCHECKBOX    "R&un Clipjump Rust when you log on to Windows", 1012, 294, 177, 252, 10
+    GROUPBOX        "Editing clips", -1, 286, 250, 267, 62
+    LTEXT           "H in paste mode opens a clip in one of these. Each save changes the clip.", -1, 294, 263, 252, 8
+    LTEXT           "Te&xt editor", -1, 294, 279, 62, 8
+    EDITTEXT        1027, 358, 277, 188, 12, ES_AUTOHSCROLL
+    LTEXT           "Ima&ge editor", -1, 294, 295, 62, 8
+    EDITTEXT        1028, 358, 293, 188, 12, ES_AUTOHSCROLL
 
-    PUSHBUTTON      "&Edit settings file", 1013, 7, 246, 76, 14
-    DEFPUSHBUTTON   "OK", IDOK, 449, 246, 50, 14
-    PUSHBUTTON      "Cancel", IDCANCEL, 503, 246, 50, 14
+    DEFPUSHBUTTON   "OK", IDOK, 449, 318, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 503, 318, 50, 14
 END
 
 // One line of text: Tags (T in paste mode) and Rename channel (Action Mode R);
@@ -185,4 +204,65 @@ BEGIN
     DEFPUSHBUTTON   "&Next", IDOK, 154, 258, 50, 14
     PUSHBUTTON      "&Copy", 1505, 309, 258, 50, 14
     PUSHBUTTON      "Close", IDCANCEL, 363, 258, 50, 14
+END
+
+// The ignore list (src/ignore_dlg.rs): programs and window classes whose
+// copies aren't recorded.
+107 DIALOGEX 0, 0, 300, 200
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_APPWINDOW | WS_EX_TOPMOST
+CAPTION "Ignore list - Clipjump Rust"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "", 1606, 7, 7, 286, 18, SS_NOPREFIX
+    CONTROL         "", 1601, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 7, 28, 210, 145
+    PUSHBUTTON      "&Pick a window", 1602, 223, 28, 70, 14
+    PUSHBUTTON      "Add a p&rogram...", 1603, 223, 46, 70, 14
+    PUSHBUTTON      "Add a window &class...", 1604, 223, 64, 70, 14
+    PUSHBUTTON      "Re&move", 1605, 223, 82, 70, 14
+    DEFPUSHBUTTON   "OK", IDOK, 189, 179, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 243, 179, 50, 14
+END
+
+// The Channel Organizer (src/organizer_dlg.rs); resizable.
+108 DIALOGEX 0, 0, 580, 300
+STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "Channel Organizer - Clipjump Rust"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "C&hannels", -1, 7, 7, 130, 8
+    LISTBOX         1701, 7, 18, 130, 222, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_BORDER | WS_TABSTOP
+    PUSHBUTTON      "&New...", 1703, 7, 244, 40, 14
+    PUSHBUTTON      "&Rename...", 1704, 50, 244, 42, 14
+    PUSHBUTTON      "De&lete...", 1705, 95, 244, 42, 14
+    LTEXT           "", 1709, 144, 7, 429, 8
+    CONTROL         "", 1702, "SysListView32", LVS_REPORT | LVS_OWNERDATA | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 144, 18, 429, 240
+    DEFPUSHBUTTON   "Pre&view", IDOK, 144, 263, 44, 14
+    PUSHBUTTON      "&Paste", 1706, 192, 263, 44, 14
+    PUSHBUTTON      "&Edit", 1707, 240, 263, 44, 14
+    PUSHBUTTON      "Move &up", 1711, 288, 263, 48, 14
+    PUSHBUTTON      "Move do&wn", 1712, 340, 263, 52, 14
+    PUSHBUTTON      "&Move to...", 1708, 396, 263, 54, 14
+    PUSHBUTTON      "C&opy to...", 1713, 454, 263, 54, 14
+    PUSHBUTTON      "&Delete", 1714, 512, 263, 44, 14
+    LTEXT           "", 1710, 7, 282, 510, 16, SS_NOPREFIX
+    PUSHBUTTON      "Close", IDCANCEL, 523, 281, 50, 14
+END
+
+// The formats Z steps through in paste mode (src/cycle_dlg.rs), from the
+// Settings dialog.
+109 DIALOGEX 0, 0, 250, 210
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_APPWINDOW | WS_EX_TOPMOST
+CAPTION "Formats for Z - Clipjump Rust"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "Z in paste mode steps through the ticked formats, in this order, after ""as copied"".", -1, 7, 7, 236, 16
+    CONTROL         "", 1801, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOCOLUMNHEADER | WS_BORDER | WS_TABSTOP, 7, 27, 180, 130
+    PUSHBUTTON      "Move &up", 1802, 193, 27, 50, 14
+    PUSHBUTTON      "Move &down", 1803, 193, 45, 50, 14
+    LTEXT           "", 1804, 7, 162, 236, 24, SS_NOPREFIX
+    DEFPUSHBUTTON   "OK", IDOK, 139, 189, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 193, 189, 50, 14
 END

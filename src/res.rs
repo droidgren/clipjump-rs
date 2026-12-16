@@ -13,7 +13,8 @@ pub const IDC_MAX_CLIPS: i32 = 1001;
 pub const IDC_STORE_DUPLICATES: i32 = 1002;
 pub const IDC_COPY_TOAST: i32 = 1003;
 pub const IDC_COPY_BEEP: i32 = 1004;
-pub const IDC_IGNORE_APPS: i32 = 1005;
+/// Opens the ignore list.
+pub const IDC_IGNORE_LIST: i32 = 1005;
 pub const IDC_TRIGGER: i32 = 1006;
 pub const IDC_PRESERVE: i32 = 1007;
 pub const IDC_ANCHOR: i32 = 1008;
@@ -21,7 +22,6 @@ pub const IDC_FIXED_X: i32 = 1009;
 pub const IDC_FIXED_Y: i32 = 1010;
 pub const IDC_DELAY: i32 = 1011;
 pub const IDC_RUN_AT_LOGIN: i32 = 1012;
-pub const IDC_EDIT_FILE: i32 = 1013;
 pub const IDC_X_LABEL: i32 = 1014;
 pub const IDC_Y_LABEL: i32 = 1015;
 pub const IDC_DEFAULT_FORMAT: i32 = 1016;
@@ -33,6 +33,18 @@ pub const IDC_KEEP_DAYS: i32 = 1021;
 pub const IDC_STORE_IMAGES: i32 = 1022;
 pub const IDC_CLOSE_AFTER_PASTE: i32 = 1023;
 pub const IDC_HISTORY_KEY: i32 = 1024;
+pub const IDC_IGNORE_SUMMARY: i32 = 1025;
+pub const IDC_WIN_SHORTCUTS: i32 = 1026;
+pub const IDC_TEXT_EDITOR: i32 = 1027;
+pub const IDC_IMAGE_EDITOR: i32 = 1028;
+pub const IDC_COPY_FILE_PATH_KEY: i32 = 1029;
+pub const IDC_COPY_FOLDER_PATH_KEY: i32 = 1030;
+pub const IDC_COPY_FILE_DATA_KEY: i32 = 1031;
+pub const IDC_HOLD_CLIP_KEY: i32 = 1032;
+pub const IDC_ORGANIZER_KEY: i32 = 1033;
+/// The formats Z steps through: a summary, and the button that changes them.
+pub const IDC_CYCLE_SUMMARY: i32 = 1034;
+pub const IDC_CYCLE_FORMATS: i32 = 1035;
 
 /// The one-line input dialog (Tags, Rename channel).
 pub const IDD_TAGS: u16 = 102;
@@ -71,6 +83,39 @@ pub const IDC_PV_IMAGE: i32 = 1502;
 pub const IDC_PV_FIND_LABEL: i32 = 1503;
 pub const IDC_PV_FIND: i32 = 1504;
 pub const IDC_PV_COPY: i32 = 1505;
+
+/// The ignore list.
+pub const IDD_IGNORE: u16 = 107;
+pub const IDC_IGN_LIST: i32 = 1601;
+pub const IDC_IGN_PICK: i32 = 1602;
+pub const IDC_IGN_ADD_PROGRAM: i32 = 1603;
+pub const IDC_IGN_ADD_CLASS: i32 = 1604;
+pub const IDC_IGN_REMOVE: i32 = 1605;
+pub const IDC_IGN_STATUS: i32 = 1606;
+
+/// The Channel Organizer.
+pub const IDD_ORGANIZER: u16 = 108;
+pub const IDC_ORG_CHANNELS: i32 = 1701;
+pub const IDC_ORG_CLIPS: i32 = 1702;
+pub const IDC_ORG_NEW: i32 = 1703;
+pub const IDC_ORG_RENAME: i32 = 1704;
+pub const IDC_ORG_DELETE_CHANNEL: i32 = 1705;
+pub const IDC_ORG_PASTE: i32 = 1706;
+pub const IDC_ORG_EDIT: i32 = 1707;
+pub const IDC_ORG_MOVE: i32 = 1708;
+pub const IDC_ORG_CLIPS_LABEL: i32 = 1709;
+pub const IDC_ORG_STATUS: i32 = 1710;
+pub const IDC_ORG_UP: i32 = 1711;
+pub const IDC_ORG_DOWN: i32 = 1712;
+pub const IDC_ORG_COPY: i32 = 1713;
+pub const IDC_ORG_DELETE: i32 = 1714;
+
+/// The formats Z steps through in paste mode.
+pub const IDD_CYCLE: u16 = 109;
+pub const IDC_CYC_LIST: i32 = 1801;
+pub const IDC_CYC_UP: i32 = 1802;
+pub const IDC_CYC_DOWN: i32 = 1803;
+pub const IDC_CYC_ABOUT: i32 = 1804;
 
 /// `MAKEINTRESOURCEW`.
 pub fn int_resource(id: u16) -> PCWSTR {

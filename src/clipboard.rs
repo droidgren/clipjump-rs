@@ -18,7 +18,7 @@ use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, Glo
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
-use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 use windows::core::{PWSTR, w};
 
 use crate::capture::{
@@ -134,6 +134,12 @@ pub fn read(ctx: &Ctx, now_utc_ms: i64) -> Result<(Read, u32), String> {
                 h.owner_exe = process_exe_name(pid);
             }
         }
+    }
+    // Only needed for the ignore list.
+    if !ctx.ignore_exes.is_empty() || !ctx.ignore_classes.is_empty() {
+        let (exe, class) = crate::foreground::window_program(unsafe { GetForegroundWindow() });
+        h.window_exe = exe;
+        h.window_class = class;
     }
     let mut f = 0;
     loop {
@@ -260,7 +266,7 @@ unsafe fn read_format(format: u32, max: usize) -> Result<Option<Vec<u8>>, TooBig
 }
 
 /// The exe file name of a process, such as `notepad.exe`.
-fn process_exe_name(pid: u32) -> Option<String> {
+pub fn process_exe_name(pid: u32) -> Option<String> {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 1024];
@@ -399,7 +405,7 @@ mod tests {
     use crate::capture::tests::default_ignore;
 
     fn ctx() -> Ctx<'static> {
-        Ctx { own_seq: own_seq(), our_pid: 1, last_seq: 0, ignore_exes: default_ignore() }
+        Ctx { own_seq: own_seq(), our_pid: 1, last_seq: 0, ignore_exes: default_ignore(), ignore_classes: &[] }
     }
 
     /// Saves the clipboard text and puts it back afterwards.

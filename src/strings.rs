@@ -151,6 +151,7 @@ Q: move the clip to the top\n\
 S: put the clip on the clipboard\n\
 E: export the clip to a file\n\
 T: tag the clip\n\
+H: edit the clip in a text or image editor\n\
 Enter: paste now and stay in paste mode\n\
 F: search all channels\n\
 Shift as you release Ctrl: paste, then delete\n\
@@ -326,6 +327,12 @@ pub fn action_menu(enabled: bool, once: bool) -> String {
          R\tRename this channel\n\
          E\tSettings\n\
          H\tHistory\n\
+         O\tChannel Organizer\n\
+         B\tHold: copy without recording\n\
+         C\tCopy the paths of the selected files\n\
+         X\tCopy the path of the open folder\n\
+         F\tCopy the contents of the selected file\n\
+         L\tIgnore list\n\
          F2\tPaste-mode keys\n\
          Esc\tClose",
         if once { " (on: T cancels it)" } else { ": don't record the next copy" },
@@ -351,18 +358,22 @@ pub const HOTKEY_ACTION_MODE: &str = "Action Mode";
 pub const HOTKEY_PITSWAP: &str = "PitSwap";
 pub const HOTKEY_ONE_TIME_STOP: &str = "one-time stop";
 pub const HOTKEY_HISTORY: &str = "History";
+pub const HOTKEY_ORGANIZER: &str = "Channel Organizer";
+pub const HOTKEY_HOLD_CLIP: &str = "hold";
+pub const HOTKEY_COPY_FILE_PATH: &str = "copy file paths";
+pub const HOTKEY_COPY_FOLDER_PATH: &str = "copy folder path";
+pub const HOTKEY_COPY_FILE_DATA: &str = "copy file contents";
 
 pub const MENU_ACTION_MODE: &str = "Action &Mode";
 pub const MENU_ABOUT: &str = "&About Clipjump Rust";
 pub const MENU_EXIT: &str = "E&xit";
 pub const MENU_SETTINGS: &str = "&Settings...";
-pub const MENU_EDIT_SETTINGS_FILE: &str = "&Edit settings file";
-pub const MENU_RELOAD_SETTINGS: &str = "&Reload settings";
 pub const MENU_OPEN_DATA_FOLDER: &str = "Open &data folder";
 pub const MENU_RUN_AT_STARTUP: &str = "Run at &startup";
 pub const MENU_DISABLE: &str = "&Disable";
 pub const MENU_HISTORY: &str = "&History...";
 pub const MENU_INCOGNITO: &str = "&Incognito";
+pub const MENU_ORGANIZER: &str = "Channel &Organizer...";
 
 /// The tray tooltip while disabled.
 pub fn tray_tip_disabled(channel: &str, n: usize) -> String {
@@ -405,6 +416,8 @@ pub const HIS_MENU_PASTE: &str = "&Paste\tSpace";
 pub const HIS_MENU_COPY: &str = "&Copy\tCtrl+C";
 pub const HIS_MENU_EXPORT: &str = "&Export to a file\tCtrl+E";
 pub const HIS_MENU_DELETE: &str = "&Delete\tDel";
+pub const HIS_MENU_HOLD: &str = "&Hold\tAlt+C";
+pub const HIS_MENU_EDIT: &str = "&Edit\tCtrl+H";
 pub const HISTORY_GONE: &str = "This entry is no longer in the history.";
 pub const NO_PASTE_TARGET: &str = "there is no window to paste into";
 
@@ -478,6 +491,113 @@ pub fn preview_not_found(what: &str) -> String {
     format!("\"{what}\" is not in the text.")
 }
 
+// Editing clips (H in paste mode, Ctrl+H in the Organizer and History).
+
+/// After the editor starts: "{Default} Clip 3 is open in notepad.exe".
+pub fn edit_started_toast(what: &str, editor: &str) -> String {
+    format!("{what} is open in {editor}.\nEach time you save the file, the clip changes.")
+}
+pub fn edit_clip_name(channel: &str, k: usize) -> String {
+    format!("{{{channel}}} Clip {k}")
+}
+pub const EDIT_HISTORY_NAME: &str = "The history entry";
+pub const EDIT_FILES: &str = "Clips of copied files can't be edited.";
+pub const EDIT_HISTORY_TEXT_ONLY: &str = "Only text in the history can be edited.";
+pub const EDIT_GONE: &str = "That clip is no longer there.";
+pub const EDIT_NOTHING: &str = "This clip holds no text or picture to edit.";
+pub const TOAST_EDITED: &str = "Clip changed";
+pub fn edit_failed_toast(err: &str) -> String {
+    format!("{APP_NAME} could not edit the clip:\n{err}")
+}
+
+// Hold (Action Mode B): a copy shown, not recorded.
+
+pub const HOLD_TITLE: &str = "Held, not recorded";
+/// `paste`: the paste-mode trigger ("Ctrl+V"); `channel`: the active
+/// channel, where Insert records it.
+pub fn hold_keys(paste: &str, channel: &str) -> String {
+    format!(
+        "{paste}: paste it \u{00B7} Insert: record it in {{{channel}}} \u{00B7} F2: Common Formats \u{00B7} Esc: close"
+    )
+}
+pub const HOLD_NOT_TEXT: &str = "Common Formats change text only.";
+pub const TOAST_HOLD_NOTHING: &str = "Nothing was copied, so there is nothing to hold.";
+
+// Copying paths and file contents (Action Mode C, X and F).
+
+pub const EXPLORER_ONLY: &str = "This works in File Explorer and on the desktop.";
+pub const NOTHING_SELECTED: &str = "Nothing is selected.";
+pub const NO_FOLDER: &str = "This window shows no folder on a disk.";
+pub const ONE_FILE: &str = "Select one file to copy its contents.";
+pub fn copy_path_failed(err: &str) -> String {
+    format!("{APP_NAME} could not copy the path:\n{err}")
+}
+pub fn copy_file_failed(err: &str) -> String {
+    format!("{APP_NAME} could not copy the file's contents:\n{err}")
+}
+
+// The ignore list (Action Mode L, the Settings dialog).
+
+pub const IGN_TITLE: &str = "Ignore list - Clipjump Rust";
+pub const IGN_COL_NAME: &str = "Name";
+pub const IGN_COL_KIND: &str = "Kind";
+pub const IGN_KIND_PROGRAM: &str = "Program";
+pub const IGN_KIND_CLASS: &str = "Window class";
+pub const IGN_HINT: &str =
+    "Copies made in these programs and windows aren't recorded, and Ctrl+V pastes as usual there.";
+pub const IGN_PICKING: &str = "Click the window to ignore. Esc cancels.";
+pub const IGN_PICK_CANCEL: &str = "Cancel";
+pub const IGN_ADD_PROGRAM_TITLE: &str = "Add a program - Clipjump Rust";
+pub const IGN_ADD_PROGRAM_PROMPT: &str = "The program's file name, such as KeePass.exe:";
+pub const IGN_ADD_CLASS_TITLE: &str = "Add a window class - Clipjump Rust";
+pub const IGN_ADD_CLASS_PROMPT: &str = "The window class name, such as Notepad:";
+pub fn ign_pick_program(exe: &str) -> String {
+    format!("Ignore the program {exe}")
+}
+pub fn ign_pick_class(class: &str) -> String {
+    format!("Ignore windows of the class {class}")
+}
+pub const TOAST_IGNORE_SAVED: &str = "Ignore list saved";
+
+// The Channel Organizer.
+
+pub const ORG_TITLE: &str = "Channel Organizer - Clipjump Rust";
+pub const ORG_COL_POS: &str = "#";
+pub const ORG_COL_TAGS: &str = "Tags";
+pub const ORG_KEYS: &str = "Enter: preview \u{00B7} Space: paste \u{00B7} Ctrl+H: edit \u{00B7} Alt+Up / Alt+Down: move \u{00B7} \
+Alt+X / Alt+C: move or copy to a channel \u{00B7} Del: delete";
+pub const ORG_NEW_TITLE: &str = "New channel - Clipjump Rust";
+pub fn org_new_prompt(id: u32) -> String {
+    format!("Channel {id}: name (start it with _ to protect it):")
+}
+/// A channel in the list: "1 - pit (3 clips)", "active" on the active one.
+pub fn org_channel_label(id: u32, name: &str, n: usize, active: bool) -> String {
+    format!("{id} - {name} ({}){}", clip_count(n), if active { ", active" } else { "" })
+}
+/// The label over the clips; `&` is its access key.
+pub fn org_clips_label(id: u32, name: &str, n: usize) -> String {
+    format!("&Clips of channel {id} {{{}}}: {}", name.replace('&', "&&"), clip_count(n))
+}
+/// The position column: "3", or "3, fixed".
+pub fn org_position(k: usize, fixed: bool) -> String {
+    if fixed { format!("{k}, fixed") } else { k.to_string() }
+}
+pub fn org_delete_channel_prompt(id: u32, name: &str, n: usize) -> String {
+    format!(
+        "Delete channel {id} {{{name}}} and its {}?\n\nThe channels after it move down one number. This can't be undone.",
+        clip_count(n)
+    )
+}
+pub const ORG_MENU_SET_ACTIVE: &str = "Make &active\tEnter";
+pub const ORG_MENU_RENAME: &str = "&Rename...\tF2";
+pub const ORG_MENU_UP: &str = "Move &up\tAlt+Up";
+pub const ORG_MENU_DOWN: &str = "Move do&wn\tAlt+Down";
+pub const ORG_MENU_DELETE_CHANNEL: &str = "&Delete channel...\tDel";
+pub const ORG_MENU_NEW: &str = "&New channel...\tCtrl+Shift+N";
+pub const ORG_MENU_EDIT: &str = "&Edit\tCtrl+H";
+pub const ORG_MENU_MOVE: &str = "&Move to a channel...\tAlt+X";
+pub const ORG_MENU_COPY: &str = "&Copy to a channel...\tAlt+C";
+
 // Settings.
 
 pub const TOAST_SETTINGS_RELOADED: &str = "Settings reloaded";
@@ -548,12 +668,48 @@ pub const FIELD_MAX_CLIPS: &str = "The number of clips to keep";
 pub const FIELD_DELAY: &str = "The preview delay";
 pub const FIELD_X: &str = "The preview's X position";
 pub const FIELD_Y: &str = "The preview's Y position";
-pub const FIELD_IGNORE_APPS: &str = "The list of programs";
 pub const FIELD_ACTION_MODE: &str = "The Action Mode key";
 pub const FIELD_PITSWAP: &str = "The PitSwap key";
 pub const FIELD_ONE_TIME_STOP: &str = "The one-time stop key";
 pub const FIELD_HISTORY_KEY: &str = "The History key";
 pub const FIELD_KEEP_DAYS: &str = "The days to keep the history";
+pub const FIELD_ORGANIZER_KEY: &str = "The Channel Organizer key";
+pub const FIELD_HOLD_CLIP_KEY: &str = "The Hold key";
+pub const FIELD_COPY_FILE_PATH_KEY: &str = "The Copy file paths key";
+pub const FIELD_COPY_FOLDER_PATH_KEY: &str = "The Copy folder path key";
+pub const FIELD_COPY_FILE_DATA_KEY: &str = "The Copy file contents key";
+pub const FIELD_TEXT_EDITOR: &str = "The text editor";
+pub const FIELD_IMAGE_EDITOR: &str = "The image editor";
+
+/// The Settings dialog's line about the formats Z steps through: their names,
+/// in order.
+pub fn cycle_summary(names: &[&str]) -> String {
+    const SHOWN: usize = 3;
+    match names {
+        [] => "No formats are chosen for Z.".into(),
+        [one] => format!("Z in paste mode steps through: {one}."),
+        _ if names.len() <= SHOWN => {
+            let (last, rest) = names.split_last().unwrap_or((&"", &[]));
+            format!("Z in paste mode steps through: {} and {last}.", rest.join(", "))
+        }
+        _ => format!("Z in paste mode steps through: {} and {} more.", names[..SHOWN].join(", "), names.len() - SHOWN),
+    }
+}
+
+/// The Settings dialog's line about the ignore list.
+pub fn ignore_summary(programs: usize, classes: usize) -> String {
+    let plural = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
+    match (programs, classes) {
+        (0, 0) => "Copies are recorded in every program.".into(),
+        (p, 0) => format!("Copies aren't recorded in {}.", plural(p, "program", "programs")),
+        (0, c) => format!("Copies aren't recorded in {}.", plural(c, "kind of window", "kinds of window")),
+        (p, c) => format!(
+            "Copies aren't recorded in {} and {}.",
+            plural(p, "program", "programs"),
+            plural(c, "kind of window", "kinds of window")
+        ),
+    }
+}
 
 /// The dialog asks before fewer days delete history entries.
 pub fn confirm_history_trim(n: usize, days: u32) -> String {
@@ -663,6 +819,26 @@ mod tests {
         assert!(confirm_history_trim(1, 0).starts_with("Turning the history off deletes 1 entry"));
         assert!(PM_HELP.contains("F: search"));
         assert!(action_menu(true, false).contains("H\tHistory"));
+        assert!(action_menu(true, false).contains("O\tChannel Organizer"));
+        assert!(PM_HELP.contains("H: edit"));
+    }
+
+    #[test]
+    fn m8_strings() {
+        assert_eq!(ignore_summary(0, 0), "Copies are recorded in every program.");
+        assert_eq!(ignore_summary(1, 2), "Copies aren't recorded in 1 program and 2 kinds of window.");
+        assert_eq!(org_channel_label(1, "pit", 1, true), "1 - pit (1 clip), active");
+        assert_eq!(org_clips_label(0, "a&b", 2), "&Clips of channel 0 {a&&b}: 2 clips");
+        assert_eq!(org_position(3, true), "3, fixed");
+        assert!(hold_keys("Ctrl+V", "Default").starts_with("Ctrl+V: paste it \u{00B7} Insert: record it in {Default}"));
+    }
+
+    #[test]
+    fn cycle_summary_names_up_to_three() {
+        assert_eq!(cycle_summary(&[]), "No formats are chosen for Z.");
+        assert_eq!(cycle_summary(&["A"]), "Z in paste mode steps through: A.");
+        assert_eq!(cycle_summary(&["A", "B", "C"]), "Z in paste mode steps through: A, B and C.");
+        assert_eq!(cycle_summary(&["A", "B", "C", "D", "E"]), "Z in paste mode steps through: A, B, C and 2 more.");
     }
 
     #[test]

@@ -21,6 +21,10 @@
 //!   pass through, as with the original's `TT_Console`.
 //! - **Search.** While the search box of search-paste mode is open, every
 //!   key passes through to it, and releasing Ctrl doesn't end paste mode.
+//! - **Win shortcuts** (`win_shortcuts`). Win+C and Win+X are swallowed and
+//!   sent to the app, which copies or cuts with Ctrl+C or Ctrl+X and records
+//!   it. A Ctrl+C or Ctrl+X the user presses passes through, and the app is
+//!   told so it doesn't record that copy.
 //! - **Injected keys** pass through untouched: ours (tagged with `INJECT_TAG`)
 //!   and those of other programs (AutoHotkey, remote tools).
 
@@ -57,6 +61,10 @@ pub const EV_KEY: usize = 2;
 pub const EV_RELEASE: usize = 3;
 /// A key of the open prompt; `lParam` is the virtual-key code.
 pub const EV_PROMPT_KEY: usize = 4;
+/// Win+C or Win+X with `win_shortcuts`; `lParam` is C or X.
+pub const EV_WIN_COPY: usize = 5;
+/// Ctrl+C or Ctrl+X with `win_shortcuts`: not to be recorded.
+pub const EV_NATIVE_COPY: usize = 6;
 
 const MODE_IDLE: u8 = 0;
 const MODE_ACTIVE: u8 = 1;
@@ -71,6 +79,8 @@ static TRIGGER_VK: AtomicU32 = AtomicU32::new(VK_V);
 static PASSTHROUGH: AtomicBool = AtomicBool::new(false);
 /// Off while Clipjump Rust is disabled (tray menu): the trigger passes through.
 static ENABLED: AtomicBool = AtomicBool::new(true);
+/// The `win_shortcuts` setting.
+static WIN_SHORTCUTS: AtomicBool = AtomicBool::new(false);
 static NOTIFY_HWND: AtomicIsize = AtomicIsize::new(0);
 static NOTIFY_MSG: AtomicU32 = AtomicU32::new(0);
 /// `KBDLLHOOKSTRUCT::time` of the last event the hook saw (watchdog).
@@ -158,6 +168,10 @@ pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
 }
 
+pub fn set_win_shortcuts(on: bool) {
+    WIN_SHORTCUTS.store(on, Ordering::Relaxed);
+}
+
 /// The key that opens paste mode with Ctrl (the `trigger` setting).
 pub fn set_trigger(vk: u32) {
     TRIGGER_VK.store(vk, Ordering::Relaxed);
@@ -166,6 +180,9 @@ pub fn set_trigger(vk: u32) {
 pub fn last_event_time() -> u32 {
     LAST_EVENT_TIME.load(Ordering::Relaxed)
 }
+
+const VK_C: u32 = 0x43;
+const VK_X: u32 = 0x58;
 
 /// AltGr sends a fake left Ctrl with this scan code (0x21D).
 const ALTGR_FAKE_CTRL_SCAN: u32 = 0x200;
@@ -222,6 +239,23 @@ fn handle(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                 swallowed_mark(vk);
                 post(EV_PROMPT_KEY, vk as isize);
                 return true;
+            }
+            if (vk == VK_C || vk == VK_X)
+                && WIN_SHORTCUTS.load(Ordering::Relaxed)
+                && ENABLED.load(Ordering::Relaxed)
+                && !down(VK_MENU.0)
+            {
+                let win = down(VK_LWIN.0) || down(VK_RWIN.0);
+                let ctrl = down(VK_CONTROL.0);
+                if win && !ctrl {
+                    swallowed_mark(vk);
+                    post(EV_WIN_COPY, vk as isize);
+                    return true;
+                }
+                if ctrl && !win {
+                    post(EV_NATIVE_COPY, vk as isize);
+                }
+                return false;
             }
             if vk == trigger
                 && ENABLED.load(Ordering::Relaxed)

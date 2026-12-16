@@ -4,7 +4,7 @@ Clipjump Rust is an unofficial Rust port of Clipjump by Avi Aryan (https://githu
 
 It is a clipboard manager for Windows 10 and 11: every copy is kept, and holding Ctrl while tapping V lets you pick which one to paste. It ships as one small exe with no installer and no runtime dependencies.
 
-> **Status: version 0.4.0 (milestones M0–M7).** Text, formatted text, images and files you copy are recorded and kept across restarts, and paste mode (hold Ctrl, tap V to pick a clip) pastes any of them, as copied or in a paste format. Clips can be fixed in place, tagged, moved to the top, exported and pasted several at a time, and kept apart in channels. Action Mode (Ctrl+Shift+A) switches channels and has PitSwap and one-time stop. F in paste mode searches every channel, and the History window keeps every copy of the last 30 days to search and paste again. A settings file, a Settings dialog and the tray menu control it. See [PLAN.md](PLAN.md) for the design and roadmap, and [CHANGELOG.md](CHANGELOG.md) for what changed in each milestone.
+> **Status: version 0.4.0 (milestones M0–M7), with M8 built and being checked.** Text, formatted text, images and files you copy are recorded and kept across restarts, and paste mode (hold Ctrl, tap V to pick a clip) pastes any of them, as copied or in a paste format. Clips can be fixed in place, tagged, moved to the top, exported and pasted several at a time, and kept apart in channels. Action Mode (Ctrl+Shift+A) switches channels and has PitSwap and one-time stop. F in paste mode searches every channel, and the History window keeps every copy of the last 30 days to search and paste again. M8 adds editing clips in Notepad or Paint, hold clip, copying paths and file contents from File Explorer, an ignore-list window and the Channel Organizer. A settings file, a Settings dialog and the tray menu control it. See [PLAN.md](PLAN.md) for the design and roadmap, and [CHANGELOG.md](CHANGELOG.md) for what changed in each milestone.
 
 ## What it does so far
 
@@ -22,18 +22,23 @@ It is a clipboard manager for Windows 10 and 11: every copy is kept, and holding
   - If the clipboard holds something that wasn't recorded (a password from a password manager, an unusual format), paste mode starts on an extra "Clipboard" entry that pastes it unchanged. Its contents are not shown.
   - **Paste formats:** Z changes the format the clip is pasted in, and the preview shows the result. By default Z steps through Common Formats, Trim formatting and Sentence case (`cycle_formats`). Common Formats opens a window when you release Ctrl, where you choose any format, see and edit the result, and chain formats. The formats are Trim formatting, Trim white space, Sentence case, lowercase, UPPERCASE, Numbered list, HTML list, BBCode list, DeHTML, UnHTML and Regex replace. They change text clips only, and a formatted paste is plain text. The format lasts until you change it, or goes back to a default after each paste (`default_format`, `revert_format`).
   - Space fixes the clip at its position: new copies go around it. Q moves the clip to the top. T tags it. S puts it on the clipboard without pasting. E exports it to `Documents\Clipjump Rust export N.txt` (`.png` for an image). Enter pastes it and keeps paste mode open, to paste several clips in a row. F1 lists the keys.
+  - **H edits the clip** in Notepad, or an image clip in Paint (`text_editor`, `image_editor`). Each time you save the file the clip changes, keeping its place, fixed mark and tags. Edited text is plain text. Clips of copied files can't be edited.
   - Up and Down switch to the next and previous channel.
   - **F searches** the clips and tags of every channel: a search box opens where the preview was, and the preview shows the newest match. Every word typed must be in the clip, in any order and case. Up and Down go to older and newer matches, Enter pastes the match, Ctrl+Enter pastes it and keeps searching, Ctrl+F goes back to paste mode on the match, Esc cancels.
   - Ctrl+Shift+V and AltGr+V are left alone, and so is Ctrl+V in programs running as administrator, where Windows doesn't let Clipjump Rust paste (planned for M9).
-- Clipboard changes made by the original Clipjump (`Clipjump.exe`, `Clipjump_x64.exe`) are ignored, so running both doesn't copy its paste-mode browsing into this history. Other programs can be added to that list (`ignore_apps`).
+- **The ignore list:** copies aren't recorded when the program that made them, or the window in front, is on it, and Ctrl+V there pastes as usual. It holds programs (`ignore_apps`) and window classes (`ignore_classes`). Its window (Action Mode L, or "Programs to ignore..." in Settings) can pick a window you click. The original Clipjump (`Clipjump.exe`, `Clipjump_x64.exe`) is on the list from the start, so running both doesn't copy its paste-mode browsing into this history.
+- **Win shortcuts** (`win_shortcuts`, off by default, as the original's option): Win+C and Win+X copy and record; Ctrl+C and Ctrl+X copy without recording.
 - **Channels** keep clips apart: copies go to the active channel, and paste mode opens on it. Channel 0 is "Default"; only it is limited by `max_clips`. A channel whose name starts with `_` is protected: each copy beeps and asks first (Y records it there, N or Esc doesn't, Insert records it in channel 0).
-- **Action Mode** (Ctrl+Shift+A, or the tray menu) is a menu of one-key commands: 0–9 switch channels (the number after the last makes a new channel), P is PitSwap (to the channel named `pit` and back), T is one-time stop (the next copy isn't recorded), D disables or enables, R renames the active channel, E opens Settings, F2 lists the paste-mode keys and Esc closes it. Its key works even while Clipjump Rust is disabled. PitSwap and one-time stop can have keys of their own (`[hotkeys]`).
-- **History.** Every recorded copy also goes into a history, kept for 30 days (`keep_days`); copies to the `pit` channel are never kept there. The History window (tray menu, Action Mode H, or a key of its own) lists them newest first with when they were copied, their size and the program they came from, and filters the list as you type. Space or a middle-click pastes the entry into the window you were in before, Enter or a double-click previews it (whole text with a Find box, or the picture), Ctrl+C copies it, Ctrl+E exports it, Del deletes it; selecting several and pasting joins their text. Column headers sort. Images are kept only with `store_images`.
-- **Tray menu:** Action Mode, History, Settings, Edit settings file, Reload settings, Open data folder, Run at startup, Incognito, Disable, About and Exit. Disable stops recording and leaves Ctrl+V alone, and the icon turns grey, until you choose it again. Incognito keeps recording clips but adds nothing to the history, until you choose it again or exit.
+- **Action Mode** (Ctrl+Shift+A, or the tray menu) is a menu of one-key commands: 0–9 switch channels (the number after the last makes a new channel), P is PitSwap (to the channel named `pit` and back), T is one-time stop (the next copy isn't recorded), D disables or enables, R renames the active channel, E opens Settings, H the History window, O the Channel Organizer, L the ignore list, F2 lists the paste-mode keys and Esc closes it. Its key works even while Clipjump Rust is disabled. PitSwap, one-time stop and the tools below can have keys of their own (`[hotkeys]`).
+  - **B holds a clip:** it copies what is selected without recording it and shows it. Ctrl+V pastes it as usual, Insert records it in the active channel, F2 opens Common Formats on it, Esc closes.
+  - **C, X and F copy from File Explorer** (or the desktop): C the paths of the selected files (a line each), X the path of the open folder, F the contents of the one selected file (an image file as an image, any other file as text).
+- **Channel Organizer** (Action Mode O, the tray menu): the channels on the left, the selected channel's clips on the right in paste-mode order. Add, rename, delete, reorder and activate channels; preview, paste, edit, reorder, move, copy and delete clips. Right-click for menus; the status line lists the keys.
+- **History.** Every recorded copy also goes into a history, kept for 30 days (`keep_days`); copies to the `pit` channel are never kept there. The History window (tray menu, Action Mode H, or a key of its own) lists them newest first with when they were copied, their size and the program they came from, and filters the list as you type. Space or a middle-click pastes the entry into the window you were in before, Enter or a double-click previews it (whole text with a Find box, or the picture), Ctrl+C copies it, Alt+C holds it, Ctrl+H edits it, Ctrl+E exports it, Del deletes it; selecting several and pasting joins their text. Column headers sort. Images are kept only with `store_images`.
+- **Tray menu:** Action Mode, History, Channel Organizer, Settings, Open data folder, Run at startup, Incognito, Disable, About and Exit. Disable stops recording and leaves Ctrl+V alone, and the icon turns grey, until you choose it again. Incognito keeps recording clips but adds nothing to the history, until you choose it again or exit.
 
 ## Settings
 
-Settings are in `clipjump-rs.toml`, next to the data (see below). The first start writes it with a comment explaining every setting. Change them in the Settings dialog (tray menu), or edit the file: Clipjump Rust reloads it a few seconds after you save it. If a value is wrong, a note by the mouse names the line and the settings in effect stay. Saving from the dialog keeps your comments.
+Settings are in `clipjump-rs.toml`, next to the data (see below). The first start writes it with a comment explaining every setting. Every setting is in the Settings dialog (tray menu). You can also edit the file: Clipjump Rust reloads it a few seconds after you save it. If a value is wrong, a note by the mouse names the line and the settings in effect stay. Saving from the dialog keeps your comments.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -41,21 +46,30 @@ Settings are in `clipjump-rs.toml`, next to the data (see below). The first star
 | `store_duplicates` | `false` | Record a copy that is identical to the newest clip. |
 | `copy_toast` | `true` | Show "Transferred to Clipjump Rust" after each copy. |
 | `copy_beep` | `false` | Play a short tone (1500 Hz, 150 ms, as in the original) after each copy. It plays even when Windows has no sound scheme. |
-| `ignore_apps` | the original Clipjump | Programs whose copies are never recorded, by exe name, such as `"KeePass.exe"`. |
-| `[paste_mode]` `trigger` | `"Ctrl+V"` | Ctrl and the key that opens paste mode: a letter, a digit, F1–F24 or Insert, but not a paste-mode key (C, X, A, Z, Q, S, E, T, F1, 1–9). With another key, Ctrl+V pastes as usual. |
+| `ignore_apps` | the original Clipjump | Programs whose copies are never recorded, by exe name, such as `"KeePass.exe"`: the program that copies, or the one in front. Ctrl+V pastes as usual in them. |
+| `ignore_classes` | `[]` | The same for windows of these classes, such as `"Notepad"`. |
+| `win_shortcuts` | `false` | Win+C and Win+X copy and record; Ctrl+C and Ctrl+X copy without recording. Win+C and Win+X then no longer reach Windows. |
+| `[paste_mode]` `trigger` | `"Ctrl+V"` | Ctrl and the key that opens paste mode: a letter, a digit, F1–F24 or Insert, but not a paste-mode key (C, X, A, Z, Q, S, E, T, F, H, F1, 1–9). With another key, Ctrl+V pastes as usual. |
 | `preserve_position` | `true` | Start on the clip pasted last, until something new is copied. |
 | `preview_anchor` | `"mouse"` | Where the preview appears: `"mouse"`, `"caret"` (below the text cursor, or by the mouse where there is none) or `"fixed"` (at `preview_x`, `preview_y`, in screen pixels). |
 | `preview_delay_ms` | `0` | Milliseconds to wait before showing the preview. |
 | `default_format` | `"none"` | The paste format paste mode starts with: `"none"` (paste as copied) or a format name such as `"sentence_case"`. |
 | `revert_format` | `false` | Go back to `default_format` after each paste. Otherwise a format chosen with Z lasts until you change it. |
-| `cycle_formats` | `["common", "trim_formatting", "sentence_case"]` | The formats Z steps through after "none". The names: `common`, `trim_formatting`, `trim_whitespace`, `sentence_case`, `lowercase`, `uppercase`, `numbered_list`, `html_list`, `bbcode_list`, `dehtml`, `unhtml`. Regex replace is only in Common Formats, because it needs a search text. |
-| `[hotkeys]` `action_mode` | `"Ctrl+Shift+A"` | The key that opens Action Mode in any program. Hotkeys are Ctrl, Alt, Shift or Win (at least one of Ctrl, Alt and Win) and a letter, a digit, F1–F24 or Insert; `""` means none. They can't be Ctrl+C, Ctrl+X or the trigger. A key that another program has (the original Clipjump has Ctrl+Shift+A) gives a note. |
+| `cycle_formats` | `["common", "trim_formatting", "sentence_case"]` | The formats Z steps through after "none" ("Formats for Z..." in the Settings dialog). The names: `common`, `trim_formatting`, `trim_whitespace`, `sentence_case`, `lowercase`, `uppercase`, `numbered_list`, `html_list`, `bbcode_list`, `dehtml`, `unhtml`. Regex replace is only in Common Formats, because it needs a search text. |
+| `[hotkeys]` `action_mode` | `"Ctrl+Shift+A"` | The key that opens Action Mode in any program. Hotkeys are Ctrl, Alt, Shift or Win (at least one of Ctrl, Alt and Win) and a letter, a digit, F1–F24 or Insert; `""` means none. They can't be Ctrl+C, Ctrl+X or the trigger, nor Win+C or Win+X with `win_shortcuts`. A key that another program has (the original Clipjump has Ctrl+Shift+A) gives a note. |
 | `pitswap` | `""` | A key for PitSwap, such as `"Ctrl+Alt+P"`. |
 | `one_time_stop` | `""` | A key for one-time stop. |
 | `history` | `""` | A key for the History window. |
+| `organizer` | `""` | A key for the Channel Organizer. |
+| `hold_clip` | `""` | A key for hold clip. |
+| `copy_file_path` | `""` | A key that copies the paths of the files selected in File Explorer. |
+| `copy_folder_path` | `""` | A key that copies the path of the folder open in File Explorer. |
+| `copy_file_data` | `""` | A key that copies the contents of the file selected in File Explorer. |
 | `[history]` `keep_days` | `30` | Days to keep each copy in the history. 0 = no history: nothing is added, and what is there is deleted. |
 | `store_images` | `false` | Keep copied images in the history too, at preview size (up to 960 × 720). |
 | `close_after_paste` | `true` | Close the History window after pasting from it. |
+| `[edit]` `text_editor` | `"notepad.exe"` | The program H opens a text clip in: a program name or a full path. |
+| `image_editor` | `"mspaint.exe"` | The program H opens an image clip in. |
 | `[startup]` `run_at_login` | `false` | Start Clipjump Rust when you log on to Windows (the tray menu's Run at startup). |
 
 ## Running
@@ -106,6 +120,7 @@ Measured at M0 (2026-12-14) with Rust 1.100.1, MSVC 14.44 (VS 2022 Build Tools),
 | `clipjump-rs.exe` at M5 (adds the paste formats with `regex-lite`, the Common Formats and Tags windows, fixed clips, multi-paste and export) | **752.0 KB** (770,048 B) |
 | `clipjump-rs.exe` at M6 (adds channels, the channel and rename windows, Action Mode, PitSwap, one-time stop and global hotkeys) | **796.0 KB** (815,104 B) |
 | `clipjump-rs.exe` at M7 (adds the history, the History and preview windows, search-paste mode and incognito) | **854.0 KB** (874,496 B) |
+| `clipjump-rs.exe` at M8 (adds editing clips, hold clip, copying from File Explorer, the ignore-list window, the Channel Organizer and Win shortcuts) | **940.0 KB** (962,560 B) |
 | M1 with `--features bundled-sqlite` | 1,470.5 KB (1,505,792 B) |
 | Probe baseline: an empty program with std and the static CRT | 201.0 KB (205,824 B) |
 | Probe + SQLite through Windows' `winsqlite3.dll` (`LoadLibraryExW`, a 20-function table, a small insert/select workload) | +12.0 KB |

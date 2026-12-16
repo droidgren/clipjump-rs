@@ -53,6 +53,10 @@ pub struct Header {
     pub owner_pid: Option<u32>,
     /// File name only, such as `notepad.exe`.
     pub owner_exe: Option<String>,
+    /// The window in front when the change was read: its program's exe file
+    /// name and its window class (the ignore list, PLAN.md §1.11).
+    pub window_exe: Option<String>,
+    pub window_class: Option<String>,
     /// All formats on the clipboard, in clipboard order.
     pub formats: Vec<u32>,
     /// `ExcludeClipboardContentFromMonitorProcessing` or `Clipboard Viewer Ignore` is present.
@@ -70,9 +74,13 @@ pub struct Ctx<'a> {
     pub our_pid: u32,
     /// The sequence number of the last change we handled, or 0.
     pub last_seq: u32,
-    /// Clipboard owners whose changes are never recorded, by exe file name
-    /// (case-insensitive): the `ignore_apps` setting.
+    /// Programs whose copies are never recorded, by exe file name
+    /// (case-insensitive): the `ignore_apps` setting. Matched against the
+    /// clipboard owner and the window in front.
     pub ignore_exes: &'a [String],
+    /// Window classes in front of which copies aren't recorded
+    /// (case-insensitive): the `ignore_classes` setting.
+    pub ignore_classes: &'a [String],
 }
 
 /// Why a change wasn't recorded.
@@ -85,6 +93,8 @@ pub enum Skip {
     /// The source app asked clipboard tools not to record it (password managers).
     Excluded,
     IgnoredApp(String),
+    /// The window in front has a window class on the ignore list.
+    IgnoredWindow(String),
     /// The clipboard was emptied.
     Empty,
     /// No text, files or image.
@@ -117,10 +127,14 @@ pub fn check_header(h: &Header, ctx: &Ctx) -> Result<Wanted, Skip> {
     if h.exclude_marker || h.can_include_in_history == Some(0) {
         return Err(Skip::Excluded);
     }
-    if let Some(exe) = &h.owner_exe
-        && ctx.ignore_exes.iter().any(|i| i.eq_ignore_ascii_case(exe))
-    {
+    let ignored = |exe: &String| ctx.ignore_exes.iter().any(|i| i.eq_ignore_ascii_case(exe));
+    if let Some(exe) = h.owner_exe.iter().chain(&h.window_exe).find(|e| ignored(e)) {
         return Err(Skip::IgnoredApp(exe.clone()));
+    }
+    if let Some(class) = &h.window_class
+        && ctx.ignore_classes.iter().any(|c| c.eq_ignore_ascii_case(class))
+    {
+        return Err(Skip::IgnoredWindow(class.clone()));
     }
     if h.formats.is_empty() {
         return Err(Skip::Empty);
@@ -228,6 +242,70 @@ fn build_files(h: &Header, hdrop: Vec<u8>, now_utc_ms: i64) -> Result<NewClip, S
         thumb: None,
         source_exe: h.owner_exe.clone(),
     })
+}
+
+/// A text clip made from `text` alone, without formatting (an edited clip).
+pub fn text_clip(text: &str, now_utc_ms: i64) -> NewClip {
+    NewClip {
+        created_utc: now_utc_ms,
+        kind: Kind::Text,
+        size: (text.encode_utf16().count() as u64 + 1) * 2,
+        preview: text.chars().take(PREVIEW_CHARS).collect(),
+        hash: text_hash(text),
+        text: Some(text.to_string()),
+        formats: Vec::new(),
+        thumb: None,
+        source_exe: None,
+    }
+}
+
+/// Why a file's bytes aren't text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotText {
+    /// It has NUL bytes, as binary files do (and UTF-16 without a BOM).
+    Binary,
+    /// Not UTF-8 and without a BOM: the caller tries the ANSI code page.
+    Unknown,
+}
+
+/// The text of a text file: UTF-8 (with or without a BOM) or UTF-16 with a
+/// BOM. Line ends are kept as they are.
+pub fn file_text(bytes: &[u8]) -> Result<String, NotText> {
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8(rest.to_vec()).map_err(|_| NotText::Unknown).and_then(no_nul);
+    }
+    let utf16 = |rest: &[u8], le: bool| {
+        let units: Vec<u16> = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| if le { u16::from_le_bytes(c) } else { u16::from_be_bytes(c) })
+            .collect();
+        String::from_utf16(&units).map_err(|_| NotText::Binary).and_then(no_nul)
+    };
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return utf16(rest, true);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        return utf16(rest, false);
+    }
+    if bytes.contains(&0) {
+        return Err(NotText::Binary);
+    }
+    String::from_utf8(bytes.to_vec()).map_err(|_| NotText::Unknown)
+}
+
+fn no_nul(s: String) -> Result<String, NotText> {
+    if s.contains('\0') { Err(NotText::Binary) } else { Ok(s) }
+}
+
+/// File extensions that Copy file data reads as an image (WIC decodes them).
+pub const IMAGE_EXTENSIONS: [&str; 9] = ["png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff", "ico", "jxr"];
+
+/// True if `path` ends with one of `IMAGE_EXTENSIONS`.
+pub fn is_image_file(path: &str) -> bool {
+    let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    name.rsplit_once('.').is_some_and(|(_, ext)| IMAGE_EXTENSIONS.iter().any(|e| e.eq_ignore_ascii_case(ext)))
 }
 
 /// A decoded clipboard image, ready to store.
@@ -420,7 +498,7 @@ pub(crate) mod tests {
     }
 
     fn ctx() -> Ctx<'static> {
-        Ctx { own_seq: 0, our_pid: ME, last_seq: 0, ignore_exes: default_ignore() }
+        Ctx { own_seq: 0, our_pid: ME, last_seq: 0, ignore_exes: default_ignore(), ignore_classes: &[] }
     }
 
     fn header(formats: &[u32]) -> Header {
@@ -503,6 +581,41 @@ pub(crate) mod tests {
         assert_eq!(check_header(&h, &ctx()), Err(Skip::IgnoredApp("CLIPJUMP_X64.EXE".into())));
         let h = Header { owner_exe: Some("clipjump-rs.exe".into()), ..header(&[CF_UNICODETEXT]) };
         assert!(check_header(&h, &ctx()).is_ok());
+    }
+
+    #[test]
+    fn ignored_window_in_front() {
+        let classes = ["Notepad".to_string()];
+        let apps = ["keepass.exe".to_string()];
+        let c = Ctx { ignore_exes: &apps, ignore_classes: &classes, ..ctx() };
+        // The program in front, though another one owns the clipboard.
+        let h = Header { window_exe: Some("KeePass.exe".into()), ..header(&[CF_UNICODETEXT]) };
+        assert_eq!(check_header(&h, &c), Err(Skip::IgnoredApp("KeePass.exe".into())));
+        let h = Header { window_class: Some("notepad".into()), ..header(&[CF_UNICODETEXT]) };
+        assert_eq!(check_header(&h, &c), Err(Skip::IgnoredWindow("notepad".into())));
+        let h = Header { window_class: Some("Notepad++".into()), ..header(&[CF_UNICODETEXT]) };
+        assert!(check_header(&h, &c).is_ok());
+    }
+
+    #[test]
+    fn text_clip_and_file_text() {
+        let c = text_clip("a\r\nb", 5);
+        assert_eq!((c.kind, c.size, c.preview.as_str(), c.created_utc), (Kind::Text, 10, "a\r\nb", 5));
+        assert_eq!(c.hash, text_hash("a\r\nb"));
+        assert!(c.formats.is_empty());
+
+        assert_eq!(file_text(b"plain \xc3\xa9"), Ok("plain \u{e9}".into()));
+        assert_eq!(file_text(b"\xEF\xBB\xBFbom"), Ok("bom".into()));
+        assert_eq!(file_text(&[0xFF, 0xFE, b'h', 0, b'i', 0]), Ok("hi".into()));
+        assert_eq!(file_text(&[0xFE, 0xFF, 0, b'h', 0, b'i']), Ok("hi".into()));
+        assert_eq!(file_text(b"bin\0ary"), Err(NotText::Binary));
+        assert_eq!(file_text(b"caf\xe9"), Err(NotText::Unknown));
+        assert_eq!(file_text(b""), Ok(String::new()));
+
+        assert!(is_image_file("C:\\x\\Photo.JPG"));
+        assert!(is_image_file("a.png"));
+        assert!(!is_image_file("C:\\x.png\\notes.txt"));
+        assert!(!is_image_file("C:\\png"));
     }
 
     #[test]

@@ -90,6 +90,11 @@ impl Hotkey {
     pub fn is_ctrl_plus(self, vk: u32) -> bool {
         self.mods == MOD_CONTROL && self.vk == vk
     }
+
+    /// True for Win and `vk` without other modifiers.
+    pub fn is_win_plus(self, vk: u32) -> bool {
+        self.mods == MOD_WIN && self.vk == vk
+    }
 }
 
 impl std::fmt::Display for Hotkey {
