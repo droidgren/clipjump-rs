@@ -1,8 +1,12 @@
 # Changelog
 
-All notable changes to Clipjump Rust are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version 0.1.0 is the first; it covers milestones M0–M4. Version 0.2.0 adds M5 (see [PLAN.md](PLAN.md) §9).
+All notable changes to Clipjump Rust are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version 0.1.0 is the first; it covers milestones M0–M4. Version 0.2.0 adds M5, and 0.3.0 adds M6 (see [PLAN.md](PLAN.md) §9).
 
 ## [Unreleased]
+
+## [0.3.0] - 2026-12-16
+
+Channels: Up and Down in paste mode, move, copy and delete all, protected channels, PitSwap and one-time stop, with Action Mode and global hotkeys. Built in milestone M6.
 
 ### M6: channels and Action Mode (2026-12-16)
 
