@@ -1,8 +1,12 @@
 # Changelog
 
-All notable changes to Clipjump Rust are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version 0.1.0 is the first; it covers milestones M0–M4. Version 0.2.0 adds M5, and 0.3.0 adds M6 (see [PLAN.md](PLAN.md) §9).
+All notable changes to Clipjump Rust are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version 0.1.0 is the first; it covers milestones M0–M4. Version 0.2.0 adds M5, 0.3.0 adds M6, and 0.4.0 adds M7 (see [PLAN.md](PLAN.md) §9).
 
 ## [Unreleased]
+
+## [0.4.0] - 2026-12-16
+
+History and search: every copy is kept in a history for 30 days, with a History window to search, preview and paste it again, and F in paste mode searches the clips of every channel. Built in milestone M7.
 
 ### M7: history and search-paste mode (2026-12-16)
 
