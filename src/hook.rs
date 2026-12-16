@@ -15,6 +15,10 @@
 //! - **Release.** When the last Ctrl key goes up, paste mode ends. Modifier
 //!   events are never swallowed, and a key-up is swallowed only if its key-down
 //!   was, so nothing is left stuck down in the target app.
+//! - **Prompts.** While the app shows a prompt that waits for a key (Action
+//!   Mode, Delete all, a protected channel), the keys it lists are swallowed
+//!   and sent to the app when pressed without Ctrl, Alt or Win. Other keys
+//!   pass through, as with the original's `TT_Console`.
 //! - **Injected keys** pass through untouched: ours (tagged with `INJECT_TAG`)
 //!   and those of other programs (AutoHotkey, remote tools).
 
@@ -49,6 +53,8 @@ pub const EV_TRIGGER: usize = 1;
 pub const EV_KEY: usize = 2;
 /// `lParam` is 1 if Shift was down.
 pub const EV_RELEASE: usize = 3;
+/// A key of the open prompt; `lParam` is the virtual-key code.
+pub const EV_PROMPT_KEY: usize = 4;
 
 const MODE_IDLE: u8 = 0;
 const MODE_ACTIVE: u8 = 1;
@@ -68,6 +74,8 @@ static NOTIFY_MSG: AtomicU32 = AtomicU32::new(0);
 static LAST_EVENT_TIME: AtomicU32 = AtomicU32::new(0);
 /// Keys whose key-down was swallowed, so their key-up is swallowed too.
 static SWALLOWED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// The keys the open prompt waits for; all clear when there is none.
+static PROMPT_KEYS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 fn swallowed_mark(vk: u32) {
     SWALLOWED[(vk as usize >> 6) & 3].fetch_or(1 << (vk & 63), Ordering::Relaxed);
@@ -77,6 +85,26 @@ fn swallowed_mark(vk: u32) {
 fn swallowed_take(vk: u32) -> bool {
     let bit = 1u64 << (vk & 63);
     SWALLOWED[(vk as usize >> 6) & 3].fetch_and(!bit, Ordering::Relaxed) & bit != 0
+}
+
+fn is_prompt_key(vk: u32) -> bool {
+    PROMPT_KEYS[(vk as usize >> 6) & 3].load(Ordering::Relaxed) & (1 << (vk & 63)) != 0
+}
+
+/// A prompt is open: these keys are swallowed and sent to the app
+/// (`EV_PROMPT_KEY`) until `clear_prompt`.
+pub fn set_prompt(keys: &[u32]) {
+    let mut mask = [0u64; 4];
+    for &vk in keys {
+        mask[(vk as usize >> 6) & 3] |= 1 << (vk & 63);
+    }
+    for (slot, bits) in PROMPT_KEYS.iter().zip(mask) {
+        slot.store(bits, Ordering::Relaxed);
+    }
+}
+
+pub fn clear_prompt() {
+    set_prompt(&[]);
 }
 
 fn down(vk: u16) -> bool {
@@ -172,6 +200,11 @@ fn handle(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
                     return true;
                 }
                 return false;
+            }
+            if is_prompt_key(vk) && !down(VK_CONTROL.0) && !down(VK_MENU.0) && !down(VK_LWIN.0) && !down(VK_RWIN.0) {
+                swallowed_mark(vk);
+                post(EV_PROMPT_KEY, vk as isize);
+                return true;
             }
             if vk == trigger
                 && ENABLED.load(Ordering::Relaxed)
@@ -298,5 +331,16 @@ mod tests {
         swallowed_mark(0x42);
         assert!(swallowed_take(0x42));
         assert!(swallowed_take(0x41));
+    }
+
+    #[test]
+    fn prompt_keys() {
+        set_prompt(&[0x59, 0x4E, 0x1B, 0x2D, 0x70]);
+        for vk in [0x59, 0x4E, 0x1B, 0x2D, 0x70] {
+            assert!(is_prompt_key(vk), "{vk:#x}");
+        }
+        assert!(!is_prompt_key(0x41));
+        clear_prompt();
+        assert!(!is_prompt_key(0x59));
     }
 }

@@ -17,7 +17,7 @@ use std::time::SystemTime;
 use toml_edit::{Array, Document, DocumentMut, Item, Table, Value};
 
 use crate::formats::{self, Format};
-use crate::hotkey::Trigger;
+use crate::hotkey::{self, Hotkey, Trigger};
 use crate::pastemode;
 
 /// Where the paste-mode preview appears.
@@ -67,6 +67,13 @@ pub struct Settings {
     pub revert_format: bool,
     /// The formats Z steps through, after "none".
     pub cycle_formats: Vec<Format>,
+    // [hotkeys]
+    /// Opens Action Mode.
+    pub action_mode_key: Option<Hotkey>,
+    /// Switches to the "pit" channel and back.
+    pub pitswap_key: Option<Hotkey>,
+    /// Don't record the next copy.
+    pub one_time_stop_key: Option<Hotkey>,
     // [startup]
     pub run_at_login: bool,
 }
@@ -91,8 +98,20 @@ impl Default for Settings {
             revert_format: false,
             // The original's format plugins, in its order.
             cycle_formats: vec![Format::Common, Format::TrimFormatting, Format::SentenceCase],
+            // As in the original: only Action Mode has a hotkey.
+            action_mode_key: Some(Hotkey { mods: hotkey::MOD_CONTROL | hotkey::MOD_SHIFT, vk: 0x41 }),
+            pitswap_key: None,
+            one_time_stop_key: None,
             run_at_login: false,
         }
+    }
+}
+
+impl Settings {
+    /// No hotkeys at all: what a clashing hotkey falls back to when its
+    /// default clashes too.
+    fn none_keys() -> Settings {
+        Settings { action_mode_key: None, pitswap_key: None, one_time_stop_key: None, ..Settings::default() }
     }
 }
 
@@ -148,6 +167,17 @@ revert_format = false
 # "unhtml".
 cycle_formats = ["common", "trim_formatting", "sentence_case"]
 
+[hotkeys]
+# Keys that work in any program: Ctrl, Alt, Shift or Win (at least one of
+# Ctrl, Alt and Win) and a letter, a digit, F1 to F24 or Insert, such as
+# "Ctrl+Shift+A". "" = no key.
+# Action Mode: a menu of one-key commands (channels, PitSwap, one-time stop).
+action_mode = "Ctrl+Shift+A"
+# PitSwap: switch to the channel named "pit", and back.
+pitswap = ""
+# One-time stop: don't record the next copy.
+one_time_stop = ""
+
 [startup]
 # Start Clipjump Rust when you log on to Windows.
 run_at_login = false
@@ -192,7 +222,7 @@ struct Field {
     write: fn(&Settings) -> Value,
 }
 
-const SECTIONS: [&str; 3] = ["capture", "paste_mode", "startup"];
+const SECTIONS: [&str; 4] = ["capture", "paste_mode", "hotkeys", "startup"];
 
 const FIELDS: &[Field] = &[
     Field {
@@ -307,6 +337,24 @@ const FIELDS: &[Field] = &[
         write: |s| Value::Array(s.cycle_formats.iter().map(|f| f.id()).collect::<Array>()),
     },
     Field {
+        section: "hotkeys",
+        key: "action_mode",
+        read: |s, i| check_hotkey(string(i)?).map(|v| s.action_mode_key = v),
+        write: |s| Value::from(hotkey::hotkey_text(s.action_mode_key)),
+    },
+    Field {
+        section: "hotkeys",
+        key: "pitswap",
+        read: |s, i| check_hotkey(string(i)?).map(|v| s.pitswap_key = v),
+        write: |s| Value::from(hotkey::hotkey_text(s.pitswap_key)),
+    },
+    Field {
+        section: "hotkeys",
+        key: "one_time_stop",
+        read: |s, i| check_hotkey(string(i)?).map(|v| s.one_time_stop_key = v),
+        write: |s| Value::from(hotkey::hotkey_text(s.one_time_stop_key)),
+    },
+    Field {
         section: "startup",
         key: "run_at_login",
         read: |s, i| boolean(i).map(|v| s.run_at_login = v),
@@ -363,6 +411,46 @@ pub fn check_trigger(s: &str) -> Result<Trigger, String> {
     Ok(t)
 }
 
+/// A hotkey that parses and isn't copy or cut, which Clipjump Rust records.
+pub fn check_hotkey(s: &str) -> Result<Option<Hotkey>, String> {
+    let h = Hotkey::parse(s)?;
+    if let Some(h) = h
+        && (h.is_ctrl_plus(0x43) || h.is_ctrl_plus(0x58))
+    {
+        return Err(format!("can't be {h}: that is how programs copy and cut"));
+    }
+    Ok(h)
+}
+
+/// The `[hotkeys]` keys with their values, in file order.
+pub fn hotkeys(s: &Settings) -> [(&'static str, Option<Hotkey>); 3] {
+    [("action_mode", s.action_mode_key), ("pitswap", s.pitswap_key), ("one_time_stop", s.one_time_stop_key)]
+}
+
+/// The first hotkey that clashes with the trigger or with an earlier hotkey:
+/// its key name and the end of a sentence that starts with it.
+pub fn hotkey_clash(s: &Settings) -> Option<(&'static str, String)> {
+    let keys = hotkeys(s);
+    for (i, &(name, h)) in keys.iter().enumerate() {
+        let Some(h) = h else { continue };
+        if h.is_ctrl_plus(s.trigger.vk) {
+            return Some((name, format!("can't be {h}: that opens paste mode (trigger)")));
+        }
+        if let Some((other, _)) = keys[..i].iter().find(|(_, o)| *o == Some(h)) {
+            return Some((name, format!("can't be {h}: {other} has it already")));
+        }
+    }
+    None
+}
+
+fn clear_hotkey(s: &mut Settings, name: &str, base: &Settings) {
+    match name {
+        "action_mode" => s.action_mode_key = base.action_mode_key,
+        "pitswap" => s.pitswap_key = base.pitswap_key,
+        _ => s.one_time_stop_key = base.one_time_stop_key,
+    }
+}
+
 /// True for the keys paste mode reacts to (other than the trigger).
 pub fn is_paste_mode_key(vk: u32) -> bool {
     pastemode::key_for_vk(vk, 0).is_some()
@@ -391,6 +479,7 @@ pub fn parse(text: &str, base: &Settings) -> Loaded {
     };
     out.parsed = true;
     let at = |span: Option<std::ops::Range<usize>>| span.map(|s| line_of(text, s.start));
+    let mut lines: Vec<(&str, Option<usize>)> = Vec::new();
     let root = doc.as_table();
     for (name, item) in root.iter() {
         let line = at(root.key(name).and_then(|k| k.span()).or_else(|| item.span()));
@@ -408,10 +497,22 @@ pub fn parse(text: &str, base: &Settings) -> Loaded {
                 out.warnings.push(Problem { line, message: format!("unknown setting {key:?} in [{name}] is ignored") });
                 continue;
             };
+            let line = at(value.span()).or(line);
+            lines.push((field.key, line));
             if let Err(e) = (field.read)(&mut out.settings, value) {
-                let line = at(value.span()).or(line);
                 out.errors.push(Problem { line, message: format!("{key} {e}") });
             }
+        }
+    }
+    // A hotkey that clashes gets the base value back, or none if that
+    // clashes too. Each hotkey changes at most twice, so this ends.
+    for _ in 0..2 * hotkeys(base).len() {
+        let Some((name, e)) = hotkey_clash(&out.settings) else { break };
+        let line = lines.iter().find(|(k, _)| *k == name).and_then(|&(_, l)| l);
+        out.errors.push(Problem { line, message: format!("{name} {e}") });
+        clear_hotkey(&mut out.settings, name, base);
+        if hotkey_clash(&out.settings).is_some_and(|(n, _)| n == name) {
+            clear_hotkey(&mut out.settings, name, &Settings::none_keys());
         }
     }
     out.errors.sort_by_key(|p| p.line);
@@ -546,6 +647,10 @@ preview_y = 40
 default_format = "Sentence_Case"
 revert_format = true
 cycle_formats = ["uppercase", "common"]
+[hotkeys]
+action_mode = "Alt+F2"
+pitswap = "ctrl+alt+p"
+one_time_stop = "Win+Shift+O"
 [startup]
 run_at_login = true
 "#;
@@ -569,6 +674,9 @@ run_at_login = true
                 default_format: Some(Format::SentenceCase),
                 revert_format: true,
                 cycle_formats: vec![Format::Uppercase, Format::Common],
+                action_mode_key: Some(Hotkey { mods: hotkey::MOD_ALT, vk: 0x71 }),
+                pitswap_key: Some(Hotkey { mods: hotkey::MOD_CONTROL | hotkey::MOD_ALT, vk: 0x50 }),
+                one_time_stop_key: Some(Hotkey { mods: hotkey::MOD_WIN | hotkey::MOD_SHIFT, vk: 0x4F }),
                 run_at_login: true,
             }
         );
@@ -623,6 +731,56 @@ run_at_login = true
         // Inline tables are tables too.
         assert_eq!(load("capture = { max_clips = 3 }").settings.max_clips, 3);
         assert_eq!(load("[paste_mode]\ntrigger = \"Ctrl+0\"").settings.trigger.vk, 0x30);
+    }
+
+    #[test]
+    fn hotkey_checks_and_clashes() {
+        let l = load("[hotkeys]\naction_mode = \"\"\npitswap = \"Ctrl+Alt+P\"\n");
+        assert_eq!(l.errors, []);
+        assert_eq!(
+            (l.settings.action_mode_key, l.settings.pitswap_key.map(|h| h.to_string())),
+            (None, Some("Ctrl+Alt+P".into()))
+        );
+        let err = |t: &str| load(t).errors.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            err("[hotkeys]\npitswap = \"Shift+P\""),
+            ["line 2: pitswap must have Ctrl, Alt or Win in it, such as \"Ctrl+Shift+A\""]
+        );
+        assert_eq!(
+            err("[hotkeys]\none_time_stop = \"Ctrl+C\""),
+            ["line 2: one_time_stop can't be Ctrl+C: that is how programs copy and cut"]
+        );
+        assert_eq!(err("[hotkeys]\npitswap = 5"), ["line 2: pitswap must be text in quotes"]);
+        // The same key twice: the later one is wrong, and gets its default (none).
+        let l = load("[hotkeys]\npitswap = \"Ctrl+Shift+A\"\n");
+        assert_eq!(
+            l.errors.iter().map(|p| p.to_string()).collect::<Vec<_>>(),
+            ["line 2: pitswap can't be Ctrl+Shift+A: action_mode has it already"]
+        );
+        assert_eq!(l.settings.pitswap_key, None);
+        assert!(l.settings.action_mode_key.is_some());
+        // The trigger with Ctrl alone opens paste mode.
+        let l = load("[paste_mode]\ntrigger = \"Ctrl+B\"\n[hotkeys]\naction_mode = \"Ctrl+B\"\n");
+        assert_eq!(
+            l.errors.iter().map(|p| p.to_string()).collect::<Vec<_>>(),
+            ["line 4: action_mode can't be Ctrl+B: that opens paste mode (trigger)"]
+        );
+        assert_eq!(l.settings.action_mode_key, Settings::default().action_mode_key);
+        // A clash with the default as well leaves no key.
+        let l = load(
+            "[paste_mode]\ntrigger = \"Ctrl+B\"\n[hotkeys]\naction_mode = \"Ctrl+B\"\npitswap = \"Ctrl+Shift+A\"\n",
+        );
+        assert_eq!(l.errors.len(), 2, "{:?}", l.errors);
+        assert_eq!(
+            (l.settings.action_mode_key.map(|h| h.to_string()), l.settings.pitswap_key),
+            (Some("Ctrl+Shift+A".into()), None)
+        );
+        assert_eq!(hotkey_clash(&l.settings), None);
+        // Saving writes "" for none, and reads back.
+        let s = Settings { action_mode_key: None, ..Settings::default() };
+        let out = save(DEFAULT_FILE, &s).unwrap();
+        assert!(out.contains("\naction_mode = \"\"\n"), "{out}");
+        assert_eq!(load(&out).settings, s);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Clipjump Rust — Plan
 
-Status: plan approved 2026-12-14 (decisions in §10). M0 (toolchain and skeleton) done 2026-12-14. M1 (capture text and persist) built 2026-12-14. M2 (paste mode, text) built 2026-12-15; its release exe passed the Windows Sandbox check (M0 #13), and the M2 manual checks were run, which led to one fix (an OLE-emptied clipboard counts as empty). Paste mode in administrator windows moved to M9 (decision 13). M3 (images, files, rich text) built 2026-12-15; its clipboard tests and a scripted capture run passed in Windows Sandbox. The manual checks are in progress: tests 10 and 11 (Word formatting) led to changes in decision 14 and are to be rerun. M4 (settings and tray) built 2026-12-15; the settings choices are decision 15. Its manual checks passed 2026-12-15 after one fix (`copy_beep` plays the original's tone, which needs no Windows sound scheme), and the version became 0.1.0. M5 (paste formats and the rest of paste mode) built 2026-12-15; the choices made while building it are decision 16. Its manual checks passed 2026-12-16, and the version became 0.2.0.
+Status: plan approved 2026-12-14 (decisions in §10). M0 (toolchain and skeleton) done 2026-12-14. M1 (capture text and persist) built 2026-12-14. M2 (paste mode, text) built 2026-12-15; its release exe passed the Windows Sandbox check (M0 #13), and the M2 manual checks were run, which led to one fix (an OLE-emptied clipboard counts as empty). Paste mode in administrator windows moved to M9 (decision 13). M3 (images, files, rich text) built 2026-12-15; its clipboard tests and a scripted capture run passed in Windows Sandbox. The manual checks are in progress: tests 10 and 11 (Word formatting) led to changes in decision 14 and are to be rerun. M4 (settings and tray) built 2026-12-15; the settings choices are decision 15. Its manual checks passed 2026-12-15 after one fix (`copy_beep` plays the original's tone, which needs no Windows sound scheme), and the version became 0.1.0. M5 (paste formats and the rest of paste mode) built 2026-12-15; the choices made while building it are decision 16. Its manual checks passed 2026-12-16, and the version became 0.2.0. M6 (channels, Action Mode, PitSwap and one-time stop) built 2026-12-16; the choices made while building it are decision 17.
 
 **Sources read**
 - `aviaryan/Clipjump` at `6777987` (2016-04-22, v12.5). This is the original. Paths below without a prefix refer to this repo.
@@ -608,7 +608,7 @@ The settings file is our own design, not a copy of Clipjump's `settings.ini`.
 - **Saving from the dialog** keeps the user's comments and key order: only values that changed are rewritten, each keeping the comment after it.
 - **Style:** sections by feature, snake_case keys, real booleans and enums, readable hotkeys (`"Ctrl+Shift+A"`) instead of AHK symbols.
 
-The keys as of M5 (the file the app writes explains each one):
+The keys as of M6 (the file the app writes explains each one):
 
 ```toml
 [capture]
@@ -629,11 +629,16 @@ default_format = "none"   # or a format name such as "sentence_case"
 revert_format = false     # back to default_format after each paste
 cycle_formats = ["common", "trim_formatting", "sentence_case"]  # what Z steps through after "none"
 
+[hotkeys]                 # work in any program; "" = no key
+action_mode = "Ctrl+Shift+A"
+pitswap = ""              # e.g. "Ctrl+Alt+P"
+one_time_stop = ""
+
 [startup]
 run_at_login = false
 ```
 
-Later milestones add keys: `[hotkeys]` such as `action_mode = "Ctrl+Shift+A"` (v0.3), and window classes for the ignore list (v0.5).
+Later milestones add keys: history retention (v0.4) and window classes for the ignore list (v0.5).
 
 ---
 
@@ -771,3 +776,15 @@ All open questions are answered. Kept here so the reasons stay with the plan.
     - **Tags** are words separated by spaces; extra spaces are removed. An empty field removes them. Tags are never written to the log.
     - **The trigger can't be Ctrl+Z, Q, S, E, T or F1** any more, since these are paste-mode keys.
     - **`--list` shows fixed clips and tags.**
+17. **Channels and Action Mode in M6** (decided 2026-12-16, while building M6; change any of them if daily use says otherwise).
+    - **One active channel for the whole app**, as in the original: copies go to it and paste mode opens on it. Up and Down in paste mode, Action Mode and PitSwap change it. The app starts on channel 0, and the active channel isn't saved. Only channel 0 is limited by `max_clips`.
+    - **Up and Down wrap over the existing channels** and never make one. **Each channel remembers its paste-mode position** (`preserve_position`); without it, a channel remembers its position only until paste mode closes.
+    - **New channels:** Action Mode with the digit one past the last channel, as in the original, or "(a new channel)" at the end of the Move/Copy list (an addition). A new channel is named by its number. **R in Action Mode renames the active channel** (an addition, since there is no Channel Organizer until M8). An empty name gives the number back. Deleting a channel waits for the Organizer (M8).
+    - **X steps through Cancel, Delete, Move, Copy, Delete all**, as in the original. Move and Copy open a list of channels when Ctrl is released; the next channel is selected. The clip goes in newest, keeping its fixed mark and tags. A move to the clip's own channel moves it to the top. **Delete all** deletes fixed clips too, after a Y/N question.
+    - **Questions that wait for a key** (Action Mode, Delete all, a protected channel) show in the preview popup, and only their keys are caught, with no Ctrl, Alt or Win held, as the original's `TT_Console`. Every other key reaches the program in front. Esc always means No or Close. There is no time limit. Copies made while a question is open are handled after it closes. The paste-mode trigger closes a question as Esc would.
+    - **Protected channels** (a name starting with `_`) beep (2000 Hz, 200 ms) and ask Y (record here), N or Esc (don't record) or Insert (record in channel 0), as in the original.
+    - **Action Mode in M6:** 0–9 (switch, or make the next channel), P (PitSwap), T (one-time stop), D (disable or enable), R (rename), E (Settings), F2 (the paste-mode keys), Esc. It lists the channels, the active one in brackets. Also in the tray menu. H, O, C, X, F, B and L come with the features they open (M7, M8); M (plugin manager) is dropped, and so is U (sync the clipboard): paste mode already offers an unrecorded clipboard as its "Clipboard" entry. A second press of the hotkey closes the menu.
+    - **PitSwap** goes to the channel named `pit` (any case) and back to where it was; changing the channel in between forgets the way back. It says so if there is no `pit` channel. That `pit` is never written to history comes with history (M7).
+    - **One-time stop is a toggle:** T again cancels it. The tray icon turns grey and the tooltip says so until a copy is skipped. Our own clipboard writes and an emptied clipboard don't use it up.
+    - **`[hotkeys]`** are registered with `RegisterHotKey`, so they need Ctrl, Alt or Win, and they work while Clipjump Rust is disabled, as the original's Action Mode key does. They can't be Ctrl+C, Ctrl+X, the trigger or each other. A key that another program has gives a toast; it is tried again each time the settings are saved or reloaded.
+    - **`--list` lists every channel.**

@@ -8,6 +8,7 @@ mod app;
 mod args;
 mod capture;
 mod caret;
+mod channel_dlg;
 mod clipboard;
 mod dlg;
 mod foreground;

@@ -3,8 +3,38 @@
 /// 128-bit content hash, used to skip a clip identical to the newest one.
 pub type Hash = [u8; 16];
 
-/// Channel 0, "Default". The only channel until v0.3.
+/// Channel 0, "Default": the one `max_clips` limits, and where a protected
+/// channel's Insert sends a copy (PLAN.md §1.4).
 pub const DEFAULT_CHANNEL: u32 = 0;
+
+/// The name PitSwap looks for.
+pub const PIT: &str = "pit";
+
+/// A channel whose name starts with `_` asks before it records a copy.
+pub fn is_protected(name: &str) -> bool {
+    name.starts_with('_')
+}
+
+/// The channel PitSwap switches to: the first named "pit" (any case, as in
+/// the original).
+pub fn find_pit<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<u32> {
+    names.into_iter().position(|n| n.trim().eq_ignore_ascii_case(PIT)).map(|i| i as u32)
+}
+
+/// A channel's name as stored: trimmed, and its number when left empty, as the
+/// original names a new channel.
+pub fn channel_name(id: u32, name: &str) -> String {
+    let n = name.trim();
+    if n.is_empty() { id.to_string() } else { n.to_string() }
+}
+
+/// The channel `delta` steps from `current` among `count` channels, wrapping.
+pub fn step_channel(current: u32, delta: i32, count: u32) -> u32 {
+    if count == 0 {
+        return 0;
+    }
+    (current as i64 + delta as i64).rem_euclid(count as i64) as u32
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -207,6 +237,21 @@ mod tests {
         assert_eq!(s(move_to_front("AbCd".chars().collect(), 2, fixed)), "ACbd");
         assert_eq!(s(move_to_front("abc".chars().collect(), 0, fixed)), "abc");
         assert_eq!(s(move_to_front("abc".chars().collect(), 9, fixed)), "abc");
+    }
+
+    #[test]
+    fn channel_names() {
+        assert!(is_protected("_secret"));
+        assert!(!is_protected("secret_"));
+        assert_eq!(find_pit(["Default", "work", "Pit", "pit"]), Some(2));
+        assert_eq!(find_pit(["Default", "pits"]), None);
+        assert_eq!(channel_name(3, "  "), "3");
+        assert_eq!(channel_name(3, " work "), "work");
+        assert_eq!(step_channel(0, 1, 3), 1);
+        assert_eq!(step_channel(2, 1, 3), 0);
+        assert_eq!(step_channel(0, -1, 3), 2);
+        assert_eq!(step_channel(0, -1, 1), 0);
+        assert_eq!(step_channel(5, 1, 0), 0);
     }
 
     #[test]

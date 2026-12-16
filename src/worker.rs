@@ -27,18 +27,42 @@ pub struct Config {
     pub ignore_apps: Vec<String>,
 }
 
+/// Where a copy goes, and how.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Target {
+    pub channel: u32,
+    /// A protected channel: ask (`Event::Confirm`) instead of recording.
+    pub protected: bool,
+    /// One-time stop: a token other than 0 skips the next copy, once per token.
+    pub once: u32,
+}
+
 enum Job {
-    /// New settings; also trims the channel to the new limit.
+    /// New settings; also trims channel 0 to the new limit.
     Configure(Config),
     /// Read the clipboard and record it.
-    Capture,
-    /// Read the clipboard only to learn whether it holds the newest clip.
-    Probe,
+    Capture(Target),
+    /// Read the clipboard only to learn whether it holds the newest clip of
+    /// a channel.
+    Probe(u32),
+    /// Record a clip read earlier (a protected channel's Yes or Insert).
+    Store {
+        clip: Box<NewClip>,
+        channel: u32,
+        seq: u32,
+    },
     Delete(i64),
     SetFixed(i64, bool),
     SetTags(i64, String),
     /// Q in paste mode.
-    MoveToFront(i64),
+    MoveToFront(u32, i64),
+    /// Move or copy a clip to the front of a channel.
+    MoveClip(i64, u32),
+    CopyClip(i64, u32),
+    /// Delete all clips of a channel.
+    Clear(u32),
+    AddChannel(u32, String),
+    RenameChannel(u32, String),
     Quit,
 }
 
@@ -51,15 +75,31 @@ pub enum Event {
         /// places; None when the new clip simply went first.
         order: Option<Vec<i64>>,
     },
-    /// The channel's new order, newest first, after a clip was moved.
-    Reordered(Vec<i64>),
+    /// A channel's new order, newest first, after a clip was moved.
+    Reordered {
+        channel: u32,
+        order: Vec<i64>,
+    },
+    /// A channel's clips, newest first, after clips were moved or copied in.
+    Loaded {
+        channel: u32,
+        clips: Vec<ClipMeta>,
+    },
+    /// A copy for a protected channel, not recorded yet: ask, then `store`.
+    Confirm {
+        clip: Box<NewClip>,
+        channel: u32,
+        seq: u32,
+    },
+    /// One-time stop `token` skipped a copy.
+    OnceUsed(u32),
     /// At sequence number `seq` the clipboard holds clip `clip` (an
     /// identical copy of the newest one), or is empty (`None`).
     Synced {
         seq: u32,
         clip: Option<i64>,
     },
-    /// Clips deleted to stay within `max_clips`.
+    /// Clips of channel 0 deleted to stay within `max_clips`.
     Removed(Vec<i64>),
     Failed(String),
 }
@@ -88,13 +128,39 @@ impl Worker {
     }
 
     /// Asks for the clipboard to be read and recorded.
-    pub fn capture(&self) {
-        let _ = self.jobs.send(Job::Capture);
+    pub fn capture(&self, target: Target) {
+        let _ = self.jobs.send(Job::Capture(target));
     }
 
-    /// Asks whether the clipboard holds the newest clip, without recording it.
-    pub fn probe(&self) {
-        let _ = self.jobs.send(Job::Probe);
+    /// Asks whether the clipboard holds the newest clip of `channel`, without
+    /// recording it.
+    pub fn probe(&self, channel: u32) {
+        let _ = self.jobs.send(Job::Probe(channel));
+    }
+
+    /// Records a clip that `Event::Confirm` asked about.
+    pub fn store(&self, clip: Box<NewClip>, channel: u32, seq: u32) {
+        let _ = self.jobs.send(Job::Store { clip, channel, seq });
+    }
+
+    pub fn move_clip(&self, id: i64, to: u32) {
+        let _ = self.jobs.send(Job::MoveClip(id, to));
+    }
+
+    pub fn copy_clip(&self, id: i64, to: u32) {
+        let _ = self.jobs.send(Job::CopyClip(id, to));
+    }
+
+    pub fn clear(&self, channel: u32) {
+        let _ = self.jobs.send(Job::Clear(channel));
+    }
+
+    pub fn add_channel(&self, id: u32, name: String) {
+        let _ = self.jobs.send(Job::AddChannel(id, name));
+    }
+
+    pub fn rename_channel(&self, id: u32, name: String) {
+        let _ = self.jobs.send(Job::RenameChannel(id, name));
     }
 
     pub fn configure(&self, config: Config) {
@@ -113,8 +179,8 @@ impl Worker {
         let _ = self.jobs.send(Job::SetTags(id, tags));
     }
 
-    pub fn move_to_front(&self, id: i64) {
-        let _ = self.jobs.send(Job::MoveToFront(id));
+    pub fn move_to_front(&self, channel: u32, id: i64) {
+        let _ = self.jobs.send(Job::MoveToFront(channel, id));
     }
 
     pub fn try_event(&self) -> Option<Event> {
@@ -143,6 +209,8 @@ fn run(store: Store, jobs: Receiver<Job>, events: Sender<Event>, notify: isize, 
     dlog!("worker started");
     let our_pid = std::process::id();
     let mut last_seq = 0;
+    // The last one-time stop token that skipped a copy.
+    let mut once_used = 0;
     let mut config = Config::default();
     for job in jobs {
         let mut out = Vec::new();
@@ -152,15 +220,24 @@ fn run(store: Store, jobs: Receiver<Job>, events: Sender<Event>, notify: isize, 
                 config = c;
                 out.extend(trim(&store, config.max_clips));
             }
-            Job::Capture => {
-                let event = capture(&store, &config, our_pid, &mut last_seq, true);
-                let added = matches!(event, Some(Event::Added { .. }));
+            Job::Capture(target) => {
+                let event =
+                    capture(&store, &config, our_pid, &mut last_seq, target.channel, Some((target, &mut once_used)));
+                let trim_now = matches!(&event, Some(Event::Added { meta, .. }) if meta.channel == DEFAULT_CHANNEL);
                 out.extend(event);
-                if added {
+                if trim_now {
                     out.extend(trim(&store, config.max_clips));
                 }
             }
-            Job::Probe => out.extend(capture(&store, &config, our_pid, &mut last_seq, false)),
+            Job::Probe(channel) => out.extend(capture(&store, &config, our_pid, &mut last_seq, channel, None)),
+            Job::Store { clip, channel, seq } => {
+                let event = store_clip(&store, &config, &clip, channel, seq);
+                let trim_now = matches!(&event, Some(Event::Added { .. })) && channel == DEFAULT_CHANNEL;
+                out.extend(event);
+                if trim_now {
+                    out.extend(trim(&store, config.max_clips));
+                }
+            }
             Job::Delete(id) => match store.delete_clip(id) {
                 Ok(found) => dlog!("clip {id} deleted{}", if found { "" } else { " (was already gone)" }),
                 Err(e) => {
@@ -183,14 +260,55 @@ fn run(store: Store, jobs: Receiver<Job>, events: Sender<Event>, notify: isize, 
                     out.push(Event::Failed(e.to_string()));
                 }
             },
-            Job::MoveToFront(id) => match store.move_to_front(DEFAULT_CHANNEL, id) {
+            Job::MoveToFront(channel, id) => match store.move_to_front(channel, id) {
                 Ok(Some(order)) => {
                     dlog!("clip {id} moved to the front");
-                    out.push(Event::Reordered(order));
+                    out.push(Event::Reordered { channel, order });
                 }
                 Ok(None) => dlog!("clip {id} to move is gone"),
                 Err(e) => {
                     dlog!("move_to_front {id}: {e}");
+                    out.push(Event::Failed(e.to_string()));
+                }
+            },
+            Job::MoveClip(id, to) | Job::CopyClip(id, to) => {
+                let copy = matches!(job, Job::CopyClip(..));
+                let done = if copy { store.copy_clip(id, to).map(|n| n.is_some()) } else { store.move_clip(id, to) };
+                match done.and_then(|found| Ok((found, store.list_channel(to)?))) {
+                    Ok((found, clips)) => {
+                        let what = if copy { "copied" } else { "moved" };
+                        if found {
+                            dlog!("clip {id} {what} to channel {to}");
+                        } else {
+                            dlog!("clip {id} to be {what} is gone");
+                        }
+                        out.push(Event::Loaded { channel: to, clips });
+                    }
+                    Err(e) => {
+                        dlog!("move/copy clip {id} to channel {to}: {e}");
+                        out.push(Event::Failed(e.to_string()));
+                    }
+                }
+            }
+            Job::Clear(channel) => match store.clear_channel(channel) {
+                Ok(ids) => dlog!("channel {channel}: all {} clips deleted", ids.len()),
+                Err(e) => {
+                    dlog!("clear_channel {channel}: {e}");
+                    out.push(Event::Failed(e.to_string()));
+                }
+            },
+            // Channel names are the user's words: not logged.
+            Job::AddChannel(id, name) => match store.add_channel(id, &name) {
+                Ok(()) => dlog!("channel {id} added"),
+                Err(e) => {
+                    dlog!("add_channel {id}: {e}");
+                    out.push(Event::Failed(e.to_string()));
+                }
+            },
+            Job::RenameChannel(id, name) => match store.rename_channel(id, &name) {
+                Ok(_) => dlog!("channel {id} renamed"),
+                Err(e) => {
+                    dlog!("rename_channel {id}: {e}");
                     out.push(Event::Failed(e.to_string()));
                 }
             },
@@ -239,8 +357,19 @@ enum Pending {
     },
 }
 
-/// Reads the clipboard; with `record`, stores a new clip.
-fn capture(store: &Store, config: &Config, our_pid: u32, last_seq: &mut u32, record: bool) -> Option<Event> {
+/// Reads the clipboard and records a new clip in `channel` as `target` says,
+/// with the last one-time stop token used. With no target it only learns
+/// whether the clipboard holds the newest clip of `channel`, or nothing (the
+/// startup probe).
+fn capture(
+    store: &Store,
+    config: &Config,
+    our_pid: u32,
+    last_seq: &mut u32,
+    channel: u32,
+    target: Option<(Target, &mut u32)>,
+) -> Option<Event> {
+    let record = target.is_some();
     let ctx = Ctx { own_seq: clipboard::own_seq(), our_pid, last_seq: *last_seq, ignore_exes: &config.ignore_apps };
     let now = now_utc_ms();
     let (read, seq) = match clipboard::read(&ctx, now) {
@@ -252,6 +381,18 @@ fn capture(store: &Store, config: &Config, our_pid: u32, last_seq: &mut u32, rec
     };
     if record {
         *last_seq = seq;
+    }
+    let mut protected = false;
+    if let Some((t, once_used)) = target {
+        protected = t.protected;
+        // One-time stop skips the next real copy: not our own writes, not
+        // the clipboard being emptied.
+        let real = !matches!(read, Read::Skipped(Skip::Unchanged | Skip::OwnWrite | Skip::Empty));
+        if t.once != 0 && t.once != *once_used && real {
+            *once_used = t.once;
+            dlog!("capture seq {seq}: skipped (one-time stop)");
+            return Some(Event::OnceUsed(t.once));
+        }
     }
     let pending = match read {
         Read::Clip(c) => Pending::Ready(c),
@@ -274,7 +415,7 @@ fn capture(store: &Store, config: &Config, our_pid: u32, last_seq: &mut u32, rec
         Pending::Ready(c) => c.hash,
         Pending::Image { px, .. } => capture::image_hash(px.width, px.height, &px.data),
     };
-    match store.newest(DEFAULT_CHANNEL) {
+    match store.newest(channel) {
         // With store_duplicates a copy is recorded again; a probe still learns
         // that the clipboard holds the newest clip.
         Ok(Some((id, h))) if h == hash && !(record && config.store_duplicates) => {
@@ -311,11 +452,33 @@ fn capture(store: &Store, config: &Config, our_pid: u32, last_seq: &mut u32, rec
             }
         },
     };
-    match store.add_clip(DEFAULT_CHANNEL, &clip) {
+    if protected {
+        dlog!("capture seq {seq}: channel {channel} is protected; asking first");
+        return Some(Event::Confirm { clip: Box::new(clip), channel, seq });
+    }
+    add(store, &clip, channel, seq)
+}
+
+/// Records a clip that was asked about, unless the channel's newest clip is
+/// the same (and duplicates aren't stored).
+fn store_clip(store: &Store, config: &Config, clip: &NewClip, channel: u32, seq: u32) -> Option<Event> {
+    match store.newest(channel) {
+        Ok(Some((id, h))) if h == clip.hash && !config.store_duplicates => {
+            dlog!("capture seq {seq}: skipped ({:?})", Skip::Duplicate);
+            return Some(Event::Synced { seq, clip: Some(id) });
+        }
+        Ok(_) => {}
+        Err(e) => dlog!("newest: {e}"),
+    }
+    add(store, clip, channel, seq)
+}
+
+fn add(store: &Store, clip: &NewClip, channel: u32, seq: u32) -> Option<Event> {
+    match store.add_clip(channel, clip) {
         Ok((meta, order)) => {
             // Metadata only: clip contents never go to the log.
             dlog!(
-                "capture seq {seq}: clip {} {} {} B from {}",
+                "capture seq {seq}: clip {} {} {} B from {} in channel {channel}",
                 meta.id,
                 meta.kind.label(),
                 meta.size,

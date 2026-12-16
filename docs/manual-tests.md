@@ -290,7 +290,7 @@ a-b
   - Hold Ctrl, V, Z, Z, Z (no format line), X, release.
 - [x] **8.** In Word, type a word, make it bold and copy it. Hold Ctrl, V (the bold word), Z (Common Formats), release. Choose None and press Paste. Then do it again, choose UPPERCASE and Paste.\
   **Expected:** With None and the text unedited, the word is pasted bold. With UPPERCASE it is pasted in capitals, not bold (a formatted paste is plain text). Then Hold Ctrl, V, Z, Z, Z (no format line), X, release.
-- [ ] **9.** Snip a screenshot (Win+Shift+S). Hold Ctrl, V (the image), Z, Z. Release into Paint or Word.\
+- [x] **9.** Snip a screenshot (Win+Shift+S). Hold Ctrl, V (the image), Z, Z. Release into Paint or Word.\
   **Expected:** The preview shows the picture, "Format: Trim formatting" and "Paste formats change text only: this clip is pasted as it is." The image is pasted. Then Hold Ctrl, V, Z, Z (no format line), X, release.
 - [x] **10.** **Fix.** Hold Ctrl, V, then V until `first line. SECOND line` is shown; note its number k. Space. X, release. Copy a new line `fourth` in Notepad. Hold Ctrl, V, and V through the clips. X, release.\
   **Expected:** Space adds "Fixed" to the dim line. After copying `fourth`, the fixed clip is still clip k; the clips that were newer than it moved one place older around it. In a command prompt, `clipjump-rs.exe --data %TEMP%\cjrs-m5 --list` shows `[fixed]` on that row.
@@ -322,3 +322,74 @@ a-b
   **Expected:** Each one gives a note naming its line, and the previous settings stay: `default_format can't be "regex_replace": it needs a search text, so it is only in Common Formats`, then `cycle_formats can't list "none": it is always first`, then `trigger can't be Ctrl+Z: Z is a paste-mode key`.
 - [x] **24.** Exit.\
   **Expected:** The log has `settings:` lines with the format settings, and no clip text, tag text or search text.
+
+## M6: channels and Action Mode
+
+Exit the original Clipjump first: it has Ctrl+Shift+A too. Start from an empty data folder, with Notepad at hand:
+
+```bat
+:: cmd
+clipjump-rs.exe --data %TEMP%\cjrs-m6 --debug
+```
+
+```powershell
+# PowerShell
+.\clipjump-rs.exe --data $env:TEMP\cjrs-m6 --debug
+```
+
+In Notepad, type the lines `one`, `two`, `three`, `four` and `five`, and leave empty lines below them for the pastes. "Action Mode" means: press Ctrl+Shift+A.
+
+- [x] **1.** Copy `one`, `two` and `three`. Open Action Mode.\
+  **Expected:** The popup "Action Mode" lists the keys (0–9, P, T, D, R, E, F2, Esc) and, dim, "Channels: [0 Default]". Typing in Notepad still works for keys that aren't in the list.
+- [x] **2.** F2. F2 again. Esc.\
+  **Expected:** F2 shows the paste-mode keys, with "Up / Down: next / previous channel" and "X: cancel, delete, move, copy, delete all", and "F2: back to Action Mode · Esc: close". F2 again shows the Action Mode keys. Esc closes it, and the Esc doesn't reach Notepad.
+- [x] **3.** Action Mode, 5.\
+  **Expected:** A note "There is no channel 5. 1 makes a new one."
+- [x] **4.** Action Mode, 1.\
+  **Expected:** A note "Channel 1 {1} is active"; the tray tooltip says "{1} — 0 clips".
+- [x] fourfourfourthrethrefourthre**5.** Copy `four`. Hold Ctrl, V. Release.\
+  **Expected:** The note after the copy says {1}. Paste mode shows "{1} Clip 1 of 1" and pastes `four`.
+- [x] thre**6.** **Up and Down.** Hold Ctrl, V. Up. Up. Down. X (Cancel), release.\
+  **Expected:** Up shows {Default} with its 3 clips, the second Up {1} again (it wraps), Down {Default}. Release pastes nothing. The tooltip now says {Default}: paste mode changed the active channel.
+- [x] **7.** **Each channel remembers its place.** Hold Ctrl, V, V (clip 2, `two`). Release. Hold Ctrl, V, Up (to {1}), Up (back to {Default}).\
+  **Expected:** After the paste of `two`, the next paste mode starts on `two` again; after Up, Up it is still on `two`. X, release.
+- [x] **8.** **Move.** Hold Ctrl, V, then V until `one` is shown. X three times, watching the preview. Release.\
+  **Expected:** X shows Cancel, then Delete, then "Move" with "Release Ctrl to choose the channel to move this clip to." The window "Move to a channel - Clipjump Rust" opens in front with "{Default} Clip 3 of 3: move it to", the list "0 - Default", "1 - 1", "2 - (a new channel)", and "1 - 1" selected. Double-click "1 - 1".
+- [x] **9.** Look at the note and the clips.\
+  **Expected:** A note "Clip moved to {1}". {Default} has 2 clips. Action Mode 1, then Hold Ctrl, V, and V or C through the clips: {1} has 2 clips, `one` as clip 1 and `four` as clip 2. X, release.
+- [x] **10.** **Copy to a new channel.** In {1}, Hold Ctrl, V. X four times (Copy). Release. Choose "2 - (a new channel)" and OK.\
+  **Expected:** A note "Clip copied to {2}". {1} still has 2 clips. Action Mode lists "0 Default · [1 1] · 2 2".
+- [x] **11.** Move a clip and Cancel the window.\
+  **Expected:** A note "Cancelled"; nothing moved.
+- [x] **12.** **Move to its own channel.** In {1}, Hold Ctrl, V, then V or C until `four` (clip 2) is shown. X three times (Move). Release. Choose "1 - 1".\
+  **Expected:** "Clip moved to {1}"; `four` is now clip 1 of {1}.
+- [x] **13.** **Rename.** Action Mode, R.\
+  **Expected:** The window "Rename channel - Clipjump Rust" asks "Channel 1 {1}: new name (start it with _ to protect it):" with `1` filled in. Type `pit` and OK: a note "Channel 1 is now {pit}"; the tooltip says {pit}.
+- [x] **14.** **PitSwap.** Action Mode, 0. Action Mode, P. Then Action Mode, P again.\
+  **Expected:** "PitSwap: now in {pit}", then "PitSwap off: back in {Default}". The tooltip follows.
+- [x] **15.** **Protected channel.** Action Mode, 2. Action Mode, R, name it `_secret`. Copy `five`.\
+  **Expected:** A high beep and the question "{_secret} is a protected channel / Record this copy in it? / Y: yes · N or Esc: no · Insert: record it in {Default} instead". The Y, N and Insert keys don't reach Notepad while it is open.
+- [x] **16.** Press N. Copy `five` again and press Y. Copy `one` and press Insert.\
+  **Expected:** N: "Not recorded". Y: `five` is recorded in {_secret} (the copy note says {_secret}). Insert: `one` is recorded in {Default}. Check with paste mode and Up/Down.
+- [x] **17.** Copy `two` and, while the question is open, Hold Ctrl, V.\
+  **Expected:** The question closes as with Esc (the copy isn't recorded), and paste mode opens. X, release.
+- [x] **18.** **Delete all.** In {_secret}, Hold Ctrl, V. X five times, watching the preview. Release.\
+  **Expected:** The fifth X shows "Delete all" with "Release Ctrl to delete all 1 clip in {_secret}. You are asked first." Release asks "Delete all 1 clip in {_secret}?" with "Fixed clips are deleted too. This can't be undone." and "Y: delete them · N or Esc: keep them". Press N: "Cancelled", the clip is still there.
+- [x] **19.** Repeat step 18 and press Y.\
+  **Expected:** "All 1 clip in {_secret} deleted"; paste mode in {_secret} says it has no clips, with "Up and Down switch to other channels."
+- [x] **20.** **One-time stop.** Action Mode, 0. Action Mode, T. Look at the tray icon. Copy `three`. Copy `four`.\
+  **Expected:** "One-time stop: the next copy isn't recorded."; the icon turns grey and the tooltip ends in "(one-time stop)". Copying `three` gives "One-time stop: that copy wasn't recorded." and the icon is normal again. `four` is recorded.
+- [x] **21.** Action Mode, T. Action Mode, T. Copy `five`.\
+  **Expected:** "One-time stop cancelled."; `five` is recorded.
+- [x] **22.** **Disabled.** Tray menu > Disable. Action Mode, then D.\
+  **Expected:** Action Mode opens while disabled and its D line says "Enable Clipjump Rust". D enables again.
+- [x] **23.** **Tray.** Tray menu > Action Mode.\
+  **Expected:** Action Mode opens. Esc.
+- [x] **24.** **Hotkeys.** Settings: the group "Keys that work in any program" shows Ctrl+Shift+A, and two empty fields. Set PitSwap to `Ctrl+Alt+P` and One-time stop to `Ctrl+C`; OK.\
+  **Expected:** A message names the one-time stop key: it can't be Ctrl+C. Set it to `Ctrl+V`: it can't be the trigger. Set it to `Ctrl+Alt+P`: it clashes with PitSwap. Clear it and OK. Ctrl+Alt+P now does PitSwap ({pit} and back). The file has `pitswap = "Ctrl+Alt+P"` under `[hotkeys]`.
+- [x] **25.** In the settings file, set `action_mode = "Ctrl+Shift+Q"` and save. Start the original Clipjump (it has Ctrl+Shift+A; don't copy or paste while both run). Set `action_mode = "Ctrl+Shift+A"` again and save. Exit the original Clipjump.\
+  **Expected:** Ctrl+Shift+Q opens Action Mode after the first save. The second save gives a note "Ctrl+Shift+A (Action Mode) is in use by another program." If no note appears, the original catches the key with its keyboard hook instead of registering it: write that down. Save the file once more after exiting the original, and Ctrl+Shift+A works again.
+- [x] **26.** Exit and start Clipjump Rust again with the same command. Run `clipjump-rs.exe --data %TEMP%\cjrs-m6 --list`.\
+  **Expected:** It starts in {Default}, and the channels and their clips are kept. `--list` prints one section per channel: "0 {Default}: … clips", "1 {pit}: …", "2 {_secret}: 0 clips".
+- [x] **27.** Exit.\
+  **Expected:** The log has channel numbers, `action mode` and `pitswap` lines, and no clip text or channel names.

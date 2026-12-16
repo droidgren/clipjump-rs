@@ -129,6 +129,9 @@ fn init(hwnd: HWND, ctx: &mut Ctx) {
     }
     set_check(hwnd, IDC_REVERT_FORMAT, s.revert_format);
     set_check(hwnd, IDC_RUN_AT_LOGIN, s.run_at_login);
+    for (id, key) in hotkey_fields(s) {
+        set_text(hwnd, id, &hotkey::hotkey_text(key));
+    }
     update_fixed(hwnd);
 
     ctx.icons = dlg::set_icons(hwnd, ctx.hinst);
@@ -160,6 +163,19 @@ fn number(hwnd: HWND, id: i32, what: &str, lo: i64, hi: i64) -> Result<i64, Inva
         .ok_or_else(|| Invalid(id, strings::invalid_field(what, &format!("must be a whole number from {lo} to {hi}"))))
 }
 
+/// The global hotkey edits and their values.
+fn hotkey_fields(s: &Settings) -> [(i32, Option<hotkey::Hotkey>); 3] {
+    [
+        (IDC_ACTION_MODE_KEY, s.action_mode_key),
+        (IDC_PITSWAP_KEY, s.pitswap_key),
+        (IDC_ONE_TIME_STOP_KEY, s.one_time_stop_key),
+    ]
+}
+
+fn hotkey_field(hwnd: HWND, id: i32, what: &str) -> Result<Option<hotkey::Hotkey>, Invalid> {
+    settings::check_hotkey(&text(hwnd, id)).map_err(|e| Invalid(id, strings::invalid_field(what, &e)))
+}
+
 /// The settings as the dialog shows them, checked.
 fn read(hwnd: HWND, initial: &Settings) -> Result<Settings, Invalid> {
     let max_clips = number(hwnd, IDC_MAX_CLIPS, strings::FIELD_MAX_CLIPS, 0, MAX_CLIPS_LIMIT as i64)? as u32;
@@ -185,7 +201,10 @@ fn read(hwnd: HWND, initial: &Settings) -> Result<Settings, Invalid> {
         // Ignored, and greyed out: keep what the file had.
         (initial.preview_x, initial.preview_y)
     };
-    Ok(Settings {
+    let action_mode_key = hotkey_field(hwnd, IDC_ACTION_MODE_KEY, strings::FIELD_ACTION_MODE)?;
+    let pitswap_key = hotkey_field(hwnd, IDC_PITSWAP_KEY, strings::FIELD_PITSWAP)?;
+    let one_time_stop_key = hotkey_field(hwnd, IDC_ONE_TIME_STOP_KEY, strings::FIELD_ONE_TIME_STOP)?;
+    let s = Settings {
         max_clips,
         store_duplicates: checked(hwnd, IDC_STORE_DUPLICATES),
         copy_toast: checked(hwnd, IDC_COPY_TOAST),
@@ -204,7 +223,19 @@ fn read(hwnd: HWND, initial: &Settings) -> Result<Settings, Invalid> {
         // Only in the file.
         cycle_formats: initial.cycle_formats.clone(),
         run_at_login: checked(hwnd, IDC_RUN_AT_LOGIN),
-    })
+        action_mode_key,
+        pitswap_key,
+        one_time_stop_key,
+    };
+    if let Some((name, e)) = settings::hotkey_clash(&s) {
+        let (id, what) = match name {
+            "action_mode" => (IDC_ACTION_MODE_KEY, strings::FIELD_ACTION_MODE),
+            "pitswap" => (IDC_PITSWAP_KEY, strings::FIELD_PITSWAP),
+            _ => (IDC_ONE_TIME_STOP_KEY, strings::FIELD_ONE_TIME_STOP),
+        };
+        return Err(Invalid(id, strings::invalid_field(what, &e)));
+    }
+    Ok(s)
 }
 
 fn message(hwnd: HWND, text: &str, flags: windows::Win32::UI::WindowsAndMessaging::MESSAGEBOX_STYLE) -> i32 {
@@ -302,6 +333,9 @@ mod tests {
             revert_format: true,
             cycle_formats: vec![Format::Uppercase],
             run_at_login: true,
+            action_mode_key: None,
+            pitswap_key: hotkey::Hotkey::parse("Ctrl+Alt+P").unwrap(),
+            one_time_stop_key: hotkey::Hotkey::parse("Win+Shift+O").unwrap(),
         };
         for s in [initial, Settings::default()] {
             let mut ctx = Ctx { hinst, initial: s.clone(), clips: 0, choice: Choice::Cancel, icons: Vec::new() };

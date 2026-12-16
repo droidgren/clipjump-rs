@@ -26,8 +26,11 @@ pub const IDC_X_LABEL: i32 = 1014;
 pub const IDC_Y_LABEL: i32 = 1015;
 pub const IDC_DEFAULT_FORMAT: i32 = 1016;
 pub const IDC_REVERT_FORMAT: i32 = 1017;
+pub const IDC_ACTION_MODE_KEY: i32 = 1018;
+pub const IDC_PITSWAP_KEY: i32 = 1019;
+pub const IDC_ONE_TIME_STOP_KEY: i32 = 1020;
 
-/// The Tags dialog.
+/// The one-line input dialog (Tags, Rename channel).
 pub const IDD_TAGS: u16 = 102;
 pub const IDC_TAGS_PROMPT: i32 = 1101;
 pub const IDC_TAGS: i32 = 1102;
@@ -42,6 +45,11 @@ pub const IDC_FMT_SEARCH_LABEL: i32 = 1205;
 pub const IDC_FMT_APPLY: i32 = 1206;
 pub const IDC_FMT_REPLACE_LABEL: i32 = 1207;
 pub const IDC_FMT_REPLACE: i32 = 1208;
+
+/// The channel chooser (Move, Copy).
+pub const IDD_CHANNEL: u16 = 104;
+pub const IDC_CH_PROMPT: i32 = 1301;
+pub const IDC_CH_LIST: i32 = 1302;
 
 /// `MAKEINTRESOURCEW`.
 pub fn int_resource(id: u16) -> PCWSTR {

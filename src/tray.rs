@@ -2,8 +2,9 @@
 //!
 //! Uses a `uID`, not a GUID: a GUID is tied to the exe path, which breaks
 //! portability. The icon is re-added when Explorer restarts (TaskbarCreated).
-//! While Clipjump Rust is disabled the icon is a grey copy of the normal one,
-//! made at run time so it matches the icon size for the current DPI.
+//! While Clipjump Rust is disabled or a one-time stop is on, the icon is a grey
+//! copy of the normal one (the original's "no monitoring" icon), made at run
+//! time so it matches the icon size for the current DPI.
 
 use std::ffi::c_void;
 
@@ -40,10 +41,11 @@ pub enum Command {
     OpenDataFolder = 6,
     RunAtStartup = 7,
     ToggleEnabled = 8,
+    ActionMode = 9,
 }
 
 impl Command {
-    const ALL: [Command; 8] = [
+    const ALL: [Command; 9] = [
         Command::About,
         Command::Exit,
         Command::Settings,
@@ -52,6 +54,7 @@ impl Command {
         Command::OpenDataFolder,
         Command::RunAtStartup,
         Command::ToggleEnabled,
+        Command::ActionMode,
     ];
 
     fn from_id(id: u32) -> Option<Command> {
@@ -71,7 +74,8 @@ pub struct Tray {
     hinst: HINSTANCE,
     icon: Option<HICON>,
     grey: Option<HICON>,
-    disabled: bool,
+    /// Not recording copies: disabled, or a one-time stop.
+    paused: bool,
     tip: String,
     added: bool,
 }
@@ -83,7 +87,7 @@ impl Tray {
             hinst,
             icon: None,
             grey: None,
-            disabled: false,
+            paused: false,
             tip: strings::TRAY_TIP.to_string(),
             added: false,
         };
@@ -106,7 +110,7 @@ impl Tray {
     }
 
     fn data(&self) -> NOTIFYICONDATAW {
-        let icon = if self.disabled { self.grey.or(self.icon) } else { self.icon };
+        let icon = if self.paused { self.grey.or(self.icon) } else { self.icon };
         let mut d = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: self.hwnd,
@@ -161,10 +165,10 @@ impl Tray {
         }
     }
 
-    /// Shows the grey icon while disabled.
-    pub fn set_disabled(&mut self, disabled: bool) {
-        if disabled != self.disabled {
-            self.disabled = disabled;
+    /// Shows the grey icon while copies aren't recorded.
+    pub fn set_paused(&mut self, paused: bool) {
+        if paused != self.paused {
+            self.paused = paused;
             self.modify();
         }
     }
@@ -189,7 +193,9 @@ impl Tray {
     /// command. Runs a modal loop: don't hold app state borrowed across it.
     pub fn show_menu(hwnd: HWND, pt: POINT, state: MenuState) -> Option<Command> {
         let check = |on: bool| if on { MF_CHECKED } else { MENU_ITEM_FLAGS(0) };
-        let items: [Option<(Command, &str, MENU_ITEM_FLAGS)>; 11] = [
+        let items: [Option<(Command, &str, MENU_ITEM_FLAGS)>; 13] = [
+            Some((Command::ActionMode, strings::MENU_ACTION_MODE, MENU_ITEM_FLAGS(0))),
+            None,
             Some((Command::Settings, strings::MENU_SETTINGS, MENU_ITEM_FLAGS(0))),
             Some((Command::EditSettingsFile, strings::MENU_EDIT_SETTINGS_FILE, MENU_ITEM_FLAGS(0))),
             Some((Command::ReloadSettings, strings::MENU_RELOAD_SETTINGS, MENU_ITEM_FLAGS(0))),

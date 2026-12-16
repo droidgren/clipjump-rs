@@ -37,6 +37,77 @@ impl std::fmt::Display for Trigger {
     }
 }
 
+/// A global hotkey such as "Ctrl+Shift+A" (the `[hotkeys]` settings): one or
+/// more modifiers and one key. It must have Ctrl, Alt or Win, so it never
+/// takes over plain typing (Shift+A is a capital A).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hotkey {
+    /// `MOD_*` bits as `RegisterHotKey` takes them.
+    pub mods: u32,
+    pub vk: u32,
+}
+
+pub const MOD_ALT: u32 = 0x1;
+pub const MOD_CONTROL: u32 = 0x2;
+pub const MOD_SHIFT: u32 = 0x4;
+pub const MOD_WIN: u32 = 0x8;
+
+/// Modifier names in the order a hotkey is written.
+const MODIFIERS: [(u32, &str); 4] = [(MOD_CONTROL, "Ctrl"), (MOD_ALT, "Alt"), (MOD_SHIFT, "Shift"), (MOD_WIN, "Win")];
+
+impl Hotkey {
+    /// Parses "Ctrl+Shift+A"; "" means no hotkey (Ok(None)). Case, spaces and
+    /// the order of the modifiers don't matter. Errors read as the end of a
+    /// sentence about the setting.
+    pub fn parse(s: &str) -> Result<Option<Hotkey>, String> {
+        if s.trim().is_empty() {
+            return Ok(None);
+        }
+        let usage = || "must be modifiers and one key, such as \"Ctrl+Shift+A\", or \"\" for none".to_string();
+        let parts: Vec<&str> = s.split('+').map(str::trim).collect();
+        let (key, mods) = parts.split_last().ok_or_else(usage)?;
+        let mut bits = 0;
+        for m in mods {
+            let bit = MODIFIERS
+                .iter()
+                .find(|(_, name)| name.eq_ignore_ascii_case(m))
+                .map(|&(b, _)| b)
+                .or_else(|| m.eq_ignore_ascii_case("control").then_some(MOD_CONTROL))
+                .ok_or_else(usage)?;
+            if bits & bit != 0 {
+                return Err(usage());
+            }
+            bits |= bit;
+        }
+        if bits & (MOD_CONTROL | MOD_ALT | MOD_WIN) == 0 {
+            return Err("must have Ctrl, Alt or Win in it, such as \"Ctrl+Shift+A\"".into());
+        }
+        let vk = vk_from_name(key).ok_or_else(|| format!("must end in {KEY_NAMES_HINT}"))?;
+        Ok(Some(Hotkey { mods: bits, vk }))
+    }
+
+    /// True for Ctrl and `vk` without other modifiers.
+    pub fn is_ctrl_plus(self, vk: u32) -> bool {
+        self.mods == MOD_CONTROL && self.vk == vk
+    }
+}
+
+impl std::fmt::Display for Hotkey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (bit, name) in MODIFIERS {
+            if self.mods & bit != 0 {
+                write!(f, "{name}+")?;
+            }
+        }
+        f.write_str(&name_from_vk(self.vk).unwrap_or_else(|| format!("0x{:02X}", self.vk)))
+    }
+}
+
+/// A hotkey as the settings file writes it: "" for none.
+pub fn hotkey_text(h: Option<Hotkey>) -> String {
+    h.map(|h| h.to_string()).unwrap_or_default()
+}
+
 pub const KEY_NAMES_HINT: &str = "a letter, a digit, F1 to F24 or Insert";
 
 const VK_INSERT: u32 = 0x2D;
@@ -96,6 +167,25 @@ mod tests {
             assert!(Trigger::parse(bad).is_err(), "{bad}");
         }
         assert!(Trigger::parse("Ctrl+Space").unwrap_err().contains("must end in"));
+    }
+
+    #[test]
+    fn hotkeys() {
+        let h = |s| Hotkey::parse(s);
+        assert_eq!(h(""), Ok(None));
+        assert_eq!(h("  "), Ok(None));
+        assert_eq!(h("Ctrl+Shift+A"), Ok(Some(Hotkey { mods: MOD_CONTROL | MOD_SHIFT, vk: 0x41 })));
+        assert_eq!(h(" shift + control + a "), Ok(Some(Hotkey { mods: MOD_CONTROL | MOD_SHIFT, vk: 0x41 })));
+        assert_eq!(h("Win+Alt+F9").unwrap().unwrap().to_string(), "Alt+Win+F9");
+        assert_eq!(h("Shift+ctrl+a").unwrap().unwrap().to_string(), "Ctrl+Shift+A");
+        assert_eq!(hotkey_text(None), "");
+        assert_eq!(hotkey_text(h("alt+1").unwrap()), "Alt+1");
+        for bad in ["A", "Shift+A", "Ctrl+Ctrl+A", "Ctrl+", "Hyper+A", "Ctrl+Shift", "Ctrl+;"] {
+            assert!(h(bad).is_err(), "{bad}");
+        }
+        assert!(h("Shift+F5").unwrap_err().contains("Ctrl, Alt or Win"));
+        assert!(h("Ctrl+B").unwrap().unwrap().is_ctrl_plus(0x42));
+        assert!(!h("Ctrl+Shift+B").unwrap().unwrap().is_ctrl_plus(0x42));
     }
 
     #[test]

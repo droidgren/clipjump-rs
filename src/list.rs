@@ -1,4 +1,5 @@
-//! `clipjump-rs --list`: prints the clips' metadata (never their contents).
+//! `clipjump-rs --list`: prints the clips' metadata, channel by channel
+//! (never their contents).
 //!
 //! The exe is a GUI program, so the shell doesn't wait for it and gives it no
 //! console. If stdout is redirected (a pipe or file) that is used; otherwise we
@@ -19,7 +20,7 @@ use windows::Win32::System::Console::{
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::core::w;
 
-use crate::model::{ClipMeta, DEFAULT_CHANNEL};
+use crate::model::{self, ClipMeta};
 use crate::paths::Paths;
 use crate::store::Store;
 use crate::strings;
@@ -41,26 +42,46 @@ pub fn run(paths: &Paths) -> i32 {
             return 1;
         }
     };
-    let (name, clips) = match (store.channel_name(DEFAULT_CHANNEL), store.list_channel(DEFAULT_CHANNEL)) {
-        (Ok(n), Ok(c)) => (n, c),
-        (Err(e), _) | (_, Err(e)) => {
+    let channels = store.channels().and_then(|chs| {
+        chs.into_iter()
+            .map(|(id, name)| Ok((model::channel_name(id, &name), store.list_channel(id)?)))
+            .collect::<Result<Vec<_>, _>>()
+    });
+    let channels = match channels {
+        Ok(c) => c,
+        Err(e) => {
             let _ = writeln!(out, "Cannot read {}: {e}", db.display());
             return 1;
         }
     };
-    let _ = write_list(&mut out, &db.display().to_string(), &name, &clips, &local_time);
+    let _ = write_list(&mut out, &db.display().to_string(), &channels, &local_time);
     0
 }
 
 fn write_list(
     out: &mut impl Write,
     db: &str,
-    channel: &str,
-    clips: &[ClipMeta],
+    channels: &[(String, Vec<ClipMeta>)],
     time: &dyn Fn(i64) -> String,
 ) -> std::io::Result<()> {
     writeln!(out, "{} {} - {db}", strings::APP_NAME, strings::VERSION)?;
-    writeln!(out, "{{{channel}}}: {}", strings::clip_count(clips.len()))?;
+    for (n, (name, clips)) in channels.iter().enumerate() {
+        if n > 0 {
+            writeln!(out)?;
+        }
+        write_channel(out, n, name, clips, time)?;
+    }
+    Ok(())
+}
+
+fn write_channel(
+    out: &mut impl Write,
+    id: usize,
+    name: &str,
+    clips: &[ClipMeta],
+    time: &dyn Fn(i64) -> String,
+) -> std::io::Result<()> {
+    writeln!(out, "{id} {{{name}}}: {}", strings::clip_count(clips.len()))?;
     if clips.is_empty() {
         return Ok(());
     }
@@ -161,11 +182,14 @@ mod tests {
         let mut fixed = meta(7, Kind::Text, 20, None);
         fixed.fixed = true;
         fixed.tags = "a b".into();
-        let clips = [meta(12, Kind::Text, 3000, Some("notepad.exe")), fixed];
+        let clips = vec![meta(12, Kind::Text, 3000, Some("notepad.exe")), fixed];
+        let channels = [("Default".to_string(), clips), ("work".to_string(), vec![meta(3, Kind::Image, 9, None)])];
         let mut out = Vec::new();
-        write_list(&mut out, r"C:\d\clipjump-rs.db", "Default", &clips, &|ms| format!("t{ms}")).unwrap();
+        write_list(&mut out, r"C:\d\clipjump-rs.db", &channels, &|ms| format!("t{ms}")).unwrap();
         let s = String::from_utf8(out).unwrap();
-        assert!(s.contains("{Default}: 2 clips"), "{s}");
+        assert!(s.contains("0 {Default}: 2 clips"), "{s}");
+        assert!(s.contains("\n1 {work}: 1 clip\n"), "{s}");
+        assert!(s.contains("    1       3  t3000"), "{s}");
         assert!(s.contains("    1      12  t12000"), "{s}");
         assert!(s.contains("2.9 KB  notepad.exe"), "{s}");
         assert!(s.contains("20 B  -  [fixed]  tags: a b\n"), "{s}");
@@ -175,9 +199,9 @@ mod tests {
     #[test]
     fn empty_list() {
         let mut out = Vec::new();
-        write_list(&mut out, "x", "Default", &[], &|_| String::new()).unwrap();
+        write_list(&mut out, "x", &[("Default".into(), vec![])], &|_| String::new()).unwrap();
         let s = String::from_utf8(out).unwrap();
-        assert!(s.ends_with("{Default}: 0 clips\n"), "{s}");
+        assert!(s.ends_with("0 {Default}: 0 clips\n"), "{s}");
     }
 
     #[test]

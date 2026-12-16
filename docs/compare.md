@@ -2,7 +2,7 @@
 
 The same steps, run once in the original Clipjump 12.5 and once in Clipjump Rust, to check that paste mode behaves the same. Compare what each program does: which clip it shows, what it pastes, the order of the clips. Wording, colors and window layouts differ by design. The known differences are listed at the end; anything else that differs is a bug or a decision to make.
 
-M5 covers one channel. M6 adds the channel steps.
+Steps 1–16 cover one channel (M5); steps 17–27 cover channels, Action Mode, PitSwap and one-time stop (M6).
 
 ## Setup
 
@@ -85,6 +85,34 @@ Run only one of the two programs at a time; both react to Ctrl+V.
 16. **Pop.** Hold Ctrl, V, A. Hold Shift and release Ctrl.\
     Write down: what was pasted and the number of clips.
 
+### Channels
+
+"Action Mode" means: press Ctrl+Shift+A. Write down which channel is active (the tray tooltip) after each step.
+
+17. **Action Mode.** Open Action Mode. Then Esc.\
+    Write down: the keys it lists, and whether Esc closes it.
+18. **A channel that doesn't exist.** Action Mode, 5.\
+    Write down: the note.
+19. **New channel.** Action Mode, 1. Copy `fourth`. Hold Ctrl, V.\
+    Write down: the note at 1, the channel the copy went to, and what paste mode shows. X, release.
+20. **Up and Down.** Hold Ctrl, V. Up. Up. Down. X, release.\
+    Write down: the channel and clip shown after each key, whether it wraps, and the active channel afterwards.
+21. **Move.** In channel 0, Hold Ctrl, V, then V until the oldest clip is shown. X, X, X (Move). Release. Choose channel 1.\
+    Write down: the title after each X, the window that opened and what it listed, the note, and the clips in channels 0 and 1.
+22. **Copy.** Hold Ctrl, V. X four times (Copy). Release. Choose channel 0.\
+    Write down: the note, and whether the clip is in both channels, fixed mark and tags included.
+23. **Delete all.** In channel 1, Hold Ctrl, V. X five times. Release. Answer No. Then the same again, answering Yes.\
+    Write down: the title at the fifth X, the question, and the clips left after each answer.
+24. **Protected channel.** Rename channel 1 to `_secret`. Reference: Action Mode, O (Channel Organizer), select channel 1, F2. Clipjump Rust: Action Mode, 1, then Action Mode, R. Make channel 1 active and copy line 2.\
+    Write down: the sound and the question. Answer No. Copy line 2 again and answer Yes; copy line 3 and press Insert.\
+    Write down: where each copy went.
+25. **PitSwap.** Rename channel 1 to `pit` as in step 24. Action Mode, 0. Action Mode, P. Action Mode, P.\
+    Write down: the note and the active channel after each P.
+26. **One-time stop.** Action Mode, T. Copy line 1. Copy line 2.\
+    Write down: the note at T, the tray icon, and which copies were recorded.
+27. **Disabled.** Tray menu > Disable. Action Mode, D.\
+    Write down: whether Action Mode opens while disabled, and what D does.
+
 ## Results
 
 | Step | Reference Clipjump | Clipjump Rust | Same? |
@@ -105,10 +133,21 @@ Run only one of the two programs at a time; both react to Ctrl+V.
 | 14 | | | |
 | 15 | | | |
 | 16 | | | |
+| 17 | | | |
+| 18 | | | |
+| 19 | | | |
+| 20 | | | |
+| 21 | | | |
+| 22 | | | |
+| 23 | | | |
+| 24 | | | |
+| 25 | | | |
+| 26 | | | |
+| 27 | | | |
 
 ## Known differences
 
-These differ by design (PLAN.md decisions 14–16); they don't count as a mismatch.
+These differ by design (PLAN.md decisions 14–17); they don't count as a mismatch.
 
 - **Wording and look:** the preview, the notes and the windows have their own text and layout.
 - **Format names:** the original's "NoFormatting" is "Trim formatting" here.
@@ -118,3 +157,8 @@ These differ by design (PLAN.md decisions 14–16); they don't count as a mismat
 - **After a multi-paste, releasing Ctrl closes paste mode quietly;** the original shows "Cancelled".
 - **During a multi-paste, Common Formats pastes the clip unchanged on Enter;** the window opens only when you release Ctrl.
 - **E writes a plain file** (`Documents\Clipjump Rust export N.txt`, or `.png` for an image) instead of the original's `Documents\exportN.cj`.
+- **Renaming a channel** is R in Action Mode; Clipjump Rust has no Channel Organizer yet (M8).
+- **The Move/Copy window** also lists "(a new channel)" and selects the next channel.
+- **Action Mode** lists only the keys that work so far: 0–9, P, T, D, R, E, F2 and Esc, plus the channel list. H, O, C, X, F, B and L come later (M7, M8); M and U are dropped. Ctrl+Shift+A again closes it.
+- **Questions** (Action Mode, Delete all, a protected channel) show in the preview popup and catch only their own keys; Esc always means No or Close.
+- **T again cancels a one-time stop** in Clipjump Rust, and the tray icon is grey while one is on.

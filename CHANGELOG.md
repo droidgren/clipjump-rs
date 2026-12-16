@@ -4,6 +4,21 @@ All notable changes to Clipjump Rust are listed here, newest first. The format f
 
 ## [Unreleased]
 
+### M6: channels and Action Mode (2026-12-16)
+
+#### Added
+- **Channels.** Copies go to the active channel, and paste mode opens on it. In paste mode, Up and Down switch to the next and previous channel (they wrap around), and each channel remembers its position. Channel 0 is "Default"; only it is limited by `max_clips`.
+- **X in paste mode** now steps through Cancel, Delete, **Move**, **Copy** and **Delete all**. Move and Copy open a list of channels when you release Ctrl, with "(a new channel)" at the end; the clip goes in newest, with its fixed mark and tags. Delete all asks Y or N first and deletes fixed clips too.
+- **Protected channels:** a channel whose name starts with `_` beeps and asks before recording a copy: Y records it, N or Esc doesn't, Insert records it in channel 0.
+- **Action Mode** (Ctrl+Shift+A, or Action Mode in the tray menu): 0–9 switch to a channel (the number after the last makes a new one), P PitSwap, T one-time stop, D disable or enable, R rename the active channel, E Settings, F2 the paste-mode keys, Esc close. It shows the channels, the active one in brackets, and works while Clipjump Rust is disabled.
+- **PitSwap** switches to the channel named `pit` and back.
+- **One-time stop** doesn't record the next copy; the tray icon is grey until then, and pressing T again cancels it.
+- **Settings:** `[hotkeys]` with `action_mode`, `pitswap` and `one_time_stop`, also in the Settings dialog ("Keys that work in any program"). A key that another program has gives a note, and is tried again when the settings are saved or reloaded.
+- `--list` prints every channel.
+
+#### Changed
+- Notes from applying the settings (a hotkey in use, Run at startup failing) show together with "Settings reloaded" or the startup notes, instead of replacing each other.
+
 ## [0.2.0] - 2026-12-16
 
 Paste formats and the rest of paste mode within one channel: Z and the Common Formats window, fixed clips, tags, move to top, export, multi-paste and the key list. Built in milestone M5.

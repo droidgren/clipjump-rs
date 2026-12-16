@@ -72,6 +72,8 @@ pub fn pm_header_live(channel: &str) -> String {
 }
 
 pub const PM_EMPTY: &str = "No clips yet. Copy something first.\nRelease Ctrl to close.";
+/// Under `PM_EMPTY` when there is more than one channel.
+pub const PM_EMPTY_CHANNELS: &str = "Up and Down switch to other channels.";
 pub const PM_LIVE_EMPTY: &str = "The clipboard is empty.";
 /// Shown instead of a clip's text when it is only spaces and line breaks.
 pub const PM_BLANK: &str = "(spaces and line breaks only)";
@@ -93,7 +95,20 @@ pub const PM_CANCEL_HINT: &str = "Release Ctrl to close without pasting.";
 pub const PM_CANCEL_NEXT: &str = "Press X again to delete this clip instead.";
 pub const PM_DELETE_TITLE: &str = "Delete";
 pub const PM_DELETE_HINT: &str = "Release Ctrl to delete this clip.";
-pub const PM_DELETE_NEXT: &str = "Press X again to cancel instead.";
+pub const PM_DELETE_NEXT: &str = "Press X again to move it to another channel instead.";
+pub const PM_MOVE_TITLE: &str = "Move";
+pub const PM_MOVE_HINT: &str = "Release Ctrl to choose the channel to move this clip to.";
+pub const PM_MOVE_NEXT: &str = "Press X again to copy it instead.";
+pub const PM_COPY_TITLE: &str = "Copy";
+pub const PM_COPY_HINT: &str = "Release Ctrl to choose the channel to copy this clip to.";
+pub const PM_COPY_NEXT: &str = "Press X again to delete all clips in this channel instead.";
+pub const PM_DELETE_ALL_TITLE: &str = "Delete all";
+pub const PM_DELETE_ALL_NEXT: &str = "Press X again to cancel instead.";
+
+/// Delete all, in paste mode: "Release Ctrl to delete all 5 clips in {Default}."
+pub fn pm_delete_all_hint(channel: &str, n: usize) -> String {
+    format!("Release Ctrl to delete all {} in {{{channel}}}. You are asked first.", clip_count(n))
+}
 
 pub const TOAST_CANCELLED: &str = "Cancelled";
 pub const TOAST_DELETED: &str = "Clip deleted";
@@ -128,7 +143,8 @@ pub const PM_HELP_TITLE: &str = "Paste mode keys, with Ctrl held";
 pub const PM_HELP: &str = "Release Ctrl: paste the clip shown\n\
 V / C: older / newer clip\n\
 A: newest clip \u{00B7} 1\u{2013}9: jump that many \u{00B7} -: jump the other way\n\
-X: cancel, then delete\n\
+Up / Down: next / previous channel\n\
+X: cancel, delete, move, copy, delete all\n\
 Z: change the paste format\n\
 Space: fix the clip at its position\n\
 Q: move the clip to the top\n\
@@ -212,6 +228,128 @@ pub fn preview_body(preview: &str, more: bool) -> String {
     out
 }
 
+// Channels.
+
+/// The toast after a channel switch outside paste mode: "Channel 2 {pit} is active".
+pub fn channel_active_toast(id: u32, name: &str) -> String {
+    format!("Channel {id} {{{name}}} is active")
+}
+
+/// Action Mode, a digit past the last channel.
+pub fn channel_missing_toast(n: u32, next: u32) -> String {
+    format!("There is no channel {n}. {next} makes a new one.")
+}
+
+/// After Move or Copy: "Clip moved to {pit}".
+pub fn moved_toast(channel: &str, copy: bool) -> String {
+    format!("Clip {} to {{{channel}}}", if copy { "copied" } else { "moved" })
+}
+
+pub fn all_deleted_toast(channel: &str, n: usize) -> String {
+    format!("All {} in {{{channel}}} deleted", clip_count(n))
+}
+
+/// The Delete all prompt.
+pub fn delete_all_prompt(channel: &str, n: usize) -> String {
+    format!("Delete all {} in {{{channel}}}?", clip_count(n))
+}
+pub const DELETE_ALL_DETAIL: &str = "Fixed clips are deleted too. This can't be undone.";
+pub const DELETE_ALL_KEYS: &str = "Y: delete them \u{00B7} N or Esc: keep them";
+
+/// The prompt before a copy goes into a protected channel.
+pub fn protected_prompt(channel: &str) -> String {
+    format!("{{{channel}}} is a protected channel")
+}
+pub const PROTECTED_DETAIL: &str = "Record this copy in it?";
+/// `default`: the name of channel 0, where Insert records it instead.
+pub fn protected_keys(default: &str) -> String {
+    format!("Y: yes \u{00B7} N or Esc: no \u{00B7} Insert: record it in {{{default}}} instead")
+}
+pub const TOAST_NOT_RECORDED: &str = "Not recorded";
+
+pub const PITSWAP_NO_PIT: &str = "There is no channel named pit.\nRename one to pit first (Action Mode, R).";
+pub fn pitswap_on_toast(pit: &str) -> String {
+    format!("PitSwap: now in {{{pit}}}")
+}
+pub fn pitswap_off_toast(back: &str) -> String {
+    format!("PitSwap off: back in {{{back}}}")
+}
+pub fn pitswap_here_toast(pit: &str) -> String {
+    format!("{{{pit}}} is already the active channel.")
+}
+
+pub const TOAST_ONCE_ON: &str = "One-time stop: the next copy isn't recorded.";
+pub const TOAST_ONCE_OFF: &str = "One-time stop cancelled.";
+pub const TOAST_ONCE_USED: &str = "One-time stop: that copy wasn't recorded.";
+
+/// The tray tooltip during a one-time stop.
+pub fn tray_tip_once(channel: &str, n: usize) -> String {
+    format!("{} (one-time stop)", tray_tip(channel, n))
+}
+
+/// The Move / Copy window.
+pub const CHOOSE_MOVE_TITLE: &str = "Move to a channel - Clipjump Rust";
+pub const CHOOSE_COPY_TITLE: &str = "Copy to a channel - Clipjump Rust";
+/// "{Default} Clip 3: move it to".
+pub fn choose_prompt(header: &str, copy: bool) -> String {
+    format!("{header}: {} it to", if copy { "copy" } else { "move" })
+}
+/// A channel in the list: "1 - pit".
+pub fn channel_label(id: u32, name: &str) -> String {
+    format!("{id} - {name}")
+}
+pub fn new_channel_label(id: u32) -> String {
+    format!("{id} - (a new channel)")
+}
+
+/// The Rename window.
+pub const RENAME_TITLE: &str = "Rename channel - Clipjump Rust";
+pub fn rename_prompt(id: u32, name: &str) -> String {
+    format!("Channel {id} {{{name}}}: new name (start it with _ to protect it):")
+}
+pub fn renamed_toast(id: u32, name: &str) -> String {
+    format!("Channel {id} is now {{{name}}}")
+}
+pub const TAGS_TITLE: &str = "Tags - Clipjump Rust";
+
+// Action Mode.
+
+pub const ACTION_TITLE: &str = "Action Mode";
+/// The keys, one per line: a tab between key and action.
+pub fn action_menu(enabled: bool, once: bool) -> String {
+    format!(
+        "0\u{2013}9\tSwitch to that channel; one past the last makes a new one\n\
+         P\tPitSwap: to the pit channel and back\n\
+         T\tOne-time stop{}\n\
+         D\t{} Clipjump Rust\n\
+         R\tRename this channel\n\
+         E\tSettings\n\
+         F2\tPaste-mode keys\n\
+         Esc\tClose",
+        if once { " (on: T cancels it)" } else { ": don't record the next copy" },
+        if enabled { "Disable" } else { "Enable" }
+    )
+}
+/// The channel line: "Channels: 0 Default · [1 pit] · 2 _secret", the active one in brackets.
+pub fn action_channels<'a>(names: impl IntoIterator<Item = &'a str>, active: u32) -> String {
+    let list: Vec<String> = names
+        .into_iter()
+        .enumerate()
+        .map(|(i, n)| if i as u32 == active { format!("[{i} {n}]") } else { format!("{i} {n}") })
+        .collect();
+    format!("Channels: {}", list.join(" \u{00B7} "))
+}
+pub const ACTION_PM_KEYS_BACK: &str = "F2: back to Action Mode \u{00B7} Esc: close";
+
+/// A hotkey that another program has.
+pub fn hotkey_failed_toast(hotkey: &str, what: &str) -> String {
+    format!("{hotkey} ({what}) is in use by another program.\nChoose another key in the settings.")
+}
+pub const HOTKEY_ACTION_MODE: &str = "Action Mode";
+pub const HOTKEY_PITSWAP: &str = "PitSwap";
+pub const HOTKEY_ONE_TIME_STOP: &str = "one-time stop";
+
+pub const MENU_ACTION_MODE: &str = "Action &Mode";
 pub const MENU_ABOUT: &str = "&About Clipjump Rust";
 pub const MENU_EXIT: &str = "E&xit";
 pub const MENU_SETTINGS: &str = "&Settings...";
@@ -300,6 +438,9 @@ pub const FIELD_DELAY: &str = "The preview delay";
 pub const FIELD_X: &str = "The preview's X position";
 pub const FIELD_Y: &str = "The preview's Y position";
 pub const FIELD_IGNORE_APPS: &str = "The list of programs";
+pub const FIELD_ACTION_MODE: &str = "The Action Mode key";
+pub const FIELD_PITSWAP: &str = "The PitSwap key";
+pub const FIELD_ONE_TIME_STOP: &str = "The one-time stop key";
 /// The Settings dialog's default format list: "None" first.
 pub const DEFAULT_FORMAT_NONE: &str = "None (as copied)";
 
@@ -370,6 +511,20 @@ mod tests {
         );
         assert_eq!(on_clipboard_toast("Default", 3), "{Default} Clip 3 is on the clipboard");
         assert_eq!(export_name(2), "Clipjump Rust export 2");
+    }
+
+    #[test]
+    fn channel_strings() {
+        assert_eq!(channel_active_toast(2, "pit"), "Channel 2 {pit} is active");
+        assert_eq!(moved_toast("pit", true), "Clip copied to {pit}");
+        assert_eq!(all_deleted_toast("Default", 1), "All 1 clip in {Default} deleted");
+        assert_eq!(choose_prompt("{Default} Clip 3 of 9", false), "{Default} Clip 3 of 9: move it to");
+        assert_eq!(channel_label(1, "pit"), "1 - pit");
+        assert_eq!(action_channels(["Default", "pit", "_x"], 1), "Channels: 0 Default \u{00B7} [1 pit] \u{00B7} 2 _x");
+        assert!(action_menu(true, false).contains("D\tDisable"));
+        assert!(action_menu(false, true).contains("D\tEnable"));
+        assert!(tray_tip_once("Default", 2).ends_with("(one-time stop)"));
+        assert!(tray_tip_once("Default", usize::MAX).encode_utf16().count() < 128);
     }
 
     #[test]

@@ -39,7 +39,7 @@ END
 // scales with the font and the monitor's DPI.
 #include <windows.h>
 
-101 DIALOGEX 0, 0, 286, 296
+101 DIALOGEX 0, 0, 286, 362
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 EXSTYLE WS_EX_APPWINDOW
 CAPTION "Clipjump Rust Settings"
@@ -75,15 +75,25 @@ BEGIN
     LTEXT           "(Z changes it in paste mode)", -1, 180, 209, 94, 8
     AUTOCHECKBOX    "&Go back to this format after each paste", 1017, 15, 224, 256, 10
 
-    GROUPBOX        "Startup", -1, 7, 244, 272, 26
-    AUTOCHECKBOX    "R&un Clipjump Rust when you log on to Windows", 1012, 15, 255, 256, 10
+    GROUPBOX        "Keys that work in any program", -1, 7, 244, 272, 62
+    LTEXT           "&Action Mode", -1, 15, 259, 62, 8
+    EDITTEXT        1018, 79, 257, 96, 12, ES_AUTOHSCROLL
+    LTEXT           "PitS&wap", -1, 15, 275, 62, 8
+    EDITTEXT        1019, 79, 273, 96, 12, ES_AUTOHSCROLL
+    LTEXT           "One-ti&me stop", -1, 15, 291, 62, 8
+    EDITTEXT        1020, 79, 289, 96, 12, ES_AUTOHSCROLL
+    LTEXT           "Such as Ctrl+Shift+A: Ctrl, Alt or Win, and a letter, a digit, F1 to F24 or Insert. Empty = no key.", -1, 182, 257, 91, 44
 
-    PUSHBUTTON      "&Edit settings file", 1013, 7, 276, 76, 14
-    DEFPUSHBUTTON   "OK", IDOK, 175, 276, 50, 14
-    PUSHBUTTON      "Cancel", IDCANCEL, 229, 276, 50, 14
+    GROUPBOX        "Startup", -1, 7, 310, 272, 26
+    AUTOCHECKBOX    "R&un Clipjump Rust when you log on to Windows", 1012, 15, 321, 256, 10
+
+    PUSHBUTTON      "&Edit settings file", 1013, 7, 342, 76, 14
+    DEFPUSHBUTTON   "OK", IDOK, 175, 342, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 229, 342, 50, 14
 END
 
-// Tags (T in paste mode; src/tags_dlg.rs).
+// One line of text: Tags (T in paste mode) and Rename channel (Action Mode R);
+// src/tags_dlg.rs sets the caption.
 102 DIALOGEX 0, 0, 260, 62
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 EXSTYLE WS_EX_APPWINDOW | WS_EX_TOPMOST
@@ -115,4 +125,18 @@ BEGIN
     PUSHBUTTON      "&Apply, then choose another", 1206, 7, 229, 100, 14
     DEFPUSHBUTTON   "&Paste", IDOK, 289, 229, 50, 14
     PUSHBUTTON      "Cancel", IDCANCEL, 343, 229, 50, 14
+END
+
+// The channel chooser (Move and Copy in paste mode; src/channel_dlg.rs sets
+// the caption).
+104 DIALOGEX 0, 0, 200, 150
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_APPWINDOW | WS_EX_TOPMOST
+CAPTION "Channel - Clipjump Rust"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "", 1301, 7, 7, 186, 8, SS_NOPREFIX | SS_ENDELLIPSIS
+    LISTBOX         1302, 7, 19, 186, 102, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_BORDER | WS_TABSTOP
+    DEFPUSHBUTTON   "OK", IDOK, 89, 129, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 143, 129, 50, 14
 END
