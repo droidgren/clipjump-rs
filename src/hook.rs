@@ -19,6 +19,8 @@
 //!   Mode, Delete all, a protected channel), the keys it lists are swallowed
 //!   and sent to the app when pressed without Ctrl, Alt or Win. Other keys
 //!   pass through, as with the original's `TT_Console`.
+//! - **Search.** While the search box of search-paste mode is open, every
+//!   key passes through to it, and releasing Ctrl doesn't end paste mode.
 //! - **Injected keys** pass through untouched: ours (tagged with `INJECT_TAG`)
 //!   and those of other programs (AutoHotkey, remote tools).
 
@@ -58,6 +60,7 @@ pub const EV_PROMPT_KEY: usize = 4;
 
 const MODE_IDLE: u8 = 0;
 const MODE_ACTIVE: u8 = 1;
+const MODE_SEARCH: u8 = 2;
 
 /// Asks the hook thread to install a fresh hook.
 const WM_HOOK_REINSTALL: u32 = WM_APP + 1;
@@ -133,6 +136,16 @@ pub fn set_idle() {
     MODE.store(MODE_IDLE, Ordering::Relaxed);
 }
 
+/// The search box is open: keys go to it, and Ctrl may be released.
+pub fn set_search() {
+    MODE.store(MODE_SEARCH, Ordering::Relaxed);
+}
+
+/// Back from the search box to paste mode, with Ctrl held.
+pub fn set_active() {
+    MODE.store(MODE_ACTIVE, Ordering::Relaxed);
+}
+
 pub fn set_passthrough(on: bool) {
     PASSTHROUGH.store(on, Ordering::Relaxed);
 }
@@ -174,7 +187,8 @@ fn handle(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
         return false;
     }
     let vk = kb.vkCode;
-    let active = MODE.load(Ordering::Relaxed) == MODE_ACTIVE;
+    let mode = MODE.load(Ordering::Relaxed);
+    let active = mode == MODE_ACTIVE;
     match msg {
         WM_KEYUP | WM_SYSKEYUP => {
             if swallowed_take(vk) {
@@ -192,6 +206,9 @@ fn handle(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
             false
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if mode == MODE_SEARCH {
+                return false;
+            }
             let trigger = TRIGGER_VK.load(Ordering::Relaxed);
             if active {
                 if key_for_vk(vk, trigger).is_some() {

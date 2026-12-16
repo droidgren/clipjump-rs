@@ -393,3 +393,64 @@ In Notepad, type the lines `one`, `two`, `three`, `four` and `five`, and leave e
   **Expected:** It starts in {Default}, and the channels and their clips are kept. `--list` prints one section per channel: "0 {Default}: … clips", "1 {pit}: …", "2 {_secret}: 0 clips".
 - [x] **27.** Exit.\
   **Expected:** The log has channel numbers, `action mode` and `pitswap` lines, and no clip text or channel names.
+
+## M7: history and search-paste mode
+
+Start from an empty data folder, with Notepad at hand:
+
+```bat
+:: cmd
+clipjump-rs.exe --data %TEMP%\cjrs-m7 --debug
+```
+
+```powershell
+# PowerShell
+.\clipjump-rs.exe --data $env:TEMP\cjrs-m7 --debug
+```
+
+In Notepad, type the lines `apple pie`, `banana split`, `cherry tart`, `apple crumble` and `date loaf`, and leave empty lines below them for the pastes.
+
+- [x] **1.** Copy the five lines, one at a time. Tray menu > History.\
+  **Expected:** The window "History - Clipjump Rust" lists 5 entries, newest (`date loaf`) first, with Copied, Size and From (Notepad's exe name). The status line says "5 entries, …" and the search box has the focus.
+- [x] **2.** Type `apple`. Then `APPLE CRUM`.\
+  **Expected:** `apple` leaves 2 entries ("2 of 5 entries"); `APPLE CRUM` leaves only `apple crumble`.
+- [x] **3.** **Insta-paste.** Press Down (to the list), then Space.\
+  **Expected:** The window closes and `apple crumble` is pasted into Notepad. The tray tooltip still says 5 clips (the paste isn't recorded). Hold Ctrl, V: paste mode starts on "{Default} Clipboard". X, release.
+- [x] **4.** Open History again. Click the Size header, then Copied twice. Double-click `banana split`.\
+  **Expected:** The list sorts by size with an arrow in the header; Copied sorts oldest first, then newest first again. The preview window "Text, 1 line - Clipjump Rust" shows `banana split`. Type `split` in Find and press Enter: it is selected. Esc closes the preview.
+- [x] **5.** Select `cherry tart` and press Ctrl+C. Close the window.\
+  **Expected:** "Transferred to Clipjump Rust {Default}" appears: the copy is recorded (6 clips). History now has 6 entries.
+- [x] **6.** Open History; select `date loaf`, Del. Right-click an entry.\
+  **Expected:** `date loaf` is gone and the next entry is selected. The menu has Preview, Paste, Copy, Export to a file and Delete.
+- [x] **7.** **Search-paste mode.** Close History. In Notepad, Hold Ctrl, V, F. Release Ctrl. Type `tart`.\
+  **Expected:** A search box opens where the preview was, with "Search all channels" in grey, and the preview moves below it showing paste mode's clip and the keys. Releasing Ctrl doesn't paste. After `tart`: "{Default} Clip 1 of 6" (`cherry tart`, copied again in step 5) with "Match 1 of 2"; Up shows the older `cherry tart`, "Clip 4 of 6".
+- [x] **8.** Type a space and `zzz`. Press Enter. Delete `zzz` again.\
+  **Expected:** "No match"; Enter does nothing. Without `zzz` the match is back.
+- [x] **9.** Clear the box and type `apple`. Press Up, Up, Down. Press Enter.\
+  **Expected:** "Match 1 of 2", Up "Match 2 of 2" (older), Up wraps to 1, Down to 2. Enter pastes the match shown into Notepad and closes the box.
+- [x] **10.** **Other channels.** Action Mode, 1 (a new channel). Copy `banana split` again. Action Mode, 0. Hold Ctrl, V, F, type `banana`.\
+  **Expected:** The first match is in {Default} (the active channel first), Up shows the one in {1}. Esc: "Cancelled", nothing pasted, Notepad has the focus.
+- [x] **11.** Hold Ctrl, V, F, type `banana`, Up (to {1}), then hold Ctrl and press F.\
+  **Expected:** The box closes and paste mode shows "{1} Clip 1 of 1". Release Ctrl: it pastes `banana split`, and the active channel is {1} (tooltip).
+- [x] **12.** **Multi-paste.** Hold Ctrl, V, F, type `apple`, then hold Ctrl and press Enter twice; Esc.\
+  **Expected:** Each Ctrl+Enter pastes the match into Notepad and the box comes back. Esc ends it.
+- [x] **13.** Hold Ctrl, V, F; click on the Notepad window.\
+  **Expected:** The box closes ("Cancelled").
+- [x] **14.** **The pit and incognito.** Action Mode, R, name channel 1 `pit`. Copy `pit only` (it goes to {pit}, the active channel). Action Mode, 0. Tray menu > Incognito; copy `secret`. Open History.\
+  **Expected:** Neither `pit only` nor `secret` is in the history (both are clips). With Incognito on, the menu item is checked and the tooltip ends in "(incognito)". Turn it off again.
+- [x] **15.** **Keys.** Settings: the dialog has two columns, with History (Remember copies for 30 days, two checkboxes) and four keys. Set History to `Ctrl+Alt+H` and OK. Press Ctrl+Alt+H; press it again with the window open. Close it. Action Mode, H.\
+  **Expected:** Ctrl+Alt+H opens the History window, and again brings it to the front. Action Mode H opens it too.
+- [x] **16.** Settings: uncheck "Close the History window after pasting"; OK. In History, Space on an entry.\
+  **Expected:** It is pasted into Notepad and the History window comes back to the front.
+- [x] **17.** Settings: check "Also keep copied images"; OK. Snip a screenshot (Win+Shift+S). In History, double-click it.\
+  **Expected:** An "Image" entry; the preview shows the picture fitted to the window, titled "Image, w × h - Clipjump Rust". Resize the window: the picture follows. Copy pastes into Paint.
+- [x] **18.** In History, "Clear all..."; answer No, then do it again and answer Yes.\
+  **Expected:** No keeps everything; Yes asks "Delete all N entries in the history? This can't be undone." first, then the list is empty.
+- [x] **19.** **Retention.** Copy two lines. Settings: Remember copies for `0` days; OK.\
+  **Expected:** It asks "Turning the history off deletes 2 entries from the history." Yes. Tray menu > History says the history is off.
+- [x] **20.** Exit and start Clipjump Rust again with the same command. Run `clipjump-rs.exe --data %TEMP%\cjrs-m7 --list`.\
+  **Expected:** The clips are kept; `--list` ends with "History: 0 entries, 0 B".
+- [x] **21.** Set `keep_days = 30` in the file, save, copy a line, exit and start again.\
+  **Expected:** History has that one entry after the restart.
+- [x] **22.** Exit.\
+  **Expected:** The log has `history entry`, `search-paste mode` and `history window` lines, and no clip text, search text or tags.

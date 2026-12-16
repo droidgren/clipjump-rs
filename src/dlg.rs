@@ -1,13 +1,15 @@
 //! Helpers for the dialogs made from templates in the `.rc` file (Settings,
 //! Tags, Common Formats).
 
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{InvalidateRect, MapWindowPoints};
 use windows::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED, CheckDlgButton, IsDlgButtonChecked};
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CB_ADDSTRING, CB_GETCURSEL, CB_GETITEMDATA, CB_SETCURSEL, CB_SETITEMDATA, DestroyIcon, GetDlgItem,
-    GetWindowTextLengthW, GetWindowTextW, HICON, ICON_BIG, ICON_SMALL, MESSAGEBOX_STYLE, MessageBoxW,
-    SendDlgItemMessageW, SendMessageW, SetDlgItemTextW, WM_SETICON,
+    CB_ADDSTRING, CB_GETCURSEL, CB_GETITEMDATA, CB_SETCURSEL, CB_SETITEMDATA, DestroyIcon, GetClientRect, GetDlgItem,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HICON, ICON_BIG, ICON_SMALL, MESSAGEBOX_STYLE, MINMAXINFO,
+    MessageBoxW, SWP_NOACTIVATE, SWP_NOZORDER, SendDlgItemMessageW, SendMessageW, SetDlgItemTextW, SetWindowPos,
+    WM_SETICON,
 };
 use windows::core::PCWSTR;
 
@@ -117,6 +119,77 @@ pub fn set_icons(hwnd: HWND, hinst: HINSTANCE) -> Vec<HICON> {
         }
     }
     icons
+}
+
+/// How a control follows the window's size (`Layout`).
+pub const MOVE_X: u8 = 1;
+pub const MOVE_Y: u8 = 2;
+pub const GROW_X: u8 = 4;
+pub const GROW_Y: u8 = 8;
+
+/// Keeps the controls of a resizable dialog in place: each moves or grows by
+/// as much as the client area has changed since `new`.
+pub struct Layout {
+    client: (i32, i32),
+    /// The window's first size, also its smallest.
+    pub min: (i32, i32),
+    items: Vec<(i32, RECT, u8)>,
+}
+
+impl Layout {
+    /// Takes the controls' places as they are now; call it in WM_INITDIALOG.
+    pub fn new(hwnd: HWND, items: &[(i32, u8)]) -> Layout {
+        let mut cr = RECT::default();
+        let mut wr = RECT::default();
+        unsafe {
+            let _ = GetClientRect(hwnd, &mut cr);
+            let _ = GetWindowRect(hwnd, &mut wr);
+        }
+        let items = items
+            .iter()
+            .filter_map(|&(id, how)| {
+                let h = item(hwnd, id)?;
+                let mut r = RECT::default();
+                unsafe {
+                    GetWindowRect(h, &mut r).ok()?;
+                    let mut pts = [POINT { x: r.left, y: r.top }, POINT { x: r.right, y: r.bottom }];
+                    MapWindowPoints(None, Some(hwnd), &mut pts);
+                    r = RECT { left: pts[0].x, top: pts[0].y, right: pts[1].x, bottom: pts[1].y };
+                }
+                Some((id, r, how))
+            })
+            .collect();
+        Layout { client: (cr.right, cr.bottom), min: (wr.right - wr.left, wr.bottom - wr.top), items }
+    }
+
+    /// Places the controls for a client area of `w` x `h` (WM_SIZE).
+    pub fn apply(&self, hwnd: HWND, w: i32, h: i32) {
+        let (dx, dy) = (w - self.client.0, h - self.client.1);
+        for &(id, r, how) in &self.items {
+            let Some(c) = item(hwnd, id) else { continue };
+            let on = |f: u8, d: i32| if how & f != 0 { d } else { 0 };
+            unsafe {
+                let _ = SetWindowPos(
+                    c,
+                    None,
+                    r.left + on(MOVE_X, dx),
+                    r.top + on(MOVE_Y, dy),
+                    (r.right - r.left + on(GROW_X, dx)).max(0),
+                    (r.bottom - r.top + on(GROW_Y, dy)).max(0),
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, true);
+        }
+    }
+
+    /// WM_GETMINMAXINFO: not smaller than at first.
+    pub fn limit(&self, lparam: LPARAM) {
+        let mmi = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+        mmi.ptMinTrackSize = POINT { x: self.min.0, y: self.min.1 };
+    }
 }
 
 pub fn destroy_icons(icons: &mut Vec<HICON>) {

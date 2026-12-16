@@ -4,6 +4,20 @@ All notable changes to Clipjump Rust are listed here, newest first. The format f
 
 ## [Unreleased]
 
+### M7: history and search-paste mode (2026-12-16)
+
+#### Added
+- **History.** Every recorded copy is also added to a history, kept for `keep_days` (30 by default) and then deleted: at startup, every hour, after each copy and when the setting changes. `keep_days = 0` turns the history off and deletes it. Text is kept as plain text, file lists as their paths, and images only with `store_images` (at preview size). Copies to the channel named `pit` are never added.
+- **History window** (tray menu History, Action Mode H, or the `history` key): the entries newest first, with when they were copied, their size and the program they came from. Typing in the search box filters the list (every word must match, any case); column headers sort. Space or a middle-click pastes into the window you were in before, and the window closes (`close_after_paste`); Enter or a double-click previews; Ctrl+C copies (recorded as a new copy); Ctrl+E exports to the Documents folder; Del deletes; "Clear all" deletes everything after asking; F5 reloads; right-click has a menu. Several selected text entries paste and copy as one text, a line each. The window is resizable and updates while it is open.
+- **Preview window:** the whole text with a Find box (Enter finds the next match, any case), or the picture fitted to the window; Copy puts it on the clipboard.
+- **Search-paste mode:** F in paste mode opens a search box where the preview was. It searches the text and tags of every channel, the active channel first, newest first; the preview below the box shows the match with "Match 2 of 5". Up and Down go to older and newer matches, Enter pastes the match (the active channel stays), Ctrl+Enter pastes it and keeps searching, Ctrl+F goes back to paste mode on the match (switching channel), Esc or clicking elsewhere cancels. Paste formats apply as in paste mode.
+- **Incognito** in the tray menu: copies are still recorded as clips but not added to the history. The tooltip says "(incognito)". It isn't saved.
+- **Settings:** `[history]` with `keep_days`, `store_images` and `close_after_paste`, and `history` under `[hotkeys]`. The Settings dialog has two columns now, with a History group and the History key; it asks before fewer days delete history entries.
+- `--list` ends with the number of history entries and their size.
+
+#### Changed
+- The database is at version 2 (a `history` table). Version 0.3.0 can't open it once 0.4 has run.
+
 ## [0.3.0] - 2026-12-16
 
 Channels: Up and Down in paste mode, move, copy and delete all, protected channels, PitSwap and one-time stop, with Action Mode and global hotkeys. Built in milestone M6.

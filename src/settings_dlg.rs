@@ -18,8 +18,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::dlg::{self, checked, combo_add, combo_select, combo_value, set_check, set_text, text};
 use crate::formats::Format;
 use crate::hotkey::{self, Trigger};
+use crate::model::history_cutoff;
 use crate::res::{self, *};
-use crate::settings::{self, Anchor, MAX_CLIPS_LIMIT, MAX_COORD, MAX_DELAY_MS, Settings};
+use crate::settings::{self, Anchor, MAX_CLIPS_LIMIT, MAX_COORD, MAX_DELAY_MS, MAX_KEEP_DAYS, Settings};
 use crate::{dlog, strings};
 
 /// How the dialog was closed.
@@ -31,11 +32,14 @@ pub enum Choice {
     EditFile,
 }
 
-struct Ctx {
+struct Ctx<'a> {
     hinst: HINSTANCE,
     initial: Settings,
     /// Clips in the channel now, to warn before a lower limit deletes some.
     clips: usize,
+    /// When each history entry was copied, to warn before fewer days delete
+    /// some.
+    history: &'a [i64],
     choice: Choice,
     /// Set on the dialog; destroyed when it closes.
     icons: Vec<HICON>,
@@ -56,8 +60,8 @@ pub fn focus_if_open() -> bool {
 }
 
 /// Modal; returns when the dialog closes. Don't hold app state borrowed across it.
-pub fn show(hinst: HINSTANCE, current: &Settings, clips: usize) -> Choice {
-    let mut ctx = Ctx { hinst, initial: current.clone(), clips, choice: Choice::Cancel, icons: Vec::new() };
+pub fn show(hinst: HINSTANCE, current: &Settings, clips: usize, history: &[i64]) -> Choice {
+    let mut ctx = Ctx { hinst, initial: current.clone(), clips, history, choice: Choice::Cancel, icons: Vec::new() };
     let r = unsafe {
         DialogBoxParamW(
             Some(hinst),
@@ -129,6 +133,9 @@ fn init(hwnd: HWND, ctx: &mut Ctx) {
     }
     set_check(hwnd, IDC_REVERT_FORMAT, s.revert_format);
     set_check(hwnd, IDC_RUN_AT_LOGIN, s.run_at_login);
+    set_text(hwnd, IDC_KEEP_DAYS, &s.keep_days.to_string());
+    set_check(hwnd, IDC_STORE_IMAGES, s.store_images);
+    set_check(hwnd, IDC_CLOSE_AFTER_PASTE, s.close_after_paste);
     for (id, key) in hotkey_fields(s) {
         set_text(hwnd, id, &hotkey::hotkey_text(key));
     }
@@ -164,11 +171,12 @@ fn number(hwnd: HWND, id: i32, what: &str, lo: i64, hi: i64) -> Result<i64, Inva
 }
 
 /// The global hotkey edits and their values.
-fn hotkey_fields(s: &Settings) -> [(i32, Option<hotkey::Hotkey>); 3] {
+fn hotkey_fields(s: &Settings) -> [(i32, Option<hotkey::Hotkey>); 4] {
     [
         (IDC_ACTION_MODE_KEY, s.action_mode_key),
         (IDC_PITSWAP_KEY, s.pitswap_key),
         (IDC_ONE_TIME_STOP_KEY, s.one_time_stop_key),
+        (IDC_HISTORY_KEY, s.history_key),
     ]
 }
 
@@ -204,6 +212,8 @@ fn read(hwnd: HWND, initial: &Settings) -> Result<Settings, Invalid> {
     let action_mode_key = hotkey_field(hwnd, IDC_ACTION_MODE_KEY, strings::FIELD_ACTION_MODE)?;
     let pitswap_key = hotkey_field(hwnd, IDC_PITSWAP_KEY, strings::FIELD_PITSWAP)?;
     let one_time_stop_key = hotkey_field(hwnd, IDC_ONE_TIME_STOP_KEY, strings::FIELD_ONE_TIME_STOP)?;
+    let history_key = hotkey_field(hwnd, IDC_HISTORY_KEY, strings::FIELD_HISTORY_KEY)?;
+    let keep_days = number(hwnd, IDC_KEEP_DAYS, strings::FIELD_KEEP_DAYS, 0, MAX_KEEP_DAYS as i64)? as u32;
     let s = Settings {
         max_clips,
         store_duplicates: checked(hwnd, IDC_STORE_DUPLICATES),
@@ -226,11 +236,16 @@ fn read(hwnd: HWND, initial: &Settings) -> Result<Settings, Invalid> {
         action_mode_key,
         pitswap_key,
         one_time_stop_key,
+        history_key,
+        keep_days,
+        store_images: checked(hwnd, IDC_STORE_IMAGES),
+        close_after_paste: checked(hwnd, IDC_CLOSE_AFTER_PASTE),
     };
     if let Some((name, e)) = settings::hotkey_clash(&s) {
         let (id, what) = match name {
             "action_mode" => (IDC_ACTION_MODE_KEY, strings::FIELD_ACTION_MODE),
             "pitswap" => (IDC_PITSWAP_KEY, strings::FIELD_PITSWAP),
+            "history" => (IDC_HISTORY_KEY, strings::FIELD_HISTORY_KEY),
             _ => (IDC_ONE_TIME_STOP_KEY, strings::FIELD_ONE_TIME_STOP),
         };
         return Err(Invalid(id, strings::invalid_field(what, &e)));
@@ -261,6 +276,16 @@ fn on_ok(hwnd: HWND, ctx: &mut Ctx) {
         let r = message(hwnd, &strings::confirm_trim(ctx.clips, s.max_clips), MB_YESNO | MB_ICONQUESTION);
         if r != IDYES.0 {
             return;
+        }
+    }
+    if s.keep_days < ctx.initial.keep_days {
+        let cutoff = history_cutoff(crate::worker::now_utc_ms(), s.keep_days);
+        let gone = ctx.history.iter().filter(|&&t| t < cutoff).count();
+        if gone > 0 {
+            let r = message(hwnd, &strings::confirm_history_trim(gone, s.keep_days), MB_YESNO | MB_ICONQUESTION);
+            if r != IDYES.0 {
+                return;
+            }
         }
     }
     ctx.choice = Choice::Save(s);
@@ -336,9 +361,14 @@ mod tests {
             action_mode_key: None,
             pitswap_key: hotkey::Hotkey::parse("Ctrl+Alt+P").unwrap(),
             one_time_stop_key: hotkey::Hotkey::parse("Win+Shift+O").unwrap(),
+            history_key: hotkey::Hotkey::parse("Ctrl+Alt+H").unwrap(),
+            keep_days: 7,
+            store_images: true,
+            close_after_paste: false,
         };
         for s in [initial, Settings::default()] {
-            let mut ctx = Ctx { hinst, initial: s.clone(), clips: 0, choice: Choice::Cancel, icons: Vec::new() };
+            let mut ctx =
+                Ctx { hinst, initial: s.clone(), clips: 0, history: &[], choice: Choice::Cancel, icons: Vec::new() };
             let hwnd = unsafe {
                 CreateDialogParamW(
                     Some(hinst),

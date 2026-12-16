@@ -74,6 +74,15 @@ pub struct Settings {
     pub pitswap_key: Option<Hotkey>,
     /// Don't record the next copy.
     pub one_time_stop_key: Option<Hotkey>,
+    /// Opens the History window.
+    pub history_key: Option<Hotkey>,
+    // [history]
+    /// Days a history entry is kept; 0 = no history.
+    pub keep_days: u32,
+    /// Images go into the history too (as preview-size pictures).
+    pub store_images: bool,
+    /// The History window closes after pasting from it.
+    pub close_after_paste: bool,
     // [startup]
     pub run_at_login: bool,
 }
@@ -102,6 +111,11 @@ impl Default for Settings {
             action_mode_key: Some(Hotkey { mods: hotkey::MOD_CONTROL | hotkey::MOD_SHIFT, vk: 0x41 }),
             pitswap_key: None,
             one_time_stop_key: None,
+            history_key: None,
+            // As in the original (Days_to_store, Store_Images, HisCloseOnInstaPaste).
+            keep_days: 30,
+            store_images: false,
+            close_after_paste: true,
             run_at_login: false,
         }
     }
@@ -111,13 +125,20 @@ impl Settings {
     /// No hotkeys at all: what a clashing hotkey falls back to when its
     /// default clashes too.
     fn none_keys() -> Settings {
-        Settings { action_mode_key: None, pitswap_key: None, one_time_stop_key: None, ..Settings::default() }
+        Settings {
+            action_mode_key: None,
+            pitswap_key: None,
+            one_time_stop_key: None,
+            history_key: None,
+            ..Settings::default()
+        }
     }
 }
 
 pub const MAX_CLIPS_LIMIT: u32 = 1_000_000;
 pub const MAX_DELAY_MS: u32 = 5000;
 pub const MAX_COORD: i32 = 100_000;
+pub const MAX_KEEP_DAYS: u32 = 36_500;
 
 /// Written on the first run. Parses to `Settings::default()` (tested).
 pub const DEFAULT_FILE: &str = r#"# Clipjump Rust settings.
@@ -142,7 +163,7 @@ ignore_apps = ["Clipjump.exe", "Clipjump_x64.exe"]
 
 [paste_mode]
 # Hold Ctrl and tap this key to open paste mode: "Ctrl+" and a letter, a
-# digit, F1 to F24 or Insert. C, X, A, Z, Q, S, E, T, F1 and 1-9 are
+# digit, F1 to F24 or Insert. C, X, A, Z, Q, S, E, T, F, F1 and 1-9 are
 # paste-mode keys.
 trigger = "Ctrl+V"
 # Start on the clip pasted last, until something new is copied.
@@ -177,6 +198,18 @@ action_mode = "Ctrl+Shift+A"
 pitswap = ""
 # One-time stop: don't record the next copy.
 one_time_stop = ""
+# The History window: every copy of the last keep_days days, to search and
+# paste again.
+history = ""
+
+[history]
+# Days to keep each copy in the history. 0 = no history: nothing is added,
+# and what is there is deleted.
+keep_days = 30
+# Keep images in the history too, at preview size (up to 960 x 720).
+store_images = false
+# Close the History window after pasting from it.
+close_after_paste = true
 
 [startup]
 # Start Clipjump Rust when you log on to Windows.
@@ -222,7 +255,7 @@ struct Field {
     write: fn(&Settings) -> Value,
 }
 
-const SECTIONS: [&str; 4] = ["capture", "paste_mode", "hotkeys", "startup"];
+const SECTIONS: [&str; 5] = ["capture", "paste_mode", "hotkeys", "history", "startup"];
 
 const FIELDS: &[Field] = &[
     Field {
@@ -355,6 +388,30 @@ const FIELDS: &[Field] = &[
         write: |s| Value::from(hotkey::hotkey_text(s.one_time_stop_key)),
     },
     Field {
+        section: "hotkeys",
+        key: "history",
+        read: |s, i| check_hotkey(string(i)?).map(|v| s.history_key = v),
+        write: |s| Value::from(hotkey::hotkey_text(s.history_key)),
+    },
+    Field {
+        section: "history",
+        key: "keep_days",
+        read: |s, i| int(i, 0, MAX_KEEP_DAYS as i64).map(|v| s.keep_days = v as u32),
+        write: |s| Value::from(s.keep_days as i64),
+    },
+    Field {
+        section: "history",
+        key: "store_images",
+        read: |s, i| boolean(i).map(|v| s.store_images = v),
+        write: |s| Value::from(s.store_images),
+    },
+    Field {
+        section: "history",
+        key: "close_after_paste",
+        read: |s, i| boolean(i).map(|v| s.close_after_paste = v),
+        write: |s| Value::from(s.close_after_paste),
+    },
+    Field {
         section: "startup",
         key: "run_at_login",
         read: |s, i| boolean(i).map(|v| s.run_at_login = v),
@@ -423,8 +480,13 @@ pub fn check_hotkey(s: &str) -> Result<Option<Hotkey>, String> {
 }
 
 /// The `[hotkeys]` keys with their values, in file order.
-pub fn hotkeys(s: &Settings) -> [(&'static str, Option<Hotkey>); 3] {
-    [("action_mode", s.action_mode_key), ("pitswap", s.pitswap_key), ("one_time_stop", s.one_time_stop_key)]
+pub fn hotkeys(s: &Settings) -> [(&'static str, Option<Hotkey>); 4] {
+    [
+        ("action_mode", s.action_mode_key),
+        ("pitswap", s.pitswap_key),
+        ("one_time_stop", s.one_time_stop_key),
+        ("history", s.history_key),
+    ]
 }
 
 /// The first hotkey that clashes with the trigger or with an earlier hotkey:
@@ -447,6 +509,7 @@ fn clear_hotkey(s: &mut Settings, name: &str, base: &Settings) {
     match name {
         "action_mode" => s.action_mode_key = base.action_mode_key,
         "pitswap" => s.pitswap_key = base.pitswap_key,
+        "history" => s.history_key = base.history_key,
         _ => s.one_time_stop_key = base.one_time_stop_key,
     }
 }
@@ -651,6 +714,11 @@ cycle_formats = ["uppercase", "common"]
 action_mode = "Alt+F2"
 pitswap = "ctrl+alt+p"
 one_time_stop = "Win+Shift+O"
+history = "Ctrl+Alt+H"
+[history]
+keep_days = 7
+store_images = true
+close_after_paste = false
 [startup]
 run_at_login = true
 "#;
@@ -677,6 +745,10 @@ run_at_login = true
                 action_mode_key: Some(Hotkey { mods: hotkey::MOD_ALT, vk: 0x71 }),
                 pitswap_key: Some(Hotkey { mods: hotkey::MOD_CONTROL | hotkey::MOD_ALT, vk: 0x50 }),
                 one_time_stop_key: Some(Hotkey { mods: hotkey::MOD_WIN | hotkey::MOD_SHIFT, vk: 0x4F }),
+                history_key: Some(Hotkey { mods: hotkey::MOD_CONTROL | hotkey::MOD_ALT, vk: 0x48 }),
+                keep_days: 7,
+                store_images: true,
+                close_after_paste: false,
                 run_at_login: true,
             }
         );
@@ -716,10 +788,12 @@ run_at_login = true
         assert!(err("[paste_mode]\ntrigger = \"Ctrl+5\"").contains("paste-mode key"));
         assert!(err("[paste_mode]\ntrigger = \"Ctrl+C\"").contains("paste-mode key"));
         // The paste-mode keys added in M5.
-        for k in ["Z", "Q", "S", "E", "T", "F1"] {
+        for k in ["Z", "Q", "S", "E", "T", "F1", "F"] {
             assert!(err(&format!("[paste_mode]\ntrigger = \"Ctrl+{k}\"")).contains("paste-mode key"), "{k}");
         }
         assert!(err("[paste_mode]\npreview_anchor = \"top\"").contains("\"mouse\""));
+        assert!(err("[history]\nkeep_days = -1").contains("0 to 36500"));
+        assert!(err("[history]\nstore_images = \"yes\"").contains("true or false"));
         assert!(err("[paste_mode]\npreview_delay_ms = 6000").contains("0 to 5000"));
         assert!(err("[paste_mode]\ndefault_format = \"bold\"").contains("unknown format \"bold\""));
         assert!(err("[paste_mode]\ndefault_format = \"regex_replace\"").contains("only in Common Formats"));

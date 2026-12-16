@@ -38,8 +38,9 @@ END
 // The Settings dialog (src/settings_dlg.rs). Units are dialog units, so it
 // scales with the font and the monitor's DPI.
 #include <windows.h>
+#include <commctrl.h>
 
-101 DIALOGEX 0, 0, 286, 362
+101 DIALOGEX 0, 0, 560, 266
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 EXSTYLE WS_EX_APPWINDOW
 CAPTION "Clipjump Rust Settings"
@@ -75,21 +76,31 @@ BEGIN
     LTEXT           "(Z changes it in paste mode)", -1, 180, 209, 94, 8
     AUTOCHECKBOX    "&Go back to this format after each paste", 1017, 15, 224, 256, 10
 
-    GROUPBOX        "Keys that work in any program", -1, 7, 244, 272, 62
-    LTEXT           "&Action Mode", -1, 15, 259, 62, 8
-    EDITTEXT        1018, 79, 257, 96, 12, ES_AUTOHSCROLL
-    LTEXT           "PitS&wap", -1, 15, 275, 62, 8
-    EDITTEXT        1019, 79, 273, 96, 12, ES_AUTOHSCROLL
-    LTEXT           "One-ti&me stop", -1, 15, 291, 62, 8
-    EDITTEXT        1020, 79, 289, 96, 12, ES_AUTOHSCROLL
-    LTEXT           "Such as Ctrl+Shift+A: Ctrl, Alt or Win, and a letter, a digit, F1 to F24 or Insert. Empty = no key.", -1, 182, 257, 91, 44
+    GROUPBOX        "History", -1, 286, 4, 267, 76
+    LTEXT           "Remem&ber copies for", -1, 294, 19, 72, 8
+    EDITTEXT        1021, 368, 17, 38, 12, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "days (0 = keep no history)", -1, 411, 19, 136, 8
+    AUTOCHECKBOX    "Also keep copied images (&larger database)", 1022, 294, 34, 252, 10
+    AUTOCHECKBOX    "&Close the History window after pasting", 1023, 294, 47, 252, 10
+    LTEXT           "Copies to the pit channel and while incognito are never kept.", -1, 294, 62, 252, 8
 
-    GROUPBOX        "Startup", -1, 7, 310, 272, 26
-    AUTOCHECKBOX    "R&un Clipjump Rust when you log on to Windows", 1012, 15, 321, 256, 10
+    GROUPBOX        "Keys that work in any program", -1, 286, 84, 267, 78
+    LTEXT           "&Action Mode", -1, 294, 99, 62, 8
+    EDITTEXT        1018, 358, 97, 96, 12, ES_AUTOHSCROLL
+    LTEXT           "PitS&wap", -1, 294, 115, 62, 8
+    EDITTEXT        1019, 358, 113, 96, 12, ES_AUTOHSCROLL
+    LTEXT           "One-ti&me stop", -1, 294, 131, 62, 8
+    EDITTEXT        1020, 358, 129, 96, 12, ES_AUTOHSCROLL
+    LTEXT           "&History", -1, 294, 147, 62, 8
+    EDITTEXT        1024, 358, 145, 96, 12, ES_AUTOHSCROLL
+    LTEXT           "Such as Ctrl+Shift+A: Ctrl, Alt or Win, and a letter, a digit, F1 to F24 or Insert. Empty = no key.", -1, 461, 97, 86, 60
 
-    PUSHBUTTON      "&Edit settings file", 1013, 7, 342, 76, 14
-    DEFPUSHBUTTON   "OK", IDOK, 175, 342, 50, 14
-    PUSHBUTTON      "Cancel", IDCANCEL, 229, 342, 50, 14
+    GROUPBOX        "Startup", -1, 286, 166, 267, 26
+    AUTOCHECKBOX    "R&un Clipjump Rust when you log on to Windows", 1012, 294, 177, 252, 10
+
+    PUSHBUTTON      "&Edit settings file", 1013, 7, 246, 76, 14
+    DEFPUSHBUTTON   "OK", IDOK, 449, 246, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 503, 246, 50, 14
 END
 
 // One line of text: Tags (T in paste mode) and Rename channel (Action Mode R);
@@ -139,4 +150,39 @@ BEGIN
     LISTBOX         1302, 7, 19, 186, 102, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_BORDER | WS_TABSTOP
     DEFPUSHBUTTON   "OK", IDOK, 89, 129, 50, 14
     PUSHBUTTON      "Cancel", IDCANCEL, 143, 129, 50, 14
+END
+
+// The History window (src/history_dlg.rs). Resizable: the code moves the
+// controls when it is resized.
+105 DIALOGEX 0, 0, 480, 300
+STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "History - Clipjump Rust"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "&Search", -1, 7, 9, 30, 8
+    EDITTEXT        1401, 40, 7, 433, 12, ES_AUTOHSCROLL
+    CONTROL         "", 1402, "SysListView32", LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 7, 24, 466, 248
+    LTEXT           "", 1403, 7, 277, 194, 18, SS_NOPREFIX
+    DEFPUSHBUTTON   "Pre&view", IDOK, 205, 279, 50, 14
+    PUSHBUTTON      "&Paste", 1404, 259, 279, 50, 14
+    PUSHBUTTON      "&Delete", 1405, 313, 279, 50, 14
+    PUSHBUTTON      "Clear &all...", 1406, 367, 279, 50, 14
+    PUSHBUTTON      "Close", IDCANCEL, 423, 279, 50, 14
+END
+
+// The preview of a History entry (src/preview_dlg.rs); resizable. The text
+// and the image share a place: one of them is hidden.
+106 DIALOGEX 0, 0, 420, 280
+STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX
+CAPTION "Preview - Clipjump Rust"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    EDITTEXT        1501, 7, 7, 406, 243, ES_MULTILINE | ES_READONLY | ES_NOHIDESEL | ES_AUTOVSCROLL | WS_VSCROLL
+    CONTROL         "", 1502, "Static", SS_OWNERDRAW, 7, 7, 406, 243
+    LTEXT           "&Find", 1503, 7, 261, 20, 8
+    EDITTEXT        1504, 30, 259, 120, 12, ES_AUTOHSCROLL
+    DEFPUSHBUTTON   "&Next", IDOK, 154, 258, 50, 14
+    PUSHBUTTON      "&Copy", 1505, 309, 258, 50, 14
+    PUSHBUTTON      "Close", IDCANCEL, 363, 258, 50, 14
 END

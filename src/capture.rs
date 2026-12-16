@@ -16,7 +16,7 @@
 //! stays a text clip and the image is not read: Excel draws it only when asked,
 //! which can take seconds.
 
-use crate::model::{Hash, Kind, NewClip};
+use crate::model::{Hash, Kind, NewClip, NewHistory};
 use crate::store::Payload;
 use crate::strings;
 
@@ -275,6 +275,49 @@ pub fn parse_hdrop(data: &[u8]) -> Option<Vec<String>> {
     (!paths.is_empty()).then_some(paths)
 }
 
+/// What the history keeps of `clip` (PLAN.md §1.6): text without its
+/// formatting; a file list as its CF_HDROP, with the paths as its text (for
+/// searching); an image only with `store_images`, as its preview picture
+/// (the thumbnail, or the PNG of an image small enough to have none). None
+/// for anything else.
+pub fn history_entry(clip: &NewClip, store_images: bool) -> Option<NewHistory> {
+    let format = |name: &str| clip.formats.iter().find(|(n, _)| n == name).map(|(_, d)| d.clone());
+    let (text, data) = match clip.kind {
+        Kind::Text => (Some(clip.text.clone()?), None),
+        Kind::Files => {
+            let hdrop = format(&format_name(CF_HDROP))?;
+            let paths = parse_hdrop(&hdrop)?;
+            (Some(paths.join("\r\n")), Some(hdrop))
+        }
+        Kind::Image if store_images => (None, Some(clip.thumb.clone().or_else(|| format(FMT_PNG))?)),
+        Kind::Image | Kind::Other => return None,
+    };
+    Some(NewHistory {
+        created_utc: clip.created_utc,
+        kind: clip.kind,
+        preview: clip.preview.clone(),
+        text,
+        data,
+        source_exe: clip.source_exe.clone(),
+    })
+}
+
+/// A history entry as clipboard data: plain text, a file list to copy, or
+/// an image.
+pub fn history_payload(kind: Kind, text: Option<String>, data: Option<Vec<u8>>) -> Payload {
+    match (kind, data) {
+        (Kind::Files, Some(hdrop)) => Payload {
+            text: None,
+            formats: vec![
+                (format_name(CF_HDROP), hdrop),
+                (FMT_DROP_EFFECT.to_string(), DROPEFFECT_COPY.to_le_bytes().to_vec()),
+            ],
+        },
+        (Kind::Image, Some(png)) => Payload { text: None, formats: vec![(FMT_PNG.to_string(), png)] },
+        _ => Payload { text, formats: Vec::new() },
+    }
+}
+
 /// What E in paste mode writes to a file, and the file's extension: text as
 /// UTF-8, an image as its PNG, a file list as one path per line. None for a
 /// clip with none of these.
@@ -401,7 +444,7 @@ pub(crate) mod tests {
     }
 
     /// A DROPFILES block with wide paths.
-    fn hdrop(paths: &[&str]) -> Vec<u8> {
+    pub(crate) fn hdrop(paths: &[&str]) -> Vec<u8> {
         let mut d = Vec::new();
         d.extend_from_slice(&20u32.to_le_bytes());
         d.extend_from_slice(&[0; 12]); // pt, fNC
@@ -626,5 +669,57 @@ pub(crate) mod tests {
         let files = p(None, vec![(format_name(CF_HDROP), hdrop(&[r"C:\a.txt", r"D:\b"]))]);
         assert_eq!(export_bytes(Kind::Files, &files), Some(("txt", b"C:\\a.txt\r\nD:\\b\r\n".to_vec())));
         assert_eq!(export_bytes(Kind::Other, &files), None);
+    }
+
+    #[test]
+    fn history_entries_per_kind() {
+        let text = NewClip {
+            created_utc: 5,
+            kind: Kind::Text,
+            size: 99,
+            preview: "hi".into(),
+            text: Some("hi there".into()),
+            formats: vec![(FMT_HTML.into(), b"<b>hi</b>".to_vec())],
+            thumb: None,
+            hash: [0; 16],
+            source_exe: Some("notepad.exe".into()),
+        };
+        let h = history_entry(&text, false).unwrap();
+        assert_eq!(
+            (h.kind, h.text.as_deref(), h.data.as_ref(), h.created_utc),
+            (Kind::Text, Some("hi there"), None, 5)
+        );
+        assert_eq!(h.source_exe.as_deref(), Some("notepad.exe"));
+        let d = hdrop(&[r"C:\a.txt", r"D:\b"]);
+        let files = NewClip {
+            kind: Kind::Files,
+            text: None,
+            formats: vec![(format_name(CF_HDROP), d.clone()), (FMT_DROP_EFFECT.into(), vec![1, 0, 0, 0])],
+            ..text.clone()
+        };
+        let h = history_entry(&files, false).unwrap();
+        assert_eq!((h.text.as_deref(), h.data.as_deref()), (Some("C:\\a.txt\r\nD:\\b"), Some(&d[..])));
+        let image = NewClip {
+            kind: Kind::Image,
+            text: None,
+            formats: vec![(FMT_PNG.into(), b"big".to_vec())],
+            thumb: Some(b"small".to_vec()),
+            ..text.clone()
+        };
+        assert_eq!(history_entry(&image, false), None);
+        assert_eq!(history_entry(&image, true).unwrap().data.as_deref(), Some(&b"small"[..]));
+        let small = NewClip { thumb: None, ..image };
+        assert_eq!(history_entry(&small, true).unwrap().data.as_deref(), Some(&b"big"[..]));
+        assert_eq!(history_entry(&NewClip { kind: Kind::Other, ..text }, true), None);
+
+        // And back to clipboard data.
+        let p = history_payload(Kind::Files, Some("x".into()), Some(d.clone()));
+        assert_eq!(p.text, None);
+        assert_eq!(p.formats[0], (format_name(CF_HDROP), d));
+        assert_eq!(p.formats[1].0, FMT_DROP_EFFECT);
+        let p = history_payload(Kind::Image, None, Some(b"png".to_vec()));
+        assert_eq!(p.formats, [(FMT_PNG.to_string(), b"png".to_vec())]);
+        let p = history_payload(Kind::Text, Some("t".into()), None);
+        assert_eq!((p.text.as_deref(), p.formats.len()), (Some("t"), 0));
     }
 }

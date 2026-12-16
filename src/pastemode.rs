@@ -58,6 +58,8 @@ pub enum Key {
     /// Up / Down: the next / previous channel.
     ChannelUp,
     ChannelDown,
+    /// F: search the clips of every channel (search-paste mode).
+    Search,
 }
 
 pub const VK_V: u32 = 0x56;
@@ -89,6 +91,7 @@ pub fn key_for_vk(vk: u32, trigger: u32) -> Option<Key> {
         0x53 => Some(Key::ToSystem),   // S
         0x45 => Some(Key::Export),     // E
         0x54 => Some(Key::Tag),        // T
+        0x46 => Some(Key::Search),     // F
         VK_RETURN => Some(Key::MultiPaste),
         VK_F1 => Some(Key::Help),
         VK_UP => Some(Key::ChannelUp),
@@ -187,6 +190,9 @@ pub enum Effect {
     Tag(usize),
     /// Up (+1) or Down (-1): the app picks the channel and calls `switch`.
     Channel(i32),
+    /// F: the app opens the search box. Paste mode stays open meanwhile; the
+    /// app ends it with `abort`, or goes back to it with `switch` and `select`.
+    Search,
 }
 
 /// The result of a key: the new view (None once paste mode has closed) and
@@ -290,7 +296,6 @@ impl PasteMode {
     }
 
     /// The paste format now.
-    #[cfg(test)]
     pub fn format(&self) -> Option<Format> {
         self.format
     }
@@ -409,6 +414,7 @@ impl PasteMode {
             (Action::Paste, Key::ToggleDirection) => s.backwards = !s.backwards,
             (Action::Paste, Key::NextFormat) => self.format = self.next_format(),
             (Action::Paste, Key::Help) => s.help = !s.help,
+            (Action::Paste, Key::Search) => effect = Effect::Search,
             (Action::Paste, Key::Fix) => {
                 if let Some(i) = s.clip() {
                     effect = Effect::ToggleFixed(i);
@@ -867,6 +873,29 @@ mod tests {
     }
 
     #[test]
+    fn f_asks_for_search_and_keeps_paste_mode_open() {
+        let mut pm = fresh();
+        pm.start(0, 3, false);
+        pm.key(Next);
+        let step = pm.key(Search).unwrap();
+        assert_eq!(step.effect, Effect::Search);
+        assert_eq!(step.view.unwrap().entry, Some(Entry::Clip(1)));
+        assert!(pm.is_active());
+        // Back to paste mode on a match in another channel.
+        pm.switch(2, 4).unwrap();
+        assert_eq!(pm.select(3).unwrap().entry, Some(Entry::Clip(3)));
+        assert_eq!(pm.release(false), paste(3));
+        // Ended from the search box: the start position stays.
+        pm.start(0, 3, false);
+        pm.key(Search);
+        assert!(pm.abort());
+        assert_eq!(pm.start(0, 3, false).entry, Some(Entry::Clip(1)));
+        // Not after X.
+        pm.key(Cycle);
+        assert_eq!(pm.key(Search).unwrap().effect, Effect::None);
+    }
+
+    #[test]
     fn each_channel_remembers_its_place() {
         let mut pm = fresh();
         pm.start(0, 5, false);
@@ -981,6 +1010,7 @@ mod tests {
         assert_eq!(key_for_vk(0x70, VK_V), Some(Help));
         assert_eq!(key_for_vk(0x26, VK_V), Some(ChannelUp));
         assert_eq!(key_for_vk(0x28, VK_V), Some(ChannelDown));
+        assert_eq!(key_for_vk(b'F' as u32, VK_V), Some(Search));
         assert_eq!(key_for_vk(0x25, VK_V), None); // Left
         assert_eq!(key_for_vk(0x71, VK_V), None); // F2
         assert_eq!(key_for_vk(b'H' as u32, VK_V), None); // edit: M8

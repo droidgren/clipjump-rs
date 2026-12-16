@@ -152,6 +152,7 @@ S: put the clip on the clipboard\n\
 E: export the clip to a file\n\
 T: tag the clip\n\
 Enter: paste now and stay in paste mode\n\
+F: search all channels\n\
 Shift as you release Ctrl: paste, then delete\n\
 F1: hide this list";
 
@@ -324,6 +325,7 @@ pub fn action_menu(enabled: bool, once: bool) -> String {
          D\t{} Clipjump Rust\n\
          R\tRename this channel\n\
          E\tSettings\n\
+         H\tHistory\n\
          F2\tPaste-mode keys\n\
          Esc\tClose",
         if once { " (on: T cancels it)" } else { ": don't record the next copy" },
@@ -348,6 +350,7 @@ pub fn hotkey_failed_toast(hotkey: &str, what: &str) -> String {
 pub const HOTKEY_ACTION_MODE: &str = "Action Mode";
 pub const HOTKEY_PITSWAP: &str = "PitSwap";
 pub const HOTKEY_ONE_TIME_STOP: &str = "one-time stop";
+pub const HOTKEY_HISTORY: &str = "History";
 
 pub const MENU_ACTION_MODE: &str = "Action &Mode";
 pub const MENU_ABOUT: &str = "&About Clipjump Rust";
@@ -358,6 +361,8 @@ pub const MENU_RELOAD_SETTINGS: &str = "&Reload settings";
 pub const MENU_OPEN_DATA_FOLDER: &str = "Open &data folder";
 pub const MENU_RUN_AT_STARTUP: &str = "Run at &startup";
 pub const MENU_DISABLE: &str = "&Disable";
+pub const MENU_HISTORY: &str = "&History...";
+pub const MENU_INCOGNITO: &str = "&Incognito";
 
 /// The tray tooltip while disabled.
 pub fn tray_tip_disabled(channel: &str, n: usize) -> String {
@@ -366,6 +371,112 @@ pub fn tray_tip_disabled(channel: &str, n: usize) -> String {
 
 pub const TOAST_DISABLED: &str = "Clipjump Rust is disabled.\nCopies aren't recorded and Ctrl+V pastes as usual.";
 pub const TOAST_ENABLED: &str = "Clipjump Rust is enabled again.";
+
+/// The tray tooltip in incognito mode.
+pub fn tray_tip_incognito(tip: &str) -> String {
+    format!("{tip} (incognito)")
+}
+pub const TOAST_INCOGNITO_ON: &str = "Incognito: copies still become clips, but are not kept in the history.";
+pub const TOAST_INCOGNITO_OFF: &str = "Incognito off: copies are kept in the history again.";
+pub const TOAST_NO_HISTORY: &str = "The history is off: set the days to keep it in the settings.";
+
+// Search-paste mode (F in paste mode).
+
+pub const SEARCH_CUE: &str = "Search all channels";
+/// The details line over a match: "Match 2 of 5".
+pub fn search_match(k: usize, n: usize) -> String {
+    format!("Match {k} of {n}")
+}
+pub const SEARCH_NO_MATCH: &str = "No match";
+pub const SEARCH_NO_MATCH_HINT: &str = "Change the search, or press Esc to cancel.";
+pub const SEARCH_KEYS: &str = "Up / Down: older / newer match \u{00B7} Enter: paste \u{00B7} Ctrl+Enter: paste, keep searching \u{00B7} \
+Ctrl+F: back to paste mode \u{00B7} Esc: cancel";
+pub const SEARCH_START: &str = "Type words to find in the clips and tags of every channel.";
+
+// History.
+
+pub const HISTORY_TITLE: &str = "History - Clipjump Rust";
+pub const HIS_COL_CLIP: &str = "Clip";
+pub const HIS_COL_DATE: &str = "Copied";
+pub const HIS_COL_SIZE: &str = "Size";
+pub const HIS_COL_FROM: &str = "From";
+pub const HIS_MENU_PREVIEW: &str = "Pre&view\tEnter";
+pub const HIS_MENU_PASTE: &str = "&Paste\tSpace";
+pub const HIS_MENU_COPY: &str = "&Copy\tCtrl+C";
+pub const HIS_MENU_EXPORT: &str = "&Export to a file\tCtrl+E";
+pub const HIS_MENU_DELETE: &str = "&Delete\tDel";
+pub const HISTORY_GONE: &str = "This entry is no longer in the history.";
+pub const NO_PASTE_TARGET: &str = "there is no window to paste into";
+
+/// "1 entry", "3 entries".
+pub fn entry_count(n: usize) -> String {
+    if n == 1 { "1 entry".into() } else { format!("{n} entries") }
+}
+
+/// A history entry in the list, on one line.
+pub fn history_label(kind: crate::model::Kind, preview: &str) -> String {
+    use crate::model::Kind;
+    let one_line = match kind {
+        Kind::Files => {
+            let mut lines = preview.lines();
+            let head = lines.next().unwrap_or_default();
+            let rest: Vec<&str> = lines.collect();
+            if rest.is_empty() { head.to_string() } else { format!("{head}: {}", rest.join(", ")) }
+        }
+        _ => preview.split_whitespace().collect::<Vec<_>>().join(" "),
+    };
+    if one_line.is_empty() {
+        return PM_BLANK.to_string();
+    }
+    const MAX: usize = 260;
+    if one_line.chars().count() > MAX {
+        let mut s: String = one_line.chars().take(MAX).collect();
+        s.push_str(PM_MORE);
+        s
+    } else {
+        one_line
+    }
+}
+
+/// The status line under the list, and the keys.
+pub fn history_status(shown: usize, total: usize, size: &str) -> String {
+    let count = if shown == total {
+        format!("{}, {size}", entry_count(total))
+    } else {
+        format!("{shown} of {}, {size} in all", entry_count(total))
+    };
+    format!("{count}\nSpace: paste \u{00B7} Enter: preview \u{00B7} Del: delete")
+}
+
+pub fn history_clear_prompt(n: usize) -> String {
+    format!("Delete all {} in the history? This can't be undone.", entry_count(n))
+}
+
+pub fn history_exported(path: &str) -> String {
+    format!("Exported to\n{path}")
+}
+
+pub fn copy_failed(err: &str) -> String {
+    format!("{APP_NAME} could not put it on the clipboard:\n{err}")
+}
+
+pub fn history_failed(err: &str) -> String {
+    format!("{APP_NAME} could not change the history:\n{err}")
+}
+
+pub const PREVIEW_TITLE: &str = "Preview - Clipjump Rust";
+pub fn preview_image_title(width: u32, height: u32) -> String {
+    format!("{} - {APP_NAME}", image_preview(width, height))
+}
+/// "Text, 12 lines - Clipjump Rust".
+pub fn preview_text_title(kind: crate::model::Kind, lines: usize) -> String {
+    let what = if kind == crate::model::Kind::Files { "Files" } else { "Text" };
+    let lines = if lines == 1 { "1 line".to_string() } else { format!("{lines} lines") };
+    format!("{what}, {lines} - {APP_NAME}")
+}
+pub fn preview_not_found(what: &str) -> String {
+    format!("\"{what}\" is not in the text.")
+}
 
 // Settings.
 
@@ -441,6 +552,14 @@ pub const FIELD_IGNORE_APPS: &str = "The list of programs";
 pub const FIELD_ACTION_MODE: &str = "The Action Mode key";
 pub const FIELD_PITSWAP: &str = "The PitSwap key";
 pub const FIELD_ONE_TIME_STOP: &str = "The one-time stop key";
+pub const FIELD_HISTORY_KEY: &str = "The History key";
+pub const FIELD_KEEP_DAYS: &str = "The days to keep the history";
+
+/// The dialog asks before fewer days delete history entries.
+pub fn confirm_history_trim(n: usize, days: u32) -> String {
+    let keep = if days == 0 { "Turning the history off".to_string() } else { format!("Keeping {days} days") };
+    format!("{keep} deletes {} from the history.\n\nDelete them and save the settings?", entry_count(n))
+}
 /// The Settings dialog's default format list: "None" first.
 pub const DEFAULT_FORMAT_NONE: &str = "None (as copied)";
 
@@ -468,6 +587,11 @@ pub const USAGE: &str = "Usage: clipjump-rs.exe [--debug] [--data <folder>] [--l
 --debug          write a log file to the data folder\n\
 --data <folder>  keep settings and data in <folder>\n\
 --list           print the stored clips' details (not their contents) and exit";
+
+/// The history line of --list: "History: 12 entries, 3.4 KB".
+pub fn list_history(n: usize, size: &str) -> String {
+    format!("History: {}, {size}", entry_count(n))
+}
 
 #[cfg(test)]
 mod tests {
@@ -525,6 +649,20 @@ mod tests {
         assert!(action_menu(false, true).contains("D\tEnable"));
         assert!(tray_tip_once("Default", 2).ends_with("(one-time stop)"));
         assert!(tray_tip_once("Default", usize::MAX).encode_utf16().count() < 128);
+    }
+
+    #[test]
+    fn history_strings() {
+        use crate::model::Kind;
+        assert_eq!(history_label(Kind::Text, "  a\r\n\tb  "), "a b");
+        assert_eq!(history_label(Kind::Text, " \n "), PM_BLANK);
+        assert_eq!(history_label(Kind::Files, "2 items in C:\\Docs\na.txt\nb"), "2 items in C:\\Docs: a.txt, b");
+        assert!(history_label(Kind::Text, &"x".repeat(300)).ends_with(PM_MORE));
+        assert_eq!(history_status(2, 2, "1 KB").lines().next(), Some("2 entries, 1 KB"));
+        assert_eq!(history_status(1, 3, "1 KB").lines().next(), Some("1 of 3 entries, 1 KB in all"));
+        assert!(confirm_history_trim(1, 0).starts_with("Turning the history off deletes 1 entry"));
+        assert!(PM_HELP.contains("F: search"));
+        assert!(action_menu(true, false).contains("H\tHistory"));
     }
 
     #[test]

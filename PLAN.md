@@ -1,6 +1,6 @@
 # Clipjump Rust — Plan
 
-Status: plan approved 2026-12-14 (decisions in §10). M0 (toolchain and skeleton) done 2026-12-14. M1 (capture text and persist) built 2026-12-14. M2 (paste mode, text) built 2026-12-15; its release exe passed the Windows Sandbox check (M0 #13), and the M2 manual checks were run, which led to one fix (an OLE-emptied clipboard counts as empty). Paste mode in administrator windows moved to M9 (decision 13). M3 (images, files, rich text) built 2026-12-15; its clipboard tests and a scripted capture run passed in Windows Sandbox. The manual checks are in progress: tests 10 and 11 (Word formatting) led to changes in decision 14 and are to be rerun. M4 (settings and tray) built 2026-12-15; the settings choices are decision 15. Its manual checks passed 2026-12-15 after one fix (`copy_beep` plays the original's tone, which needs no Windows sound scheme), and the version became 0.1.0. M5 (paste formats and the rest of paste mode) built 2026-12-15; the choices made while building it are decision 16. Its manual checks passed 2026-12-16, and the version became 0.2.0. M6 (channels, Action Mode, PitSwap and one-time stop) built 2026-12-16; the choices made while building it are decision 17. Its manual checks passed 2026-12-16, and the version became 0.3.0.
+Status: plan approved 2026-12-14 (decisions in §10). M0 (toolchain and skeleton) done 2026-12-14. M1 (capture text and persist) built 2026-12-14. M2 (paste mode, text) built 2026-12-15; its release exe passed the Windows Sandbox check (M0 #13), and the M2 manual checks were run, which led to one fix (an OLE-emptied clipboard counts as empty). Paste mode in administrator windows moved to M9 (decision 13). M3 (images, files, rich text) built 2026-12-15; its clipboard tests and a scripted capture run passed in Windows Sandbox. The manual checks are in progress: tests 10 and 11 (Word formatting) led to changes in decision 14 and are to be rerun. M4 (settings and tray) built 2026-12-15; the settings choices are decision 15. Its manual checks passed 2026-12-15 after one fix (`copy_beep` plays the original's tone, which needs no Windows sound scheme), and the version became 0.1.0. M5 (paste formats and the rest of paste mode) built 2026-12-15; the choices made while building it are decision 16. Its manual checks passed 2026-12-16, and the version became 0.2.0. M6 (channels, Action Mode, PitSwap and one-time stop) built 2026-12-16; the choices made while building it are decision 17. Its manual checks passed 2026-12-16, and the version became 0.3.0. M7 (history, History window, search-paste mode) built 2026-12-16; the choices made while building it are decision 18. Its manual checks are next.
 
 **Sources read**
 - `aviaryan/Clipjump` at `6777987` (2016-04-22, v12.5). This is the original. Paths below without a prefix refer to this repo.
@@ -589,8 +589,12 @@ clip(id INTEGER PRIMARY KEY, channel_id INTEGER, ord INTEGER, created_utc INTEGE
      size INTEGER, preview TEXT, text TEXT, fixed INTEGER DEFAULT 0, tags TEXT, hash BLOB, source_exe TEXT);
 clip_format(clip_id INTEGER, name TEXT, data BLOB, PRIMARY KEY(clip_id, name));
 thumb(clip_id INTEGER PRIMARY KEY, png BLOB);
-history(id INTEGER PRIMARY KEY, created_utc INTEGER, kind INTEGER, text TEXT, thumb_png BLOB, size INTEGER, source_exe TEXT); -- v0.4
+history(id INTEGER PRIMARY KEY, created_utc INTEGER NOT NULL, kind INTEGER NOT NULL, size INTEGER NOT NULL,
+        preview TEXT NOT NULL, text TEXT, data BLOB, source_exe TEXT);  -- user_version 2 (M7)
+CREATE INDEX history_created ON history(created_utc);
 ```
+
+`data` holds a file list's CF_HDROP or an image's PNG; `size` is what the entry takes in the database.
 
 History stays separate from clips, as in the original, so deleting a clip doesn't erase history. Large payloads stay in the database for now. If file bloat becomes a problem (Clipjump's channel 1 holds 137 MB), payloads over 1 MB move to `data\blobs\<id>.bin`, which is a contained change.
 
@@ -608,7 +612,7 @@ The settings file is our own design, not a copy of Clipjump's `settings.ini`.
 - **Saving from the dialog** keeps the user's comments and key order: only values that changed are rewritten, each keeping the comment after it.
 - **Style:** sections by feature, snake_case keys, real booleans and enums, readable hotkeys (`"Ctrl+Shift+A"`) instead of AHK symbols.
 
-The keys as of M6 (the file the app writes explains each one):
+The keys as of M7 (the file the app writes explains each one):
 
 ```toml
 [capture]
@@ -633,12 +637,18 @@ cycle_formats = ["common", "trim_formatting", "sentence_case"]  # what Z steps t
 action_mode = "Ctrl+Shift+A"
 pitswap = ""              # e.g. "Ctrl+Alt+P"
 one_time_stop = ""
+history = ""              # opens the History window
+
+[history]
+keep_days = 30            # 0 = no history, and what is there is deleted
+store_images = false      # images at preview size
+close_after_paste = true
 
 [startup]
 run_at_login = false
 ```
 
-Later milestones add keys: history retention (v0.4) and window classes for the ignore list (v0.5).
+Later milestones add keys: window classes for the ignore list (v0.5).
 
 ---
 
@@ -788,3 +798,12 @@ All open questions are answered. Kept here so the reasons stay with the plan.
     - **One-time stop is a toggle:** T again cancels it. The tray icon turns grey and the tooltip says so until a copy is skipped. Our own clipboard writes and an emptied clipboard don't use it up.
     - **`[hotkeys]`** are registered with `RegisterHotKey`, so they need Ctrl, Alt or Win, and they work while Clipjump Rust is disabled, as the original's Action Mode key does. They can't be Ctrl+C, Ctrl+X, the trigger or each other. A key that another program has gives a toast; it is tried again each time the settings are saved or reloaded.
     - **`--list` lists every channel.**
+18. **History and search-paste mode in M7** (decided 2026-12-16, while building M7; change any of them if daily use says otherwise).
+    - **The history is its own table**, as in the original, so deleting a clip doesn't delete its history. Text is kept as plain text only; a file list as its paths and CF_HDROP; images only with `store_images` (default off, as the original's `Store_Images=0`), at preview size (the thumbnail, at most 960 x 720). An entry's size is what it takes in the database.
+    - **Retention:** `keep_days` defaults to 30, as the original's `Days_to_store`. 0 means no history: nothing is added and the existing entries are deleted (at startup and when the setting changes). Old entries are deleted at startup, after each copy, when the setting changes and every hour. The Settings dialog asks before fewer days delete entries; a hand edit doesn't.
+    - **Never in the history:** copies to the channel named `pit` (any case), and copies made in **incognito** mode. Incognito is in the tray menu, isn't saved, and only adds "(incognito)" to the tooltip (no icon of its own).
+    - **History window:** columns Clip, Copied, Size and From (the source program, an addition); newest first, any column sorts. One search box where every word must match, case-insensitive; there is no "partial" checkbox, because matching is always by part. Buttons Preview, Paste, Delete and Clear all (asks first). Keys as the original: Space or middle-click paste, Enter or double-click preview, Ctrl+C copy, Ctrl+E export, Del delete, F5 reload, Ctrl+F search; plus Ctrl+A and a right-click menu. Alt+C (hold clip) and Ctrl+H (edit) wait for M8. The window size isn't remembered.
+    - **Paste from the History window** goes into the last window of another program that was in front. It isn't recorded as a copy, so paste mode shows it as the "Clipboard" entry. **Copy** is recorded like a copy made in another program. Several selected entries paste as one text, a line each (images and files count only alone). `close_after_paste` (the original's `HisCloseOnInstaPaste`) defaults to on; with it off, the window comes back to the front after the paste.
+    - **Preview window:** text with a Find box (case-insensitive, wraps around), the search text from the History window filled in; or the image over white, fitted without enlarging. Copy, then it closes.
+    - **Search-paste mode:** F in paste mode opens the box at the preview's top-left and the preview moves below it; the box takes the focus. It searches the text and tags of all channels (the preview text where a clip has no plain text), the active channel first and then the ones after it, newest first. Up is the next (older) match and Down the previous, as in the original. Enter pastes the match without changing the active channel; Common Formats opens its window as in paste mode. Ctrl+Enter pastes and stays. Ctrl+F goes back to paste mode on the match, switching channel. Esc cancels; **Home is not a cancel key** (it moves the cursor in the box). Clicking another window cancels too. With nothing typed the preview shows paste mode's clip; with no match it says "No match" and Enter does nothing. Releasing Ctrl doesn't paste, as in the original. The original's `startSearch` setting (open paste mode in search) isn't carried over.
+    - **Keys:** Action Mode H opens the History window; `[hotkeys] history` has no default, as the original's `history_k`.

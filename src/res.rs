@@ -29,6 +29,10 @@ pub const IDC_REVERT_FORMAT: i32 = 1017;
 pub const IDC_ACTION_MODE_KEY: i32 = 1018;
 pub const IDC_PITSWAP_KEY: i32 = 1019;
 pub const IDC_ONE_TIME_STOP_KEY: i32 = 1020;
+pub const IDC_KEEP_DAYS: i32 = 1021;
+pub const IDC_STORE_IMAGES: i32 = 1022;
+pub const IDC_CLOSE_AFTER_PASTE: i32 = 1023;
+pub const IDC_HISTORY_KEY: i32 = 1024;
 
 /// The one-line input dialog (Tags, Rename channel).
 pub const IDD_TAGS: u16 = 102;
@@ -50,6 +54,23 @@ pub const IDC_FMT_REPLACE: i32 = 1208;
 pub const IDD_CHANNEL: u16 = 104;
 pub const IDC_CH_PROMPT: i32 = 1301;
 pub const IDC_CH_LIST: i32 = 1302;
+
+/// The History window.
+pub const IDD_HISTORY: u16 = 105;
+pub const IDC_HIS_SEARCH: i32 = 1401;
+pub const IDC_HIS_LIST: i32 = 1402;
+pub const IDC_HIS_STATUS: i32 = 1403;
+pub const IDC_HIS_PASTE: i32 = 1404;
+pub const IDC_HIS_DELETE: i32 = 1405;
+pub const IDC_HIS_CLEAR: i32 = 1406;
+
+/// The preview of a History entry.
+pub const IDD_PREVIEW: u16 = 106;
+pub const IDC_PV_TEXT: i32 = 1501;
+pub const IDC_PV_IMAGE: i32 = 1502;
+pub const IDC_PV_FIND_LABEL: i32 = 1503;
+pub const IDC_PV_FIND: i32 = 1504;
+pub const IDC_PV_COPY: i32 = 1505;
 
 /// `MAKEINTRESOURCEW`.
 pub fn int_resource(id: u16) -> PCWSTR {

@@ -55,6 +55,10 @@ pub fn run(paths: &Paths) -> i32 {
         }
     };
     let _ = write_list(&mut out, &db.display().to_string(), &channels, &local_time);
+    // A version 1 database (read only, so not migrated) has no history yet.
+    let (n, bytes) = store.history_stats().unwrap_or((0, 0));
+    let _ = writeln!(out);
+    let _ = writeln!(out, "{}", strings::list_history(n as usize, &human_size(bytes)));
     0
 }
 
@@ -104,7 +108,7 @@ fn write_channel(
     Ok(())
 }
 
-fn human_size(b: u64) -> String {
+pub(crate) fn human_size(b: u64) -> String {
     match b {
         0..1024 => format!("{b} B"),
         1024..1_048_576 => format!("{:.1} KB", b as f64 / 1024.0),
@@ -113,7 +117,7 @@ fn human_size(b: u64) -> String {
 }
 
 /// Unix milliseconds (UTC) as local time, `YYYY-MM-DD HH:MM:SS`.
-fn local_time(ms: i64) -> String {
+pub(crate) fn local_time(ms: i64) -> String {
     // FILETIME counts 100 ns intervals since 1601-01-01.
     let ft = (ms.max(0) as u64 + 11_644_473_600_000) * 10_000;
     let ft = FILETIME { dwLowDateTime: ft as u32, dwHighDateTime: (ft >> 32) as u32 };

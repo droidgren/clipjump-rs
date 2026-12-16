@@ -103,6 +103,51 @@ pub struct NewClip {
     pub source_exe: Option<String>,
 }
 
+/// What the history keeps of a recorded clip (PLAN.md §1.6): plain text, a
+/// file list, or a picture no larger than a preview.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewHistory {
+    pub created_utc: i64,
+    pub kind: Kind,
+    pub preview: String,
+    /// The text; for a file list, the paths, one per line.
+    pub text: Option<String>,
+    /// A file list's CF_HDROP, or an image's PNG.
+    pub data: Option<Vec<u8>>,
+    pub source_exe: Option<String>,
+}
+
+impl NewHistory {
+    /// The bytes it takes in the database.
+    pub fn size(&self) -> u64 {
+        (self.text.as_ref().map_or(0, String::len) + self.data.as_ref().map_or(0, Vec::len)) as u64
+    }
+}
+
+/// A history entry as the History window lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryRow {
+    pub id: i64,
+    pub created_utc: i64,
+    pub kind: Kind,
+    /// Bytes stored.
+    pub size: u64,
+    pub preview: String,
+    /// The full text (file paths for a file list), for searching.
+    pub text: Option<String>,
+    pub source_exe: Option<String>,
+}
+
+/// Milliseconds in a day, for `keep_days`.
+pub const DAY_MS: i64 = 86_400_000;
+
+/// The oldest time a history entry may have with `keep_days` at `now`
+/// (milliseconds, UTC); anything older is deleted. `keep_days` 0 means no
+/// history: everything goes.
+pub fn history_cutoff(now: i64, keep_days: u32) -> i64 {
+    if keep_days == 0 { i64::MAX } else { now.saturating_sub(keep_days as i64 * DAY_MS) }
+}
+
 // Fixed clips (PLAN.md §1.2): a fixed clip keeps its position counted from
 // the newest when clips are added or moved, as in the original. These work on
 // any list in channel order (newest first), so the store (ids) and the UI
@@ -252,6 +297,22 @@ mod tests {
         assert_eq!(step_channel(0, -1, 3), 2);
         assert_eq!(step_channel(0, -1, 1), 0);
         assert_eq!(step_channel(5, 1, 0), 0);
+    }
+
+    #[test]
+    fn history_cutoff_and_size() {
+        assert_eq!(history_cutoff(10 * DAY_MS, 3), 7 * DAY_MS);
+        assert_eq!(history_cutoff(DAY_MS, 30), -29 * DAY_MS);
+        assert_eq!(history_cutoff(5, 0), i64::MAX);
+        let h = NewHistory {
+            created_utc: 0,
+            kind: Kind::Files,
+            preview: String::new(),
+            text: Some("ab".into()),
+            data: Some(vec![0; 5]),
+            source_exe: None,
+        };
+        assert_eq!(h.size(), 7);
     }
 
     #[test]

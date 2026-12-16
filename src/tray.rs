@@ -42,10 +42,12 @@ pub enum Command {
     RunAtStartup = 7,
     ToggleEnabled = 8,
     ActionMode = 9,
+    History = 10,
+    ToggleIncognito = 11,
 }
 
 impl Command {
-    const ALL: [Command; 9] = [
+    const ALL: [Command; 11] = [
         Command::About,
         Command::Exit,
         Command::Settings,
@@ -55,6 +57,8 @@ impl Command {
         Command::RunAtStartup,
         Command::ToggleEnabled,
         Command::ActionMode,
+        Command::History,
+        Command::ToggleIncognito,
     ];
 
     fn from_id(id: u32) -> Option<Command> {
@@ -67,6 +71,7 @@ impl Command {
 pub struct MenuState {
     pub enabled: bool,
     pub run_at_login: bool,
+    pub incognito: bool,
 }
 
 pub struct Tray {
@@ -193,8 +198,9 @@ impl Tray {
     /// command. Runs a modal loop: don't hold app state borrowed across it.
     pub fn show_menu(hwnd: HWND, pt: POINT, state: MenuState) -> Option<Command> {
         let check = |on: bool| if on { MF_CHECKED } else { MENU_ITEM_FLAGS(0) };
-        let items: [Option<(Command, &str, MENU_ITEM_FLAGS)>; 13] = [
+        let items: [Option<(Command, &str, MENU_ITEM_FLAGS)>; 15] = [
             Some((Command::ActionMode, strings::MENU_ACTION_MODE, MENU_ITEM_FLAGS(0))),
+            Some((Command::History, strings::MENU_HISTORY, MENU_ITEM_FLAGS(0))),
             None,
             Some((Command::Settings, strings::MENU_SETTINGS, MENU_ITEM_FLAGS(0))),
             Some((Command::EditSettingsFile, strings::MENU_EDIT_SETTINGS_FILE, MENU_ITEM_FLAGS(0))),
@@ -202,6 +208,7 @@ impl Tray {
             Some((Command::OpenDataFolder, strings::MENU_OPEN_DATA_FOLDER, MENU_ITEM_FLAGS(0))),
             None,
             Some((Command::RunAtStartup, strings::MENU_RUN_AT_STARTUP, check(state.run_at_login))),
+            Some((Command::ToggleIncognito, strings::MENU_INCOGNITO, check(state.incognito))),
             Some((Command::ToggleEnabled, strings::MENU_DISABLE, check(!state.enabled))),
             None,
             Some((Command::About, strings::MENU_ABOUT, MENU_ITEM_FLAGS(0))),

@@ -8,11 +8,11 @@ pub mod sqlite;
 
 use std::path::Path;
 
-use crate::model::{self, ClipMeta, Hash, Kind, NewClip};
+use crate::model::{self, ClipMeta, Hash, HistoryRow, Kind, NewClip, NewHistory};
 use sqlite::{Access, Db, Error, Result};
 
 /// The schema version this build writes (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// Version 1. `clip.ord` orders a channel: higher is newer. The text of a
 /// clip is kept once, in `clip.text`; `clip_format` holds the other formats.
@@ -49,6 +49,22 @@ CREATE TABLE thumb(
   png     BLOB NOT NULL
 );
 INSERT INTO channel(id, name, position) VALUES(0, 'Default', 0);
+";
+
+/// Version 2 (M7): the history, kept apart from the clips, so deleting a clip
+/// doesn't erase it (PLAN.md §6). `size` is the bytes stored in the row.
+const SCHEMA_V2: &str = "
+CREATE TABLE history(
+  id          INTEGER PRIMARY KEY,
+  created_utc INTEGER NOT NULL,
+  kind        INTEGER NOT NULL,
+  size        INTEGER NOT NULL,
+  preview     TEXT NOT NULL,
+  text        TEXT,
+  data        BLOB,
+  source_exe  TEXT
+);
+CREATE INDEX history_created ON history(created_utc);
 ";
 
 /// What a clip puts back on the clipboard.
@@ -433,6 +449,122 @@ impl Store {
         };
         Ok((meta, order))
     }
+
+    /// Every clip's text to search (search-paste mode, PLAN.md §1.3): the
+    /// text, or the preview of a clip without one (file names, image size),
+    /// with the tags after it.
+    pub fn search_texts(&self) -> Result<Vec<(i64, String)>> {
+        let mut s = self.db.prepare("SELECT id, COALESCE(text, preview), tags FROM clip")?;
+        let mut out = Vec::new();
+        while s.step()? {
+            let mut t = s.col_text(1).unwrap_or_default();
+            let tags = s.col_text(2).unwrap_or_default();
+            if !tags.is_empty() {
+                t.push('\n');
+                t.push_str(&tags);
+            }
+            out.push((s.col_i64(0), t));
+        }
+        Ok(out)
+    }
+
+    // History (PLAN.md §1.6).
+
+    /// Adds a history entry; returns its id.
+    pub fn add_history(&self, h: &NewHistory) -> Result<i64> {
+        let mut s = self.db.prepare(
+            "INSERT INTO history(created_utc, kind, size, preview, text, data, source_exe) \
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?;
+        s.bind_i64(1, h.created_utc)?;
+        s.bind_i64(2, h.kind as i64)?;
+        s.bind_i64(3, h.size().min(i64::MAX as u64) as i64)?;
+        s.bind_text(4, &h.preview)?;
+        s.bind_opt_text(5, h.text.as_deref())?;
+        match &h.data {
+            Some(d) => s.bind_blob(6, d)?,
+            None => s.bind_null(6)?,
+        }
+        s.bind_opt_text(7, h.source_exe.as_deref())?;
+        s.run()?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    /// The history entries with an id above `after`, oldest first.
+    pub fn list_history(&self, after: i64) -> Result<Vec<HistoryRow>> {
+        let mut s = self.db.prepare(
+            "SELECT id, created_utc, kind, size, preview, text, source_exe FROM history WHERE id > ?1 ORDER BY id",
+        )?;
+        s.bind_i64(1, after)?;
+        let mut out = Vec::new();
+        while s.step()? {
+            out.push(HistoryRow {
+                id: s.col_i64(0),
+                created_utc: s.col_i64(1),
+                kind: Kind::from_i64(s.col_i64(2)),
+                size: s.col_i64(3).max(0) as u64,
+                preview: s.col_text(4).unwrap_or_default(),
+                text: s.col_text(5),
+                source_exe: s.col_text(6),
+            });
+        }
+        Ok(out)
+    }
+
+    /// A history entry's kind and what it puts on the clipboard; None if it
+    /// is gone.
+    pub fn history_payload(&self, id: i64) -> Result<Option<(Kind, Payload)>> {
+        let mut s = self.db.prepare("SELECT kind, text, data FROM history WHERE id = ?1")?;
+        s.bind_i64(1, id)?;
+        if !s.step()? {
+            return Ok(None);
+        }
+        let kind = Kind::from_i64(s.col_i64(0));
+        let data = (!s.col_is_null(2)).then(|| s.col_blob(2));
+        Ok(Some((kind, crate::capture::history_payload(kind, s.col_text(1), data))))
+    }
+
+    /// The creation times of all history entries, to tell how many a shorter
+    /// `keep_days` would delete.
+    pub fn history_times(&self) -> Result<Vec<i64>> {
+        let mut s = self.db.prepare("SELECT created_utc FROM history")?;
+        let mut out = Vec::new();
+        while s.step()? {
+            out.push(s.col_i64(0));
+        }
+        Ok(out)
+    }
+
+    /// The number of history entries and the bytes they hold.
+    pub fn history_stats(&self) -> Result<(u64, u64)> {
+        let mut s = self.db.prepare("SELECT count(*), COALESCE(sum(size), 0) FROM history")?;
+        s.step()?;
+        Ok((s.col_i64(0).max(0) as u64, s.col_i64(1).max(0) as u64))
+    }
+
+    /// Deletes history entries; returns how many there were.
+    pub fn delete_history(&self, ids: &[i64]) -> Result<usize> {
+        self.db.transaction(|db| {
+            let mut s = db.prepare("DELETE FROM history WHERE id = ?1")?;
+            let mut n = 0;
+            for &id in ids {
+                s.reset();
+                s.bind_i64(1, id)?;
+                s.run()?;
+                n += db.changes() as usize;
+            }
+            Ok(n)
+        })
+    }
+
+    /// Deletes the history entries made before `cutoff` (ms, UTC); returns how
+    /// many.
+    pub fn trim_history(&self, cutoff: i64) -> Result<usize> {
+        let mut s = self.db.prepare("DELETE FROM history WHERE created_utc < ?1")?;
+        s.bind_i64(1, cutoff)?;
+        s.run()?;
+        Ok(self.db.changes() as usize)
+    }
 }
 
 /// The newest clip of `channel` by `ord` was just added: puts fixed clips
@@ -505,6 +637,12 @@ fn migrate(db: &Db) -> Result<()> {
         db.transaction(|db| {
             db.exec(SCHEMA_V1)?;
             db.exec("PRAGMA user_version = 1")
+        })?;
+    }
+    if v < 2 {
+        db.transaction(|db| {
+            db.exec(SCHEMA_V2)?;
+            db.exec("PRAGMA user_version = 2")
         })?;
     }
     Ok(())
@@ -786,6 +924,84 @@ mod tests {
         assert!(s.delete_clip(big.id).unwrap());
         assert_eq!(s.thumb(big.id).unwrap(), None);
         assert_eq!(s.db.query_i64("SELECT count(*) FROM thumb").unwrap(), 0);
+    }
+
+    #[test]
+    fn version_1_database_gets_the_history_table() {
+        let t = TempDir::new("migrate");
+        {
+            let db = Db::open(&t.db(), Access::ReadWriteCreate).unwrap();
+            db.exec(SCHEMA_V1).unwrap();
+            db.exec("PRAGMA user_version = 1").unwrap();
+            db.exec("INSERT INTO clip(channel_id, ord, created_utc, kind, size, preview, hash) VALUES(0, 1, 0, 0, 1, 'x', x'00')")
+                .unwrap();
+        }
+        let s = Store::open(&t.db()).unwrap();
+        assert_eq!(s.db.query_i64("PRAGMA user_version").unwrap(), 2);
+        assert_eq!(s.list_channel(0).unwrap().len(), 1, "clips survive");
+        assert_eq!(s.history_stats().unwrap(), (0, 0));
+    }
+
+    fn history(text: &str, t: i64) -> NewHistory {
+        NewHistory {
+            created_utc: t,
+            kind: Kind::Text,
+            preview: text.into(),
+            text: Some(text.into()),
+            data: None,
+            source_exe: Some("notepad.exe".into()),
+        }
+    }
+
+    #[test]
+    fn history_add_list_payload_delete_and_trim() {
+        let t = TempDir::new("history");
+        let s = Store::open(&t.db()).unwrap();
+        let a = s.add_history(&history("alpha", 10)).unwrap();
+        let files = NewHistory { kind: Kind::Files, data: Some(vec![1, 2, 3]), ..history("C:\\a.txt", 20) };
+        let b = s.add_history(&files).unwrap();
+        let c = s.add_history(&history("gamma", 30)).unwrap();
+        let rows = s.list_history(0).unwrap();
+        assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [a, b, c]);
+        assert_eq!((rows[0].size, rows[0].text.as_deref()), (5, Some("alpha")));
+        assert_eq!((rows[1].kind, rows[1].size), (Kind::Files, 11));
+        assert_eq!(s.list_history(b).unwrap().len(), 1, "only newer ones");
+        assert_eq!(s.history_stats().unwrap(), (3, 21));
+        assert_eq!(s.history_times().unwrap(), [10, 20, 30]);
+
+        let (kind, p) = s.history_payload(a).unwrap().unwrap();
+        assert_eq!((kind, p.text.as_deref(), p.formats.len()), (Kind::Text, Some("alpha"), 0));
+        let (kind, p) = s.history_payload(b).unwrap().unwrap();
+        assert_eq!((kind, p.text, p.formats[0].1.clone()), (Kind::Files, None, vec![1, 2, 3]));
+        assert_eq!(s.history_payload(999).unwrap(), None);
+
+        // A read-only connection sees it (the History window reads that way).
+        let r = Store::open_read_only(&t.db()).unwrap();
+        assert_eq!(r.list_history(0).unwrap().len(), 3);
+
+        assert_eq!(s.delete_history(&[b, 999]).unwrap(), 1);
+        assert_eq!(s.trim_history(model::history_cutoff(30 + model::DAY_MS, 1)).unwrap(), 1);
+        assert_eq!(s.list_history(0).unwrap().iter().map(|r| r.id).collect::<Vec<_>>(), [c]);
+        assert_eq!(s.trim_history(model::history_cutoff(0, 0)).unwrap(), 1);
+        assert_eq!(s.history_stats().unwrap(), (0, 0));
+        // Deleting clips leaves history alone, and the other way round.
+        s.add_history(&history("kept", 1)).unwrap();
+        let clip_id = s.add(0, &clip("kept", 1)).unwrap().id;
+        s.delete_clip(clip_id).unwrap();
+        assert_eq!(s.history_stats().unwrap().0, 1);
+    }
+
+    #[test]
+    fn search_texts_cover_text_preview_and_tags() {
+        let t = TempDir::new("search");
+        let s = Store::open(&t.db()).unwrap();
+        let a = s.add(0, &clip("alpha", 1)).unwrap().id;
+        let files = NewClip { kind: Kind::Files, text: None, preview: "1 item\nx.txt".into(), ..clip("f", 2) };
+        let b = s.add(0, &files).unwrap().id;
+        s.set_tags(a, "work").unwrap();
+        let mut texts = s.search_texts().unwrap();
+        texts.sort();
+        assert_eq!(texts, [(a, "alpha\nwork".to_string()), (b, "1 item\nx.txt".to_string())]);
     }
 
     #[test]

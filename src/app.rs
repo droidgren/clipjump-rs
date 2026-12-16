@@ -28,6 +28,15 @@
 //! key (Action Mode, Delete all, a protected channel) use the preview popup
 //! and the hook's prompt keys; worker events wait while one is open, as they
 //! do during paste mode.
+//!
+//! Search-paste mode (PLAN.md §1.3): F in paste mode opens a search box that
+//! takes the focus; paste mode stays open underneath (the hook lets every key
+//! through meanwhile) and ends when the search does.
+//!
+//! History (PLAN.md §1.6): the worker adds an entry for each recorded copy,
+//! except in the pit channel and in incognito mode. The History window runs
+//! modally with the app state released, and asks for changes through
+//! `history_request`.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -58,6 +67,7 @@ use windows::core::{Error, PCWSTR, w};
 use crate::clipboard::{self, Offered};
 use crate::formats::Format;
 use crate::formats_dlg::{self, Choice as FormatChoice};
+use crate::history_dlg::{self, Request};
 use crate::hook::{self, EV_KEY, EV_PROMPT_KEY, EV_RELEASE, EV_TRIGGER, Hook};
 use crate::hotkey::Hotkey;
 use crate::imaging::{self, Pixels};
@@ -65,6 +75,8 @@ use crate::model::{self, ClipMeta, DEFAULT_CHANNEL, Kind, NewClip};
 use crate::pastemode::{Action, Effect, Entry, Outcome, PasteMode, Step, View, key_for_vk};
 use crate::paths::{Mode, Paths};
 use crate::popup::{self, Anchor, Block, Item, Popup};
+use crate::search::{self, Candidate};
+use crate::search_box::{self, SearchBox};
 use crate::settings::{self, Settings, Stamp};
 use crate::settings_dlg::{self, Choice};
 use crate::store::Store;
@@ -81,6 +93,8 @@ pub const WM_APP_ANOTHER_INSTANCE: u32 = WM_APP + 2;
 const WM_APP_WORKER: u32 = WM_APP + 3;
 /// Posted by the keyboard hook; wParam is a `hook::EV_*` code.
 const WM_APP_HOOK: u32 = WM_APP + 4;
+/// Posted by the search box; wParam is a `search_box::SB_*` code.
+const WM_APP_SEARCH: u32 = WM_APP + 5;
 
 /// `NIN_SELECT | NINF_KEY`: Enter or Space on the focused tray icon.
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
@@ -112,6 +126,13 @@ const TIMER_SETTINGS_POLL: usize = 6;
 const SETTINGS_POLL_MS: u32 = 2000;
 /// `preview_delay_ms`: shows the paste-mode preview late.
 const TIMER_PREVIEW_DELAY: usize = 7;
+/// Ctrl+Enter in search-paste mode: shows the search box again once the
+/// paste has arrived.
+const TIMER_SEARCH_SHOW: usize = 8;
+const SEARCH_SHOW_MS: u32 = 250;
+/// Deletes history entries past `keep_days` while the app runs for days.
+const TIMER_HISTORY_TRIM: usize = 9;
+const HISTORY_TRIM_MS: u32 = 60 * 60 * 1000;
 
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
@@ -119,6 +140,7 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 const HK_ACTION_MODE: i32 = 1;
 const HK_PITSWAP: i32 = 2;
 const HK_ONE_TIME_STOP: i32 = 3;
+const HK_HISTORY: i32 = 4;
 
 /// Virtual-key codes the prompts wait for.
 const VK_ESCAPE: u32 = 0x1B;
@@ -150,13 +172,43 @@ impl Prompt {
         match self {
             Prompt::Action { .. } => {
                 let mut k: Vec<u32> = (0x30..=0x39).chain(VK_NUMPAD0..=VK_NUMPAD0 + 9).collect();
-                k.extend(b"PTDRE".iter().map(|&c| u32::from(c)));
+                k.extend(b"PTDREH".iter().map(|&c| u32::from(c)));
                 k.extend([VK_F2, VK_ESCAPE]);
                 k
             }
             Prompt::DeleteAll { .. } => vec![VK_Y, VK_N, VK_ESCAPE],
             Prompt::Protected { .. } => vec![VK_Y, VK_N, VK_ESCAPE, VK_INSERT],
         }
+    }
+}
+
+/// Search-paste mode, while its box is open.
+struct Search {
+    sbox: SearchBox,
+    /// Every clip, in the order matches are offered.
+    cands: Vec<Candidate>,
+    terms: Vec<String>,
+    /// Indices into `cands`, and the one shown.
+    matches: Vec<usize>,
+    pos: usize,
+    /// The window that was in front, to paste into.
+    target: HWND,
+    /// The clip paste mode showed (channel, index), shown while the box is
+    /// empty.
+    start: Option<(u32, usize)>,
+    /// Where paste mode's preview was, for Ctrl+F.
+    pm_anchor: Anchor,
+}
+
+impl Search {
+    /// The clip shown (channel, index): the match, or with nothing typed yet,
+    /// paste mode's clip.
+    fn current(&self) -> Option<(u32, usize)> {
+        if self.terms.is_empty() {
+            return self.start;
+        }
+        let c = &self.cands[*self.matches.get(self.pos)?];
+        Some((c.channel, c.index))
     }
 }
 
@@ -186,6 +238,9 @@ struct App {
     active: u32,
     /// PitSwap is on: the channel to go back to.
     pit_return: Option<u32>,
+    /// Incognito (tray menu): copies are not added to the history. Not saved.
+    incognito: bool,
+    search: Option<Search>,
     /// One-time stop: the token of the stop in effect, 0 = none; and the last
     /// token given out.
     once: u32,
@@ -276,15 +331,34 @@ impl App {
 
     fn update_tip(&mut self) {
         let (name, n) = (self.ch().name.clone(), self.clips().len());
-        let tip = if !self.enabled {
+        let mut tip = if !self.enabled {
             strings::tray_tip_disabled(&name, n)
         } else if self.once != 0 {
             strings::tray_tip_once(&name, n)
         } else {
             strings::tray_tip(&name, n)
         };
+        if self.incognito {
+            tip = strings::tray_tip_incognito(&tip);
+        }
         self.tray.set_tip(tip);
         self.tray.set_paused(!self.enabled || self.once != 0);
+    }
+
+    /// Whether a copy recorded in `channel` goes into the history too.
+    fn history_on(&self, channel: u32) -> bool {
+        !self.incognito && self.settings.keep_days > 0 && !self.name(channel).trim().eq_ignore_ascii_case(model::PIT)
+    }
+
+    /// Where a copy goes now.
+    fn capture_target(&self) -> Target {
+        Target {
+            channel: self.active,
+            protected: model::is_protected(&self.ch().name),
+            once: self.once,
+            history: self.history_on(self.active),
+            own: false,
+        }
     }
 
     fn show_toast(&mut self, hwnd: HWND, text: &str, ms: u32) {
@@ -338,7 +412,8 @@ impl App {
                 self.on_step(hwnd, step)
             }
             EV_RELEASE => {
-                if !self.pm.is_active() {
+                // Search-paste mode ends paste mode itself.
+                if !self.pm.is_active() || self.search.is_some() {
                     return None;
                 }
                 let outcome = self.pm.release(arg != 0);
@@ -398,6 +473,10 @@ impl App {
                 self.closed_by_key(hwnd);
                 deferred = self.tag_request(hwnd, i);
             }
+            Effect::Search => {
+                self.start_search(hwnd);
+                view = None;
+            }
         }
         if let Some(v) = view {
             self.present(v);
@@ -424,9 +503,13 @@ impl App {
     fn end_pm(&mut self, hwnd: HWND) {
         self.pm_view = None;
         self.pm_shown = false;
+        if self.search.take().is_some() {
+            hook::set_idle();
+        }
         unsafe {
             let _ = KillTimer(Some(hwnd), TIMER_PM_POLL);
             let _ = KillTimer(Some(hwnd), TIMER_PREVIEW_DELAY);
+            let _ = KillTimer(Some(hwnd), TIMER_SEARCH_SHOW);
             // Worker events were held back while paste mode was open.
             let _ = PostMessageW(Some(hwnd), WM_APP_WORKER, WPARAM(0), LPARAM(0));
         }
@@ -609,6 +692,251 @@ impl App {
         }
         if let Some(p) = self.preview.as_mut() {
             p.show(&items, anchor);
+        }
+    }
+
+    // Search-paste mode.
+
+    /// F in paste mode: opens the search box where the preview is, and the
+    /// preview moves below it. Paste mode stays open.
+    fn start_search(&mut self, hwnd: HWND) {
+        if self.search.is_some() {
+            return;
+        }
+        let at = match self.preview.as_ref().and_then(|p| p.rect()) {
+            Some(r) => POINT { x: r.left, y: r.top },
+            None => match self.pm_anchor {
+                Anchor::Mouse(p) => POINT { x: p.x + 16, y: p.y + 16 },
+                Anchor::Fixed(p) => p,
+                Anchor::Caret(r) => POINT { x: r.left, y: r.bottom + 4 },
+            },
+        };
+        let sbox = match SearchBox::open(self.hinst, hwnd, WM_APP_SEARCH, at) {
+            Ok(b) => b,
+            Err(e) => {
+                dlog!("search-paste mode: {e}");
+                self.show_toast(hwnd, &e, ERROR_TOAST_MS);
+                return;
+            }
+        };
+        let start = self.pm_view.and_then(|v| match v.entry {
+            Some(Entry::Clip(i)) => Some((v.channel, i)),
+            _ => None,
+        });
+        let cands = self.candidates();
+        dlog!("search-paste mode: open over {} clips", cands.len());
+        // Every key goes to the box now; Ctrl going up doesn't paste.
+        hook::set_search();
+        unsafe {
+            let _ = KillTimer(Some(hwnd), TIMER_PM_POLL);
+            let _ = KillTimer(Some(hwnd), TIMER_PREVIEW_DELAY);
+        }
+        self.pm_shown = true;
+        let pm_anchor = std::mem::replace(&mut self.pm_anchor, Anchor::Fixed(sbox.below()));
+        let target = unsafe { GetForegroundWindow() };
+        sbox.show();
+        self.search =
+            Some(Search { sbox, cands, terms: Vec::new(), matches: Vec::new(), pos: 0, target, start, pm_anchor });
+        self.show_search();
+    }
+
+    /// Every clip, active channel first, newest first in each channel, with
+    /// its text and tags to search.
+    fn candidates(&mut self) -> Vec<Candidate> {
+        let texts: std::collections::HashMap<i64, String> = self
+            .reader()
+            .and_then(|r| r.search_texts().map_err(|e| e.to_string()))
+            .inspect_err(|e| dlog!("search-paste mode: {e}"))
+            .map(|v| v.into_iter().collect())
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for ch in search::channel_order(self.active, self.count()) {
+            for (index, c) in self.channels[ch as usize].clips.iter().enumerate() {
+                let hay = match texts.get(&c.id) {
+                    Some(t) => search::haystack(t),
+                    None => search::haystack(&format!("{}\n{}", c.preview, c.tags)),
+                };
+                out.push(Candidate { channel: ch, index, id: c.id, hay });
+            }
+        }
+        out
+    }
+
+    /// The preview under the search box: the match, or why there is none.
+    fn show_search(&mut self) {
+        let Some(s) = &self.search else { return };
+        let searching = !s.terms.is_empty();
+        let counter = searching.then(|| strings::search_match(s.pos + 1, s.matches.len()));
+        let clip = s.current().and_then(|(ch, i)| {
+            let c = self.channels.get(ch as usize)?;
+            let m = c.clips.get(i)?;
+            Some((ch, i, c.clips.len(), m.id, m.kind, m.preview.clone(), m.fixed, m.tags.clone()))
+        });
+        let anchor = self.pm_anchor;
+        let format_name = self.pm.format().map(Format::name);
+        let (title, color, details, body, image) = match clip.clone() {
+            None if searching => (
+                strings::SEARCH_NO_MATCH.to_string(),
+                popup::ACCENT_CANCEL,
+                None,
+                strings::SEARCH_NO_MATCH_HINT.to_string(),
+                None,
+            ),
+            None => (strings::SEARCH_CUE.to_string(), popup::ACCENT, None, strings::SEARCH_START.to_string(), None),
+            Some((ch, i, n, id, kind, preview, fixed, tags)) => {
+                let format = format_name.filter(|_| kind == Kind::Text);
+                let details = match (counter, strings::pm_details(fixed, &tags, format)) {
+                    (Some(c), Some(d)) => Some(format!("{c} \u{00B7} {d}")),
+                    (c, d) => c.or(d),
+                };
+                let (body, image) = if kind == Kind::Image {
+                    (preview, Some(id))
+                } else {
+                    let more = preview.chars().count() >= capture::PREVIEW_CHARS;
+                    (strings::preview_body(&preview, more), None)
+                };
+                (strings::pm_header(self.name(ch), i + 1, n), popup::ACCENT, details, body, image)
+            }
+        };
+        if let Some(id) = image {
+            self.load_thumb(id);
+        }
+        let picture = match (image, &self.thumb) {
+            (Some(id), Some((tid, Some(px)))) if *tid == id => Some(Item::Image(px)),
+            _ => None,
+        };
+        let dim = |text| Item::Text(Block { text, color: popup::DIM, bold: false });
+        let mut items = vec![Item::Text(Block { text: &title, color, bold: true })];
+        if let Some(d) = &details {
+            items.push(dim(d));
+        }
+        items.extend(picture);
+        let body_color = if image.is_some() { popup::DIM } else { popup::FG };
+        items.push(Item::Text(Block { text: &body, color: body_color, bold: false }));
+        if clip.is_some() && !searching {
+            items.push(dim(strings::SEARCH_START));
+        }
+        items.push(dim(strings::SEARCH_KEYS));
+        if let Some(p) = self.preview.as_mut() {
+            p.show(&items, anchor);
+        }
+    }
+
+    /// A message from the search box.
+    fn on_search(&mut self, hwnd: HWND, code: usize) -> Option<Deferred> {
+        let s = self.search.as_mut()?;
+        match code {
+            search_box::SB_CHANGED => {
+                s.terms = search::terms(&s.sbox.text());
+                s.matches = search::find(&s.cands, &s.terms);
+                s.pos = 0;
+                self.show_search();
+            }
+            search_box::SB_NEXT | search_box::SB_PREV if !s.matches.is_empty() => {
+                let n = s.matches.len();
+                s.pos = if code == search_box::SB_NEXT { (s.pos + 1) % n } else { (s.pos + n - 1) % n };
+                self.show_search();
+            }
+            search_box::SB_ENTER => return self.search_paste(hwnd, false),
+            search_box::SB_MULTI => return self.search_paste(hwnd, true),
+            search_box::SB_BACK => self.search_back(hwnd),
+            search_box::SB_ESCAPE => self.cancel_search(hwnd, true),
+            search_box::SB_DEACTIVATED => self.cancel_search(hwnd, false),
+            _ => {}
+        }
+        None
+    }
+
+    /// Enter: pastes the clip shown into the window that was in front and
+    /// ends search-paste mode; `multi` (Ctrl+Enter): stays in it.
+    fn search_paste(&mut self, hwnd: HWND, multi: bool) -> Option<Deferred> {
+        let s = self.search.as_ref()?;
+        let (ch, i) = s.current()?;
+        let target = s.target;
+        let c = self.channels.get(ch as usize)?.clips.get(i)?;
+        let (id, kind) = (c.id, c.kind);
+        // Formats change text only.
+        let format = self.pm.format().filter(|_| kind == Kind::Text);
+        dlog!("search-paste mode: paste clip {} of channel {ch}{}", i + 1, if multi { ", stay" } else { "" });
+        if multi {
+            s.sbox.hide();
+            foreground::give_back(target);
+            let ctrl_down = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } < 0;
+            self.paste_clip(hwnd, id, format.filter(|&f| f != Format::Common), ctrl_down);
+            unsafe { SetTimer(Some(hwnd), TIMER_SEARCH_SHOW, SEARCH_SHOW_MS, None) };
+            return None;
+        }
+        // The focus goes back while the box is still ours to give it from.
+        s.sbox.hide();
+        foreground::give_back(target);
+        self.pm.abort();
+        self.end_pm(hwnd);
+        if format == Some(Format::Common) && !self.modal {
+            match self.clip_payload(id) {
+                Ok(p) => return Some(Deferred::Choose { id, text: p.text.unwrap_or_default(), pop: false, target }),
+                Err(e) => {
+                    dlog!("paste: {e}");
+                    self.show_toast(hwnd, &strings::paste_failed_toast(&e), ERROR_TOAST_MS);
+                    return None;
+                }
+            }
+        }
+        self.paste_clip(hwnd, id, format.filter(|&f| f != Format::Common), false);
+        None
+    }
+
+    /// Ctrl+F: back to paste mode, on the match shown.
+    fn search_back(&mut self, hwnd: HWND) {
+        let Some(s) = self.search.take() else { return };
+        let current = if s.terms.is_empty() { None } else { s.current() };
+        let (target, anchor) = (s.target, s.pm_anchor);
+        s.sbox.hide();
+        foreground::give_back(target);
+        drop(s);
+        dlog!("search-paste mode: back to paste mode");
+        self.pm_anchor = anchor;
+        hook::set_active();
+        let mut view = self.pm_view;
+        if let Some((ch, i)) = current {
+            if ch != self.active {
+                self.pit_return = None;
+                self.active = ch;
+                self.update_tip();
+                view = self.pm.switch(ch, self.clips().len()).or(view);
+            }
+            view = self.pm.select(i).or(view);
+        }
+        unsafe {
+            let _ = KillTimer(Some(hwnd), TIMER_SEARCH_SHOW);
+            SetTimer(Some(hwnd), TIMER_PM_POLL, PM_POLL_MS, None);
+        }
+        if let Some(v) = view {
+            self.present(v);
+        }
+    }
+
+    /// Esc, or the box lost the focus: ends paste mode without pasting.
+    /// `give_back`: the focus goes back to the window that had it.
+    fn cancel_search(&mut self, hwnd: HWND, give_back: bool) {
+        let Some(s) = &self.search else { return };
+        dlog!("search-paste mode: cancelled{}", if give_back { "" } else { " (another window took the focus)" });
+        if give_back {
+            s.sbox.hide();
+            foreground::give_back(s.target);
+        }
+        self.pm.abort();
+        self.end_pm(hwnd);
+        self.show_toast(hwnd, strings::TOAST_CANCELLED, TOAST_MS);
+    }
+
+    /// Puts clip `id` on the clipboard in `format` and pastes it.
+    fn paste_clip(&mut self, hwnd: HWND, id: i64, format: Option<Format>, ctrl_down: bool) {
+        match self.put_on_clipboard(hwnd, id, format) {
+            Ok(()) => self.send_paste(hwnd, ctrl_down),
+            Err(e) => {
+                dlog!("paste: {e}");
+                self.show_toast(hwnd, &strings::paste_failed_toast(&e), ERROR_TOAST_MS);
+            }
         }
     }
 
@@ -810,7 +1138,7 @@ impl App {
         let Some((id, kind)) = self.clips().get(index).map(|c| (c.id, c.kind)) else { return };
         let saved = self.clip_payload(id).and_then(|p| {
             let (ext, bytes) = capture::export_bytes(kind, &p).ok_or(strings::EXPORT_NOTHING)?;
-            write_export(&documents_folder()?, ext, &bytes)
+            export_file(ext, &bytes)
         });
         match saved {
             Ok(path) => {
@@ -1108,6 +1436,7 @@ impl App {
                         });
                     }
                     0x45 => return Some(Deferred::Command(Command::Settings)),
+                    0x48 => return Some(Deferred::Command(Command::History)),
                     _ => {}
                 }
             }
@@ -1119,8 +1448,8 @@ impl App {
                 }
             }
             Prompt::Protected { clip, channel, seq } => match vk {
-                VK_Y => self.worker.store(clip, channel, seq),
-                VK_INSERT => self.worker.store(clip, DEFAULT_CHANNEL, seq),
+                VK_Y => self.worker.store(clip, channel, seq, self.history_on(channel)),
+                VK_INSERT => self.worker.store(clip, DEFAULT_CHANNEL, seq, self.history_on(DEFAULT_CHANNEL)),
                 _ => {
                     dlog!("capture seq {seq}: not recorded in protected channel {channel}");
                     self.show_toast(hwnd, strings::TOAST_NOT_RECORDED, TOAST_MS);
@@ -1146,6 +1475,15 @@ impl App {
         }
     }
 
+    /// Incognito on or off (tray menu).
+    fn toggle_incognito(&mut self, hwnd: HWND) {
+        self.incognito = !self.incognito;
+        dlog!("incognito {}", if self.incognito { "on" } else { "off" });
+        self.update_tip();
+        let text = if self.incognito { strings::TOAST_INCOGNITO_ON } else { strings::TOAST_INCOGNITO_OFF };
+        self.show_toast(hwnd, text, ERROR_TOAST_MS);
+    }
+
     /// Delete all, confirmed: every clip of `channel`, fixed ones too.
     fn delete_all(&mut self, hwnd: HWND, channel: u32) {
         let Some(c) = self.channels.get_mut(channel as usize) else { return };
@@ -1161,10 +1499,11 @@ impl App {
     /// Registers the `[hotkeys]` settings, replacing what was registered.
     /// Returns a note naming the first key that another program has.
     fn register_hotkeys(&mut self, hwnd: HWND) -> Option<String> {
-        let keys: [(i32, Option<Hotkey>, &str); 3] = [
+        let keys: [(i32, Option<Hotkey>, &str); 4] = [
             (HK_ACTION_MODE, self.settings.action_mode_key, strings::HOTKEY_ACTION_MODE),
             (HK_PITSWAP, self.settings.pitswap_key, strings::HOTKEY_PITSWAP),
             (HK_ONE_TIME_STOP, self.settings.one_time_stop_key, strings::HOTKEY_ONE_TIME_STOP),
+            (HK_HISTORY, self.settings.history_key, strings::HOTKEY_HISTORY),
         ];
         let mut failed = Vec::new();
         for (id, key, what) in keys {
@@ -1198,6 +1537,8 @@ impl App {
             max_clips: s.max_clips,
             store_duplicates: s.store_duplicates,
             ignore_apps: s.ignore_apps.clone(),
+            keep_days: s.keep_days,
+            store_images: s.store_images,
         };
         if first || config(&old) != config(s) {
             self.worker.configure(config(s));
@@ -1216,7 +1557,8 @@ impl App {
         let s = &self.settings;
         dlog!(
             "settings: trigger {}, max_clips {}, duplicates {}, toast {}, beep {}, ignore {}, preserve {}, \
-             anchor {}, delay {} ms, format {} (revert {}, Z: {}), hotkeys {}, run at login {}",
+             anchor {}, delay {} ms, format {} (revert {}, Z: {}), hotkeys {}, history {} days (images {}, \
+             close after paste {}), run at login {}",
             s.trigger,
             s.max_clips,
             s.store_duplicates,
@@ -1230,6 +1572,9 @@ impl App {
             s.revert_format,
             s.cycle_formats.iter().map(|f| f.id()).collect::<Vec<_>>().join(","),
             settings::hotkeys(s).map(|(_, h)| crate::hotkey::hotkey_text(h)).join(","),
+            s.keep_days,
+            s.store_images,
+            s.close_after_paste,
             s.run_at_login
         );
         notes
@@ -1428,6 +1773,7 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
             SetTimer(Some(hwnd), TIMER_TRAY_RETRY, TRAY_RETRY_MS, None);
         }
         SetTimer(Some(hwnd), TIMER_SETTINGS_POLL, SETTINGS_POLL_MS, None);
+        SetTimer(Some(hwnd), TIMER_HISTORY_TRIM, HISTORY_TRIM_MS, None);
 
         let listening = match AddClipboardFormatListener(hwnd) {
             Ok(()) => true,
@@ -1461,6 +1807,8 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
                 channels,
                 active: DEFAULT_CHANNEL,
                 pit_return: None,
+                incognito: false,
+                search: None,
                 once: 0,
                 once_tokens: 0,
                 prompt: None,
@@ -1533,6 +1881,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
+        // A window of its own: opened with the app state released.
+        WM_HOTKEY if wparam.0 as i32 == HK_HISTORY => {
+            run_command(hwnd, Command::History);
+            LRESULT(0)
+        }
         WM_HOTKEY => {
             with_app(|a| match wparam.0 as i32 {
                 HK_ACTION_MODE => a.action_mode(hwnd),
@@ -1544,6 +1897,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_APP_WORKER => {
             on_worker(hwnd);
+            LRESULT(0)
+        }
+        WM_APP_SEARCH => {
+            if let Some(d) = with_app(|a| a.on_search(hwnd, wparam.0)).flatten() {
+                run_deferred(hwnd, d);
+            }
             LRESULT(0)
         }
         WM_APP_TRAY => {
@@ -1588,7 +1947,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 a.hook = None;
                 a.fg_watch = None;
                 hook::clear_prompt();
-                for id in [HK_ACTION_MODE, HK_PITSWAP, HK_ONE_TIME_STOP] {
+                for id in [HK_ACTION_MODE, HK_PITSWAP, HK_ONE_TIME_STOP, HK_HISTORY] {
                     unsafe {
                         let _ = UnregisterHotKey(Some(hwnd), id);
                     }
@@ -1632,10 +1991,7 @@ fn on_timer(hwnd: HWND, id: usize) {
             unsafe {
                 let _ = KillTimer(Some(hwnd), TIMER_CAPTURE);
             }
-            with_app(|a| {
-                let protected = model::is_protected(&a.ch().name);
-                a.worker.capture(Target { channel: a.active, protected, once: a.once });
-            });
+            with_app(|a| a.worker.capture(a.capture_target()));
         }
         TIMER_TOAST => {
             unsafe {
@@ -1651,7 +2007,11 @@ fn on_timer(hwnd: HWND, id: usize) {
             // Posted messages go before WM_TIMER, so a release the hook saw
             // has already been handled by now.
             if unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } >= 0 {
-                with_app(|a| a.abort_pm(hwnd, "Ctrl is up but its release was missed"));
+                with_app(|a| {
+                    if a.search.is_none() {
+                        a.abort_pm(hwnd, "Ctrl is up but its release was missed");
+                    }
+                });
             }
         }
         TIMER_WATCHDOG => {
@@ -1670,13 +2030,27 @@ fn on_timer(hwnd: HWND, id: usize) {
                 let _ = KillTimer(Some(hwnd), TIMER_PREVIEW_DELAY);
             }
             with_app(|a| {
-                if a.pm.is_active() {
+                if a.pm.is_active() && a.search.is_none() {
                     a.pm_shown = true;
                     if let Some(v) = a.pm_view {
                         a.show_preview(v);
                     }
                 }
             });
+        }
+        TIMER_SEARCH_SHOW => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_SEARCH_SHOW);
+            }
+            with_app(|a| {
+                if let Some(s) = &a.search {
+                    s.sbox.show();
+                    a.show_search();
+                }
+            });
+        }
+        TIMER_HISTORY_TRIM => {
+            with_app(|a| a.worker.trim_history());
         }
         TIMER_TRAY_RETRY => {
             let done = with_app(|a| {
@@ -1748,6 +2122,8 @@ fn on_worker(hwnd: HWND) {
                         a.show_toast(hwnd, strings::TOAST_ONCE_USED, TOAST_MS * 3);
                     }
                 }
+                Event::HistoryAdded => history_dlg::notify(false),
+                Event::HistoryRemoved => history_dlg::notify(true),
                 Event::Failed(e) => a.show_toast(hwnd, &strings::save_failed_toast(&e), ERROR_TOAST_MS),
             }
         }
@@ -1860,6 +2236,11 @@ fn documents_folder() -> Result<std::path::PathBuf, String> {
     }
 }
 
+/// Writes an exported clip or history entry to the Documents folder.
+pub(crate) fn export_file(ext: &str, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
+    write_export(&documents_folder()?, ext, bytes)
+}
+
 /// Writes `bytes` to the first free "Clipjump Rust export N.ext" in `dir`.
 fn write_export(dir: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
     use std::io::Write;
@@ -1883,7 +2264,11 @@ fn on_tray(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
     let pt = POINT { x: (wparam.0 & 0xFFFF) as u16 as i16 as i32, y: ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32 };
     match event {
         WM_CONTEXTMENU => {
-            let state = with_app(|a| MenuState { enabled: a.enabled, run_at_login: a.settings.run_at_login });
+            let state = with_app(|a| MenuState {
+                enabled: a.enabled,
+                run_at_login: a.settings.run_at_login,
+                incognito: a.incognito,
+            });
             if let Some(cmd) = state.and_then(|state| Tray::show_menu(hwnd, pt, state)) {
                 run_command(hwnd, cmd);
             }
@@ -1915,13 +2300,18 @@ fn run_command(hwnd: HWND, cmd: Command) {
             if settings_dlg::focus_if_open() {
                 return;
             }
-            // max_clips limits channel 0.
-            let Some((hinst, current, clips)) =
-                with_app(|a| (a.hinst, a.settings.clone(), a.channels[DEFAULT_CHANNEL as usize].clips.len()))
-            else {
+            // max_clips limits channel 0; fewer days delete history entries.
+            let Some((hinst, current, clips, history)) = with_app(|a| {
+                let history = a
+                    .reader()
+                    .and_then(|r| r.history_times().map_err(|e| e.to_string()))
+                    .inspect_err(|e| dlog!("history: {e}"))
+                    .unwrap_or_default();
+                (a.hinst, a.settings.clone(), a.channels[DEFAULT_CHANNEL as usize].clips.len(), history)
+            }) else {
                 return;
             };
-            match settings_dlg::show(hinst, &current, clips) {
+            match settings_dlg::show(hinst, &current, clips, &history) {
                 Choice::Cancel => {}
                 Choice::Save(new) => {
                     with_app(|a| a.save_settings(hwnd, new));
@@ -1973,9 +2363,59 @@ fn run_command(hwnd: HWND, cmd: Command) {
         Command::ActionMode => {
             with_app(|a| a.action_mode(hwnd));
         }
+        Command::History => {
+            if history_dlg::focus_if_open() {
+                return;
+            }
+            let Some((hinst, db, close, keep_days)) =
+                with_app(|a| (a.hinst, a.paths.db_file(), a.settings.close_after_paste, a.settings.keep_days))
+            else {
+                return;
+            };
+            if keep_days == 0 {
+                with_app(|a| a.show_toast(hwnd, strings::TOAST_NO_HISTORY, ERROR_TOAST_MS));
+                return;
+            }
+            let mut handler = |r: Request| history_request(hwnd, r);
+            if let Err(e) = history_dlg::show(hinst, &db, close, &mut handler) {
+                dlog!("history: {e}");
+                with_app(|a| a.show_toast(hwnd, &strings::history_failed(&e), ERROR_TOAST_MS));
+            }
+        }
+        Command::ToggleIncognito => {
+            with_app(|a| a.toggle_incognito(hwnd));
+        }
         Command::Exit => unsafe {
             let _ = DestroyWindow(hwnd);
         },
+    }
+}
+
+/// What the History window asks for. Runs while the window's modal loop
+/// is in charge, with the app state released.
+fn history_request(hwnd: HWND, r: Request) -> Result<(), String> {
+    match r {
+        Request::Paste(p) => {
+            let target = foreground::last_other().ok_or(strings::NO_PASTE_TARGET)?;
+            // Not a recorded clip: paste mode shows it as the clipboard.
+            clipboard::write_payload(Some(hwnd), p)?;
+            foreground::give_back(target);
+            paste::send_ctrl_v(false)
+        }
+        Request::Copy(p) => {
+            clipboard::write_payload(Some(hwnd), p)?;
+            // Recorded like a copy made in another program.
+            with_app(|a| a.worker.capture(Target { own: true, ..a.capture_target() }));
+            Ok(())
+        }
+        Request::Delete(ids) => {
+            with_app(|a| a.worker.delete_history(ids));
+            Ok(())
+        }
+        Request::Clear => {
+            with_app(|a| a.worker.clear_history());
+            Ok(())
+        }
     }
 }
 
