@@ -26,8 +26,14 @@ fn main() {
         (num("CARGO_PKG_VERSION_MAJOR"), num("CARGO_PKG_VERSION_MINOR"), num("CARGO_PKG_VERSION_PATCH"));
     let prerelease = !env::var("CARGO_PKG_VERSION_PRE").unwrap().is_empty();
 
-    let manifest =
-        read(&res.join("clipjump-rs.exe.manifest")).replace("@VERSION4@", &format!("{major}.{minor}.{patch}.0"));
+    // The installed variant (PLAN.md §3 v0.6): UI access lets paste mode work
+    // in programs running as administrator. Windows starts such an exe only if
+    // it is signed and in a protected folder such as Program Files.
+    let ui_access = env::var_os("CARGO_FEATURE_UIACCESS").is_some();
+
+    let manifest = read(&res.join("clipjump-rs.exe.manifest"))
+        .replace("@VERSION4@", &format!("{major}.{minor}.{patch}.0"))
+        .replace("@UIACCESS@", if ui_access { "true" } else { "false" });
     let manifest_out = out_dir.join("clipjump-rs.exe.manifest");
     fs::write(&manifest_out, manifest).unwrap();
 
@@ -37,6 +43,7 @@ fn main() {
         .replace("@VERSION_COMMAS@", &format!("{major},{minor},{patch},0"))
         // VS_FF_PRERELEASE
         .replace("@FILEFLAGS@", if prerelease { "0x2L" } else { "0x0L" })
+        .replace("@VARIANT@", if ui_access { " (installed, UI access)" } else { "" })
         .replace("@VERSION@", &version);
     let rc_out = out_dir.join("clipjump-rs.rc");
     fs::write(&rc_out, rc).unwrap();

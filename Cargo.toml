@@ -46,6 +46,10 @@ regex-lite = "0.1.9"
 [features]
 # Compile SQLite in (+~1.1 MB) instead of using Windows' winsqlite3.dll.
 bundled-sqlite = ["dep:libsqlite3-sys"]
+# The installed variant (PLAN.md §3 v0.6): uiAccess="true" in the manifest, so
+# paste mode works in programs running as administrator. Windows starts it only
+# signed and under Program Files: build it with tools\uiaccess\build.ps1.
+uiaccess = []
 
 [build-dependencies]
 embed-resource = "3.0.12"

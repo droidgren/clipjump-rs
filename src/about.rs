@@ -5,13 +5,12 @@ use windows::Win32::UI::Controls::{
     TASKDIALOG_NOTIFICATIONS, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TDCBF_OK_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION,
     TDF_ENABLE_HYPERLINKS, TDF_USE_HICON_MAIN, TDN_HYPERLINK_CLICKED, TaskDialogIndirect,
 };
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, SW_SHOWNORMAL};
-use windows::core::{HRESULT, PCWSTR, w};
+use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
+use windows::core::{HRESULT, PCWSTR};
 
 use crate::paths::{Mode, Paths};
 use crate::wide::to_wide;
-use crate::{dlog, res, strings};
+use crate::{dlog, foreground, launch, res, strings};
 
 /// Modal; returns when the dialog closes.
 pub fn show(hinst: HINSTANCE, paths: &Paths) {
@@ -24,8 +23,15 @@ pub fn show(hinst: HINSTANCE, paths: &Paths) {
         Mode::AppData => strings::MODE_APPDATA,
         Mode::Override => strings::MODE_OVERRIDE,
     };
+    let admin = if foreground::ui_access() {
+        strings::ADMIN_UI_ACCESS
+    } else if foreground::we_are_elevated() {
+        strings::ADMIN_ELEVATED
+    } else {
+        strings::ADMIN_PASSTHROUGH
+    };
     let details = to_wide(&format!(
-        "Mode: {mode}\nSettings: {}\nData: {}",
+        "Mode: {mode}\nSettings: {}\nData: {}\n\n{admin}",
         paths.settings_file().display(),
         paths.data_dir().display()
     ));
@@ -71,14 +77,14 @@ pub fn show(hinst: HINSTANCE, paths: &Paths) {
     }
 }
 
-unsafe extern "system" fn callback(hwnd: HWND, msg: u32, _w: WPARAM, l: LPARAM, _ref: isize) -> HRESULT {
+unsafe extern "system" fn callback(_hwnd: HWND, msg: u32, _w: WPARAM, l: LPARAM, _ref: isize) -> HRESULT {
     if TASKDIALOG_NOTIFICATIONS(msg as i32) == TDN_HYPERLINK_CLICKED {
-        let href = PCWSTR(l.0 as *const u16);
+        let url = unsafe { PCWSTR(l.0 as *const u16).to_string() }.unwrap_or_default();
         // Only our own http(s) links are in the text, but check anyway.
-        let ok =
-            unsafe { href.to_string() }.map(|s| s.starts_with("https://") || s.starts_with("http://")).unwrap_or(false);
-        if ok {
-            unsafe { ShellExecuteW(Some(hwnd), w!("open"), href, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+        if (url.starts_with("https://") || url.starts_with("http://"))
+            && let Err(e) = launch::open(&url, None)
+        {
+            dlog!("cannot open a link from About: {e}");
         }
     }
     S_OK

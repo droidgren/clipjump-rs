@@ -7,18 +7,20 @@
 //! under the same top-level window. The active tab is the first
 //! `ShellTabWindowClass` child of the window.
 //!
+//! It also starts programs for the installed variant (`shell_execute`).
+//!
 //! COM runs on the UI thread, which is single-threaded (`CoInitializeEx` in
 //! `app::run`). The calls go to Explorer's process, which answers quickly.
 
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, IServiceProvider};
+use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, IDispatch, IServiceProvider};
 use windows::Win32::System::Variant::{VARENUM, VARIANT, VT_I4};
 use windows::Win32::UI::Shell::{
-    CSIDL_DESKTOP, IFolderView2, IShellBrowser, IShellItem, IShellWindows, SID_STopLevelBrowser, SIGDN_FILESYSPATH,
-    SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows,
+    CSIDL_DESKTOP, IFolderView2, IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellItem, IShellWindows,
+    SID_STopLevelBrowser, SIGDN_FILESYSPATH, SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows,
 };
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GA_ROOT, GetAncestor};
-use windows::core::{Interface, w};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GA_ROOT, GetAncestor, SW_SHOWNORMAL};
+use windows::core::{BSTR, Interface, w};
 
 use crate::foreground;
 
@@ -87,6 +89,49 @@ fn i4(v: i32) -> VARIANT {
     var
 }
 
+/// The desktop's browser, which Explorer's shell process runs.
+fn desktop_browser(windows: &IShellWindows) -> windows::core::Result<IShellBrowser> {
+    let mut h = 0;
+    unsafe {
+        let disp = windows.FindWindowSW(
+            &i4(CSIDL_DESKTOP as i32),
+            &VARIANT::default(),
+            SWC_DESKTOP,
+            &mut h,
+            SWFO_NEEDDISPATCH,
+        )?;
+        let sp: IServiceProvider = disp.cast()?;
+        sp.QueryService::<IShellBrowser>(&SID_STopLevelBrowser)
+    }
+}
+
+/// Opens `file` (a program, folder, document or link) with `params`, as if
+/// started from the Start menu: File Explorer's shell process starts it, so
+/// it runs as a program of its own, not as a child of ours. The installed
+/// variant uses this (`launch.rs`), since its children would inherit its UI
+/// access. Raymond Chen describes the way: the desktop's
+/// `Shell.Application` (`IShellDispatch2::ShellExecute`).
+pub fn shell_execute(file: &str, params: &str) -> Result<(), String> {
+    let err = |e: windows::core::Error| format!("File Explorer could not start it: {}", e.message());
+    unsafe {
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).map_err(err)?;
+        let browser = desktop_browser(&windows).map_err(err)?;
+        let view = browser.QueryActiveShellView().map_err(err)?;
+        let background: IDispatch = view.GetItemObject(SVGIO_BACKGROUND).map_err(err)?;
+        let folder: IShellFolderViewDual = background.cast().map_err(err)?;
+        let shell: IShellDispatch2 = folder.Application().map_err(err)?.cast().map_err(err)?;
+        shell
+            .ShellExecute(
+                &BSTR::from(file),
+                &VARIANT::from(params),
+                &VARIANT::from(""),
+                &VARIANT::from("open"),
+                &VARIANT::from(SW_SHOWNORMAL.0),
+            )
+            .map_err(err)
+    }
+}
+
 /// The view of the folder shown in `hwnd`.
 fn folder_view(hwnd: HWND) -> Result<IFolderView2, String> {
     let k = kind(hwnd).ok_or("the window in front is not File Explorer or the desktop")?;
@@ -94,20 +139,7 @@ fn folder_view(hwnd: HWND) -> Result<IFolderView2, String> {
     unsafe {
         let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).map_err(err)?;
         let browser = match k {
-            Kind::Desktop => {
-                let mut h = 0;
-                let disp = windows
-                    .FindWindowSW(
-                        &i4(CSIDL_DESKTOP as i32),
-                        &VARIANT::default(),
-                        SWC_DESKTOP,
-                        &mut h,
-                        SWFO_NEEDDISPATCH,
-                    )
-                    .map_err(err)?;
-                let sp: IServiceProvider = disp.cast().map_err(err)?;
-                sp.QueryService::<IShellBrowser>(&SID_STopLevelBrowser).map_err(err)?
-            }
+            Kind::Desktop => desktop_browser(&windows).map_err(err)?,
             Kind::Folder => {
                 let tab = FindWindowExW(Some(hwnd), None, w!("ShellTabWindowClass"), None).unwrap_or_default();
                 let mut found: Option<IShellBrowser> = None;
@@ -131,5 +163,31 @@ fn folder_view(hwnd: HWND) -> Result<IFolderView2, String> {
         };
         let view = browser.QueryActiveShellView().map_err(err)?;
         view.cast::<IFolderView2>().map_err(err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+
+    /// Explorer starts a program for us (the installed variant's way, see
+    /// `launch.rs`). Needs File Explorer running; a console window may flash.
+    /// Run with `cargo test -- --ignored shell_execute`.
+    #[test]
+    #[ignore]
+    fn shell_execute_starts_a_program() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let out = std::env::temp_dir().join(format!("clipjump-rs-shell-execute-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&out);
+        shell_execute("cmd.exe", &format!("/c echo ok> \"{}\"", out.display())).unwrap();
+        let started = std::time::Instant::now();
+        while !out.is_file() && started.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let text = std::fs::read_to_string(&out).unwrap_or_default();
+        let _ = std::fs::remove_file(&out);
+        assert_eq!(text.trim(), "ok");
     }
 }

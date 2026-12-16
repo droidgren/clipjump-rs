@@ -16,13 +16,9 @@ use std::time::{Duration, Instant, SystemTime};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Globalization::{CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
 use windows::Win32::System::Threading::WaitForSingleObject;
-use windows::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{PCWSTR, w};
 
 use crate::capture::{self, NotText};
-use crate::dlog;
-use crate::wide::to_wide;
+use crate::{dlog, launch};
 
 /// An editor that exits sooner than this handed the file to another process.
 const HANDOFF: Duration = Duration::from_secs(3);
@@ -187,22 +183,10 @@ fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
 }
 
 /// Opens `file` in `editor` (a program name or path). Returns the editor's
-/// process, if Windows started one. The shell may run a message loop: call it
-/// with the app state released.
+/// process, if Windows started one we can watch (`launch.rs`). The shell may
+/// run a message loop: call it with the app state released.
 pub fn launch(editor: &str, file: &Path) -> Result<Option<HANDLE>, String> {
-    let exe = to_wide(editor);
-    let params = to_wide(&format!("\"{}\"", file.display()));
-    let mut info = SHELLEXECUTEINFOW {
-        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI,
-        lpVerb: w!("open"),
-        lpFile: PCWSTR(exe.as_ptr()),
-        lpParameters: PCWSTR(params.as_ptr()),
-        nShow: SW_SHOWNORMAL.0,
-        ..Default::default()
-    };
-    unsafe { ShellExecuteExW(&mut info) }.map_err(|e| format!("cannot start {editor}: {}", e.message()))?;
-    Ok((!info.hProcess.is_invalid()).then_some(info.hProcess))
+    launch::open_with(editor, file).map_err(|e| format!("cannot start {editor}: {e}"))
 }
 
 /// The text of a text file: UTF-8 or UTF-16 with a BOM, else the ANSI code

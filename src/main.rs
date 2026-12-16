@@ -23,6 +23,7 @@ mod hotkey;
 mod ignore_dlg;
 mod imaging;
 mod instance;
+mod launch;
 mod list;
 mod logger;
 mod model;

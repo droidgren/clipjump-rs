@@ -730,12 +730,21 @@ Not affiliated with or endorsed by the original author.\n\
 Clipjump: <a href=\"https://github.com/aviaryan/Clipjump\">github.com/aviaryan/Clipjump</a> \u{00B7} \
 <a href=\"http://clipjump.sourceforge.net\">clipjump.sourceforge.net</a>";
 pub const ABOUT_LICENSE: &str = "Licensed under the Apache License 2.0.";
-pub const ABOUT_DETAILS_SHOW: &str = "Show file locations";
-pub const ABOUT_DETAILS_HIDE: &str = "Hide file locations";
+pub const ABOUT_DETAILS_SHOW: &str = "Show details";
+pub const ABOUT_DETAILS_HIDE: &str = "Hide details";
 
 pub const MODE_PORTABLE: &str = "portable (next to the exe)";
 pub const MODE_APPDATA: &str = "per-user (%APPDATA%)";
 pub const MODE_OVERRIDE: &str = "set by --data";
+
+/// About's details: whether paste mode works in programs running as
+/// administrator (PLAN.md §3 v0.6).
+pub const ADMIN_UI_ACCESS: &str =
+    "Programs running as administrator: paste mode works there (installed copy, UI access).";
+pub const ADMIN_ELEVATED: &str =
+    "Programs running as administrator: paste mode works there (Clipjump Rust runs as administrator too).";
+pub const ADMIN_PASSTHROUGH: &str = "Programs running as administrator: Ctrl+V pastes as usual there. \
+Paste mode works there in the installed copy (see the README).";
 
 pub const ERR_TITLE: &str = "Clipjump Rust - error";
 

@@ -2,7 +2,9 @@
 //!
 //! 1. `--data <dir>` wins.
 //! 2. Portable: if `<exe dir>\clipjump-rs.toml` exists, or the exe folder is
-//!    writable, everything goes next to the exe.
+//!    writable, everything goes next to the exe. Never for the installed
+//!    variant (the `uiaccess` feature, under Program Files): an
+//!    administrator could write there, and other users would share the data.
 //! 3. Otherwise `%APPDATA%\clipjump-rs\`.
 //!
 //! The layout below the root is the same in all three cases:
@@ -55,6 +57,7 @@ pub fn resolve(override_dir: Option<&Path>) -> Result<Paths, String> {
     choose(
         override_abs,
         &exe_dir,
+        cfg!(feature = "uiaccess"),
         || exe_dir.join(SETTINGS_FILE).is_file(),
         || dir_is_writable(&exe_dir),
         std::env::var_os("APPDATA").map(PathBuf::from),
@@ -66,6 +69,7 @@ pub fn resolve(override_dir: Option<&Path>) -> Result<Paths, String> {
 fn choose(
     override_dir: Option<PathBuf>,
     exe_dir: &Path,
+    installed: bool,
     has_settings: impl FnOnce() -> bool,
     writable: impl FnOnce() -> bool,
     appdata: Option<PathBuf>,
@@ -73,7 +77,7 @@ fn choose(
     if let Some(root) = override_dir {
         return Ok(Paths { mode: Mode::Override, root });
     }
-    if has_settings() || writable() {
+    if !installed && (has_settings() || writable()) {
         return Ok(Paths { mode: Mode::Portable, root: exe_dir.to_path_buf() });
     }
     match appdata {
@@ -115,7 +119,7 @@ mod tests {
 
     #[test]
     fn override_wins_without_probing() {
-        let p = choose(Some(r"E:\t".into()), &exe(), || panic!(), || panic!(), appdata()).unwrap();
+        let p = choose(Some(r"E:\t".into()), &exe(), false, || panic!(), || panic!(), appdata()).unwrap();
         assert_eq!(p.mode, Mode::Override);
         assert_eq!(p.settings_file(), PathBuf::from(r"E:\t\clipjump-rs.toml"));
         assert_eq!(p.log_file(), PathBuf::from(r"E:\t\data\clipjump-rs.log"));
@@ -124,29 +128,38 @@ mod tests {
 
     #[test]
     fn existing_settings_means_portable_even_if_read_only() {
-        let p = choose(None, &exe(), || true, || panic!("not probed"), appdata()).unwrap();
+        let p = choose(None, &exe(), false, || true, || panic!("not probed"), appdata()).unwrap();
         assert_eq!(p.mode, Mode::Portable);
         assert_eq!(p.root, exe());
     }
 
     #[test]
     fn writable_exe_dir_means_portable() {
-        let p = choose(None, &exe(), || false, || true, appdata()).unwrap();
+        let p = choose(None, &exe(), false, || false, || true, appdata()).unwrap();
         assert_eq!(p.mode, Mode::Portable);
     }
 
     #[test]
     fn read_only_falls_back_to_appdata() {
-        let p = choose(None, &exe(), || false, || false, appdata()).unwrap();
+        let p = choose(None, &exe(), false, || false, || false, appdata()).unwrap();
         assert_eq!(p.mode, Mode::AppData);
         assert_eq!(p.root, PathBuf::from(r"C:\Users\u\AppData\Roaming\clipjump-rs"));
         assert_eq!(p.data_dir(), PathBuf::from(r"C:\Users\u\AppData\Roaming\clipjump-rs\data"));
     }
 
     #[test]
+    fn installed_is_never_portable() {
+        let p = choose(None, &exe(), true, || panic!("not probed"), || panic!("not probed"), appdata()).unwrap();
+        assert_eq!(p.mode, Mode::AppData);
+        assert_eq!(p.root, PathBuf::from(r"C:\Users\u\AppData\Roaming\clipjump-rs"));
+        let p = choose(Some(r"E:\t".into()), &exe(), true, || panic!(), || panic!(), appdata()).unwrap();
+        assert_eq!(p.mode, Mode::Override);
+    }
+
+    #[test]
     fn no_appdata_is_an_error() {
-        assert!(choose(None, &exe(), || false, || false, None).is_err());
-        assert!(choose(None, &exe(), || false, || false, Some(PathBuf::new())).is_err());
+        assert!(choose(None, &exe(), false, || false, || false, None).is_err());
+        assert!(choose(None, &exe(), false, || false, || false, Some(PathBuf::new())).is_err());
     }
 
     #[test]

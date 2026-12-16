@@ -64,13 +64,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetLastInputInfo, HOT_KEY_MODIFIERS, LASTINPUTINFO, MOD_NOREPEAT, RegisterHotKey,
     UnregisterHotKey, VK_CONTROL,
 };
-use windows::Win32::UI::Shell::{NIN_SELECT, ShellExecuteW};
+use windows::Win32::UI::Shell::NIN_SELECT;
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
     GetForegroundWindow, GetMessageW, KillTimer, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    RegisterWindowMessageW, SW_SHOWNORMAL, SetTimer, TranslateMessage, WM_APP, WM_CLIPBOARDUPDATE, WM_CLOSE,
-    WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW,
-    WS_EX_TOOLWINDOW, WS_POPUP, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    RegisterWindowMessageW, SetTimer, TranslateMessage, WM_APP, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_CONTEXTMENU,
+    WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::{Error, PCWSTR, w};
 
@@ -91,11 +91,10 @@ use crate::settings::{self, Settings, Stamp};
 use crate::settings_dlg::{self, Choice};
 use crate::store::Store;
 use crate::tray::{Command, MenuState, Tray};
-use crate::wide::to_wide;
 use crate::worker::{self, Event, Target, Worker};
 use crate::{
-    about, capture, caret, channel_dlg, dlog, edit, explorer, foreground, ignore_dlg, organizer_dlg, paste, startup,
-    strings, tags_dlg,
+    about, capture, caret, channel_dlg, dlog, edit, explorer, foreground, ignore_dlg, launch, organizer_dlg, paste,
+    startup, strings, tags_dlg,
 };
 
 pub const CLASS_NAME: PCWSTR = w!("clipjump-rs.main");
@@ -2853,8 +2852,7 @@ fn run_command(hwnd: HWND, cmd: Command) {
         Command::OpenDataFolder => {
             if let Some(dir) = with_app(|a| a.paths.data_dir()) {
                 let _ = std::fs::create_dir_all(&dir);
-                let wide = to_wide(&dir.to_string_lossy());
-                if let Err(e) = shell_open(PCWSTR(wide.as_ptr()), None) {
+                if let Err(e) = launch::open(&dir.to_string_lossy(), None) {
                     with_app(|a| {
                         a.show_toast(hwnd, &strings::open_failed_toast("the data folder", &e), ERROR_TOAST_MS)
                     });
@@ -2962,15 +2960,6 @@ fn copy_beep() {
     let _ = std::thread::Builder::new().name("beep".into()).spawn(|| unsafe {
         let _ = Beep(1500, 150);
     });
-}
-
-/// Opens `file` (a program, folder or document) with the shell.
-fn shell_open(file: PCWSTR, params: Option<&str>) -> Result<(), String> {
-    let params = params.map(to_wide);
-    let p = params.as_ref().map_or(PCWSTR::null(), |w| PCWSTR(w.as_ptr()));
-    let r = unsafe { ShellExecuteW(None, w!("open"), file, p, PCWSTR::null(), SW_SHOWNORMAL) };
-    // Values above 32 mean success.
-    if r.0 as usize > 32 { Ok(()) } else { Err(Error::from_thread().message()) }
 }
 
 /// The settings at startup. Writes the commented default file on the first

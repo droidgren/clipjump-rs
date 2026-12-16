@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<!-- Template: build.rs replaces @VERSION4@ and embeds the result. -->
+<!-- Template: build.rs replaces @VERSION4@ and @UIACCESS@ (true with the uiaccess feature) and embeds the result. -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity type="win32" name="clipjump-rs" version="@VERSION4@" processorArchitecture="amd64"/>
   <description>Clipjump Rust</description>
@@ -12,7 +12,7 @@
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>
-        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+        <requestedExecutionLevel level="asInvoker" uiAccess="@UIACCESS@"/>
       </requestedPrivileges>
     </security>
   </trustInfo>

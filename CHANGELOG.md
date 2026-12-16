@@ -4,6 +4,17 @@ All notable changes to Clipjump Rust are listed here, newest first. The format f
 
 ## [Unreleased]
 
+### M9: administrator windows (2026-12-16)
+
+#### Added
+- **An installed copy that works in programs running as administrator.** Built with the new `uiaccess` feature, it has UI access, so paste mode, Action Mode keys and Win shortcuts work in elevated windows too, where the portable exe leaves Ctrl+V alone. Windows starts it only signed with a trusted certificate and from Program Files, so it comes with three scripts in `tools\uiaccess`: `build.ps1` (as yourself) makes a local code-signing certificate, builds and signs the exe; `install.ps1` (as administrator) trusts the certificate and installs to `C:\Program Files\Clipjump Rust` with a Start menu entry; `uninstall.ps1` removes it all. The portable exe is unchanged. See "Programs running as administrator" in the README.
+- About > "Show details" says whether paste mode works in programs running as administrator.
+
+#### Changed
+- The installed copy keeps its settings and clips in `%APPDATA%\clipjump-rs`, never next to the exe.
+- The installed copy has File Explorer start the clip editor, the data folder and About's links, so those programs don't get its UI access.
+- About's "Show file locations" is now "Show details".
+
 ## [0.5.0] - 2026-12-16
 
 Tools: edit a clip in Notepad or Paint, hold a copy without recording it, copy file paths and file contents from File Explorer, an ignore list that can pick a window, and the Channel Organizer to sort channels and clips. Every setting is now in the Settings dialog. Built in milestone M8.

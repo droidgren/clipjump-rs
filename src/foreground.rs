@@ -8,14 +8,22 @@
 //! Windows on the ignore list (`ignore_apps`, `ignore_classes`) get a normal
 //! Ctrl+V the same way, as in the original.
 //!
+//! The installed variant (the `uiaccess` feature, PLAN.md §3 v0.6) runs with
+//! UI access, which UIPI lets through: its hook sees the keys typed into
+//! elevated windows and its `SendInput` reaches them, so paste mode works
+//! there and nothing passes through for being elevated. The same goes when
+//! the app itself runs as administrator.
+//!
 //! It also remembers the last window of another program that was in front
 //! (not the taskbar), which is where the History window pastes.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
-use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+use windows::Win32::Security::{
+    GetTokenInformation, TOKEN_ELEVATION, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TokenElevation, TokenUIAccess,
+};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -28,7 +36,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::{dlog, hook};
 
-static WE_ARE_ELEVATED: AtomicBool = AtomicBool::new(false);
+/// True if our keys reach elevated windows: we run as administrator or with
+/// UI access.
+static WE_REACH_ELEVATED: AtomicBool = AtomicBool::new(false);
 static LAST_PASSTHROUGH: AtomicBool = AtomicBool::new(false);
 /// The last foreground window of another program, or 0.
 static LAST_OTHER: AtomicIsize = AtomicIsize::new(0);
@@ -51,7 +61,10 @@ pub struct Watch(HWINEVENTHOOK);
 
 impl Watch {
     pub fn start() -> Watch {
-        WE_ARE_ELEVATED.store(token_elevated(unsafe { GetCurrentProcess() }).unwrap_or(false), Ordering::Relaxed);
+        let elevated = we_are_elevated();
+        let ui = ui_access();
+        dlog!("running as administrator: {elevated}; UI access: {ui}");
+        WE_REACH_ELEVATED.store(elevated || ui, Ordering::Relaxed);
         let h = unsafe {
             SetWinEventHook(
                 EVENT_SYSTEM_FOREGROUND,
@@ -87,7 +100,7 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, _: u32, hwnd: HWND, _: i32,
 
 fn update(hwnd: HWND) {
     remember(hwnd);
-    let elevated = !WE_ARE_ELEVATED.load(Ordering::Relaxed) && window_elevated(hwnd);
+    let elevated = !WE_REACH_ELEVATED.load(Ordering::Relaxed) && window_elevated(hwnd);
     let ignored = !elevated && is_ignored(hwnd);
     let pass = elevated || ignored;
     hook::set_passthrough(pass);
@@ -215,29 +228,46 @@ fn window_elevated(hwnd: HWND) -> bool {
         return false;
     }
     let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else { return true };
-    let r = token_elevated(process).unwrap_or(true);
+    let r = token_flag(process, TokenElevation).unwrap_or(true);
     unsafe {
         let _ = CloseHandle(process);
     }
     r
 }
 
-/// None if the token can't be read.
-fn token_elevated(process: HANDLE) -> Option<bool> {
+/// True if this process runs as administrator.
+pub fn we_are_elevated() -> bool {
+    token_flag(unsafe { GetCurrentProcess() }, TokenElevation).unwrap_or(false)
+}
+
+/// True if this process runs with UI access: the installed variant, started
+/// from Program Files with its signature accepted. Windows doesn't start an
+/// exe that asks for UI access and fails those checks, so with the
+/// `uiaccess` feature this is normally true.
+pub fn ui_access() -> bool {
+    static UI_ACCESS: OnceLock<bool> = OnceLock::new();
+    *UI_ACCESS.get_or_init(|| token_flag(unsafe { GetCurrentProcess() }, TokenUIAccess).unwrap_or(false))
+}
+
+/// A yes/no fact about a process's token: `TokenElevation` or
+/// `TokenUIAccess`, which both answer with one DWORD. None if the token
+/// can't be read.
+fn token_flag(process: HANDLE, class: TOKEN_INFORMATION_CLASS) -> Option<bool> {
+    const _: () = assert!(size_of::<TOKEN_ELEVATION>() == size_of::<u32>());
     unsafe {
         let mut token = HANDLE::default();
         OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
-        let mut elev = TOKEN_ELEVATION::default();
+        let mut value = 0u32;
         let mut len = 0;
         let r = GetTokenInformation(
             token,
-            TokenElevation,
-            Some(&mut elev as *mut _ as *mut _),
-            size_of::<TOKEN_ELEVATION>() as u32,
+            class,
+            Some(&mut value as *mut u32 as *mut _),
+            size_of::<u32>() as u32,
             &mut len,
         );
         let _ = CloseHandle(token);
         r.ok()?;
-        Some(elev.TokenIsElevated != 0)
+        Some(value != 0)
     }
 }

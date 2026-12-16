@@ -10,7 +10,7 @@ Build first: `cargo build --release`. The exe is `target\release\clipjump-rs.exe
 - [ ] **2.** Right-click the icon.\
   **Expected:** A menu with **About Clipjump Rust** (bold) and **Exit**. Clicking elsewhere closes it.
 - [ ] **3.** Choose About, or double-click the icon.\
-  **Expected:** A dialog with the version, the "unofficial Rust port of Clipjump by Avi Aryan" sentence, two working links, and "Show file locations" that lists the mode, settings path and data path. Double-clicking again while it is open doesn't open a second one.
+  **Expected:** A dialog with the version, the "unofficial Rust port of Clipjump by Avi Aryan" sentence, two working links, and "Show details" that lists the mode, settings path and data path, and what happens in programs running as administrator. Double-clicking again while it is open doesn't open a second one.
 - [ ] **4.** Run `clipjump-rs.exe` a second time.\
   **Expected:** A message "Clipjump Rust is already running." Only one icon in the tray; Task Manager shows one `clipjump-rs.exe`.
 - [ ] **5.** Restart Explorer (Task Manager > Windows Explorer > Restart).\
@@ -543,3 +543,66 @@ In Notepad, type the lines `hello world`, `held text` and `win copy`, and leave 
   **Expected:** The window lists the formats with check boxes, the ticked ones first, and the line under the list describes the selected one; Space ticks too. After OK the Settings line reads "… UPPERCASE, Common Formats and Sentence case." Z goes UPPERCASE, Common Formats, Sentence case, then back to none. `clipjump-rs.toml` has `cycle_formats = ["uppercase", "common", "sentence_case"]`. Put back the original three (Common Formats, Trim formatting, Sentence case) the same way; Cancel in the window changes nothing.
 - [x] **35.** Exit.\
   **Expected:** `%TEMP%\clipjump-rs-edit` is gone. The log has `editing`, `hold`, `organizer` and `ignore list` lines, and no clip text.
+
+## M9: administrator windows
+
+This needs an administrator: the account Windows asks for when you choose "Run as administrator". Exit every copy of Clipjump Rust first. In a normal Notepad window, type the lines `one`, `two` and `three`. In step 1 you start a second Notepad as administrator; type the line `admin copy` in it.
+
+**Part 1: the portable exe** (as before). Start it with an empty data folder:
+
+```bat
+:: cmd
+target\release\clipjump-rs.exe --data %TEMP%\cjrs-m9 --debug
+```
+
+```powershell
+# PowerShell
+.\target\release\clipjump-rs.exe --data $env:TEMP\cjrs-m9 --debug
+```
+
+- [ ] **1.** Start Notepad with "Run as administrator" (Start menu: right-click Notepad). Copy `one`, `two` and `three` from the normal Notepad, one at a time. Click in the administrator Notepad, hold Ctrl, V, V, release.\
+  **Expected:** No paste mode: `three` is pasted once, as a normal Ctrl+V. The log says "foreground window is elevated: Ctrl+V passes through". (This is the M9 check "The portable exe still passes Ctrl+V through there".)
+- [ ] **2.** About > "Show details".\
+  **Expected:** "Programs running as administrator: Ctrl+V pastes as usual there. Paste mode works there in the installed copy (see the README)." The log has "running as administrator: false; UI access: false". Exit.
+
+**Part 2: build and install.**
+
+- [ ] **3.** As yourself, in this folder: `powershell -ExecutionPolicy Bypass -File tools\uiaccess\build.ps1`.\
+  **Expected:** It ends with "Done:" and the paths of `target\uiaccess\clipjump-rs.exe` and `clipjump-rs-signing.cer`, and the command for the next step. The first run also says "Made <thumbprint>, valid until …".
+- [ ] **4.** Start PowerShell with "Run as administrator", go to this folder and run `powershell -ExecutionPolicy Bypass -File tools\uiaccess\install.ps1`.\
+  **Expected:** "Trusting the certificate on this computer: <thumbprint>" (or "already trusted"), "Installed: C:\Program Files\Clipjump Rust\clipjump-rs.exe", the Start menu path and the next steps. No warning about the signature. Then `Get-AuthenticodeSignature "C:\Program Files\Clipjump Rust\clipjump-rs.exe"` says `Valid`.
+- [ ] **5.** As yourself, try to start the built exe outside Program Files: `.\target\uiaccess\clipjump-rs.exe`.\
+  **Expected:** Windows refuses: PowerShell says the requested operation requires elevation (Explorer or cmd show an error instead). Only the installed copy runs.
+
+**Part 3: the installed copy.** Start it with an empty data folder. Start it with `start` or `Start-Process`: PowerShell can't start it with `&`, because Windows has to check it first.
+
+```bat
+:: cmd
+start "" "C:\Program Files\Clipjump Rust\clipjump-rs.exe" --data %TEMP%\cjrs-m9i --debug
+```
+
+```powershell
+# PowerShell
+Start-Process "C:\Program Files\Clipjump Rust\clipjump-rs.exe" -ArgumentList '--data', "$env:TEMP\cjrs-m9i", '--debug'
+```
+
+- [ ] **6.** About > "Show details".\
+  **Expected:** "Mode: set by --data" and "Programs running as administrator: paste mode works there (installed copy, UI access)." The log has "running as administrator: false; UI access: true".
+- [ ] **7.** Copy `one`, `two` and `three` from the normal Notepad. Click in the administrator Notepad, hold Ctrl, V, V, release.\
+  **Expected:** Paste mode opens over the administrator Notepad, and `two` (the 2nd-newest clip) is pasted. (This is the M9 check.) The log doesn't say Ctrl+V passes through.
+- [ ] **8.** In the administrator Notepad, tap Ctrl+V; then hold Ctrl, V, X, release.\
+  **Expected:** The tap pastes `three`. X, release closes paste mode without pasting.
+- [ ] **9.** In the administrator Notepad, select `admin copy` and press Ctrl+C. Hold Ctrl, V.\
+  **Expected:** "Transferred to Clipjump Rust {Default}", and paste mode shows `admin copy` as the newest clip. X, release.
+- [ ] **10.** In the administrator Notepad, select some text; Ctrl+Shift+A, then B.\
+  **Expected:** Action Mode opens over it; B shows "Held, not recorded" with the selected text (the copy reached the administrator Notepad). Esc.
+- [ ] **11.** In the administrator Notepad, hold Ctrl, V, H.\
+  **Expected:** The clip opens in your own Notepad (a new window or a tab of the normal one), not in the administrator one; the log has "starting a program through File Explorer". Change it and save: the clip changes. Close it.
+- [ ] **12.** Tray menu > Open data folder; About > a Clipjump link.\
+  **Expected:** File Explorer opens `%TEMP%\cjrs-m9i\data`; the browser opens the link.
+- [ ] **13.** Exit. Start Clipjump Rust from the Start menu, then About > "Show details".\
+  **Expected:** "Mode: per-user (%APPDATA%)", with the settings in `%APPDATA%\clipjump-rs`.
+- [ ] **14.** Tray menu > Run at startup. Log off and on.\
+  **Expected:** `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `clipjump-rs` is `"C:\Program Files\Clipjump Rust\clipjump-rs.exe"`. After logging on, the installed copy runs (About says UI access) without any prompt.
+- [ ] **15.** (Only to remove it.) Turn off Run at startup, exit, and as administrator run `powershell -ExecutionPolicy Bypass -File tools\uiaccess\uninstall.ps1`.\
+  **Expected:** It removes the Start menu entry and `C:\Program Files\Clipjump Rust`, and says "No longer trusted: <thumbprint>". The portable exe still starts and works as in part 1.
