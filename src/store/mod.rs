@@ -8,7 +8,7 @@ pub mod sqlite;
 
 use std::path::Path;
 
-use crate::model::{ClipMeta, Hash, Kind, NewClip};
+use crate::model::{self, ClipMeta, Hash, Kind, NewClip};
 use sqlite::{Access, Db, Error, Result};
 
 /// The schema version this build writes (`PRAGMA user_version`).
@@ -129,9 +129,12 @@ impl Store {
         Ok(out)
     }
 
-    /// The id and hash of the newest clip in a channel.
+    /// The id and hash of the newest clip in a channel that isn't fixed: the
+    /// one a new copy is compared with to skip duplicates.
     pub fn newest(&self, channel: u32) -> Result<Option<(i64, Hash)>> {
-        let mut s = self.db.prepare("SELECT id, hash FROM clip WHERE channel_id = ?1 ORDER BY ord DESC LIMIT 1")?;
+        let mut s = self
+            .db
+            .prepare("SELECT id, hash FROM clip WHERE channel_id = ?1 AND fixed = 0 ORDER BY ord DESC LIMIT 1")?;
         s.bind_i64(1, channel as i64)?;
         if !s.step()? {
             return Ok(None);
@@ -249,9 +252,42 @@ impl Store {
         })
     }
 
-    /// Adds a clip as the newest in `channel`, in one transaction.
-    pub fn add_clip(&self, channel: u32, clip: &NewClip) -> Result<ClipMeta> {
-        let id = self.db.transaction(|db| {
+    /// Fixes or unfixes a clip. Returns whether it exists.
+    pub fn set_fixed(&self, id: i64, fixed: bool) -> Result<bool> {
+        let mut s = self.db.prepare("UPDATE clip SET fixed = ?2 WHERE id = ?1")?;
+        s.bind_i64(1, id)?;
+        s.bind_i64(2, fixed as i64)?;
+        s.run()?;
+        Ok(self.db.changes() > 0)
+    }
+
+    /// Sets a clip's tags (space-separated). Returns whether it exists.
+    pub fn set_tags(&self, id: i64, tags: &str) -> Result<bool> {
+        let mut s = self.db.prepare("UPDATE clip SET tags = ?2 WHERE id = ?1")?;
+        s.bind_i64(1, id)?;
+        s.bind_text(2, tags)?;
+        s.run()?;
+        Ok(self.db.changes() > 0)
+    }
+
+    /// Moves clip `id` to the front of its channel (Q in paste mode); fixed
+    /// clips keep their positions (`model::move_to_front`). Returns the
+    /// channel's new order, newest first, or None if there is no such clip.
+    pub fn move_to_front(&self, channel: u32, id: i64) -> Result<Option<Vec<i64>>> {
+        self.db.transaction(|db| {
+            let order = channel_order(db, channel)?;
+            let Some(index) = order.iter().position(|&(x, _)| x == id) else { return Ok(None) };
+            let order: Vec<i64> = model::move_to_front(order, index, |&(_, f)| f).into_iter().map(|(x, _)| x).collect();
+            write_order(db, &order)?;
+            Ok(Some(order))
+        })
+    }
+
+    /// Adds a clip as the newest in `channel`, in one transaction. Fixed clips
+    /// keep their positions (`model::insert_newest`); when there are any, the
+    /// channel's new order (newest first) comes back too.
+    pub fn add_clip(&self, channel: u32, clip: &NewClip) -> Result<(ClipMeta, Option<Vec<i64>>)> {
+        let (id, order) = self.db.transaction(|db| {
             let mut s = db.prepare("SELECT COALESCE(MAX(ord), 0) + 1 FROM clip WHERE channel_id = ?1")?;
             s.bind_i64(1, channel as i64)?;
             s.step()?;
@@ -291,9 +327,17 @@ impl Store {
                 s.bind_blob(2, png)?;
                 s.run()?;
             }
-            Ok(id)
+            // The new clip is first by `ord`; put fixed clips back in place.
+            let order = channel_order(db, channel)?;
+            if !order.iter().any(|&(_, fixed)| fixed) {
+                return Ok((id, None));
+            }
+            let order: Vec<i64> =
+                model::insert_newest(order[1..].to_vec(), order[0], |&(_, f)| f).into_iter().map(|(x, _)| x).collect();
+            write_order(db, &order)?;
+            Ok((id, Some(order)))
         })?;
-        Ok(ClipMeta {
+        let meta = ClipMeta {
             id,
             channel,
             created_utc: clip.created_utc,
@@ -304,8 +348,32 @@ impl Store {
             tags: String::new(),
             hash: clip.hash,
             source_exe: clip.source_exe.clone(),
-        })
+        };
+        Ok((meta, order))
     }
+}
+
+/// The clips of a channel, newest first, with their fixed flag.
+fn channel_order(db: &Db, channel: u32) -> Result<Vec<(i64, bool)>> {
+    let mut s = db.prepare("SELECT id, fixed FROM clip WHERE channel_id = ?1 ORDER BY ord DESC")?;
+    s.bind_i64(1, channel as i64)?;
+    let mut out = Vec::new();
+    while s.step()? {
+        out.push((s.col_i64(0), s.col_i64(1) != 0));
+    }
+    Ok(out)
+}
+
+/// Gives the clips `ids` (newest first) `ord` values in that order.
+fn write_order(db: &Db, ids: &[i64]) -> Result<()> {
+    let mut s = db.prepare("UPDATE clip SET ord = ?2 WHERE id = ?1")?;
+    for (i, &id) in ids.iter().enumerate() {
+        s.reset();
+        s.bind_i64(1, id)?;
+        s.bind_i64(2, (ids.len() - i) as i64)?;
+        s.run()?;
+    }
+    Ok(())
 }
 
 fn newer_schema(v: i64) -> Error {
@@ -368,6 +436,50 @@ mod tests {
         }
     }
 
+    impl Store {
+        /// `add_clip` without the order.
+        fn add(&self, channel: u32, c: &NewClip) -> Result<ClipMeta> {
+            self.add_clip(channel, c).map(|(m, _)| m)
+        }
+
+        fn ids(&self) -> Vec<i64> {
+            self.list_channel(0).unwrap().iter().map(|c| c.id).collect()
+        }
+    }
+
+    #[test]
+    fn fixed_clips_keep_their_place_and_tags_are_kept() {
+        let t = TempDir::new("fixed");
+        let s = Store::open(&t.db()).unwrap();
+        let a = s.add(0, &clip("a", 1)).unwrap().id;
+        let b = s.add(0, &clip("b", 2)).unwrap().id;
+        let c = s.add(0, &clip("c", 3)).unwrap().id;
+        assert_eq!(s.ids(), [c, b, a]);
+        // Fix b (second newest): a new clip goes first, b stays second.
+        assert!(s.set_fixed(b, true).unwrap());
+        assert!(!s.set_fixed(999, true).unwrap());
+        let (d, order) = s.add_clip(0, &clip("d", 4)).unwrap();
+        assert_eq!(order, Some(vec![d.id, b, c, a]));
+        assert_eq!(s.ids(), [d.id, b, c, a]);
+        assert!(s.list_channel(0).unwrap()[1].fixed);
+        // The duplicate check skips the fixed clip.
+        assert_eq!(s.newest(0).unwrap().map(|(id, _)| id), Some(d.id));
+        // Q on the oldest: it goes first, b stays second.
+        assert_eq!(s.move_to_front(0, a).unwrap(), Some(vec![a, b, d.id, c]));
+        assert_eq!(s.ids(), [a, b, d.id, c]);
+        assert_eq!(s.move_to_front(0, 999).unwrap(), None);
+        // Unfixed: the next clip simply goes first.
+        s.set_fixed(b, false).unwrap();
+        let (e, order) = s.add_clip(0, &clip("e", 5)).unwrap();
+        assert_eq!(order, None);
+        assert_eq!(s.ids(), [e.id, a, b, d.id, c]);
+        // Tags.
+        assert!(s.set_tags(c, "work urgent").unwrap());
+        let list = s.list_channel(0).unwrap();
+        assert_eq!(list.iter().find(|m| m.id == c).unwrap().tags, "work urgent");
+        assert!(!s.set_tags(999, "x").unwrap());
+    }
+
     #[test]
     fn new_database_has_default_channel_and_no_clips() {
         let t = TempDir::new("new");
@@ -383,8 +495,8 @@ mod tests {
         let t = TempDir::new("add");
         {
             let s = Store::open(&t.db()).unwrap();
-            let a = s.add_clip(0, &clip("alpha", 1000)).unwrap();
-            let b = s.add_clip(0, &clip("beta", 2000)).unwrap();
+            let a = s.add(0, &clip("alpha", 1000)).unwrap();
+            let b = s.add(0, &clip("beta", 2000)).unwrap();
             assert!(b.id > a.id);
             assert_eq!(s.newest(0).unwrap(), Some((b.id, b.hash)));
             let list = s.list_channel(0).unwrap();
@@ -403,8 +515,8 @@ mod tests {
     fn payload_and_delete() {
         let t = TempDir::new("delete");
         let s = Store::open(&t.db()).unwrap();
-        let a = s.add_clip(0, &clip("alpha", 1)).unwrap();
-        let b = s.add_clip(0, &clip("beta", 2)).unwrap();
+        let a = s.add(0, &clip("alpha", 1)).unwrap();
+        let b = s.add(0, &clip("beta", 2)).unwrap();
         let p = s.payload(a.id).unwrap().unwrap();
         assert_eq!(p.text.as_deref(), Some("alpha"));
         assert_eq!(p.formats, vec![("CF_16".to_string(), vec![9, 4, 0, 0])]);
@@ -421,7 +533,7 @@ mod tests {
         assert_eq!(s.newest(0).unwrap(), Some((a.id, a.hash)));
         assert_eq!(s.db.query_i64("SELECT count(*) FROM clip_format").unwrap(), 1);
         // A new clip after a delete is still the newest.
-        let c = s.add_clip(0, &clip("gamma", 3)).unwrap();
+        let c = s.add(0, &clip("gamma", 3)).unwrap();
         assert_eq!(s.list_channel(0).unwrap()[0].id, c.id);
     }
 
@@ -429,7 +541,7 @@ mod tests {
     fn update_formats_replaces_formatting() {
         let t = TempDir::new("update");
         let s = Store::open(&t.db()).unwrap();
-        let a = s.add_clip(0, &clip("same", 1)).unwrap();
+        let a = s.add(0, &clip("same", 1)).unwrap();
         let bold = NewClip {
             formats: vec![("Rich Text Format".into(), b"{\\b same}".to_vec()), ("CF_16".into(), vec![9, 4, 0, 0])],
             size: 99,
@@ -451,7 +563,7 @@ mod tests {
     fn trim_keeps_the_newest_and_fixed_clips() {
         let t = TempDir::new("trim");
         let s = Store::open(&t.db()).unwrap();
-        let ids: Vec<i64> = (0..6).map(|i| s.add_clip(0, &clip(&format!("c{i}"), i)).unwrap().id).collect();
+        let ids: Vec<i64> = (0..6).map(|i| s.add(0, &clip(&format!("c{i}"), i)).unwrap().id).collect();
         assert_eq!(s.trim_channel(0, 10).unwrap(), []);
         // The second-oldest is fixed: it stays, but counts toward the limit.
         s.db.exec(&format!("UPDATE clip SET fixed = 1 WHERE id = {}", ids[1])).unwrap();
@@ -477,9 +589,9 @@ mod tests {
             thumb: thumb.map(<[u8]>::to_vec),
             ..clip("img", 1)
         };
-        let big = s.add_clip(0, &image(b"big png", Some(b"small png"))).unwrap();
-        let small = s.add_clip(0, &image(b"only png", None)).unwrap();
-        let text = s.add_clip(0, &clip("text", 2)).unwrap();
+        let big = s.add(0, &image(b"big png", Some(b"small png"))).unwrap();
+        let small = s.add(0, &image(b"only png", None)).unwrap();
+        let text = s.add(0, &clip("text", 2)).unwrap();
         assert_eq!(s.thumb(big.id).unwrap().as_deref(), Some(&b"small png"[..]));
         assert_eq!(s.thumb(small.id).unwrap().as_deref(), Some(&b"only png"[..]));
         assert_eq!(s.thumb(text.id).unwrap(), None);
@@ -493,10 +605,10 @@ mod tests {
     fn read_only_sees_writes_from_the_open_writer() {
         let t = TempDir::new("ro");
         let w = Store::open(&t.db()).unwrap();
-        w.add_clip(0, &clip("one", 1)).unwrap();
+        w.add(0, &clip("one", 1)).unwrap();
         let r = Store::open_read_only(&t.db()).unwrap();
         assert_eq!(r.list_channel(0).unwrap().len(), 1);
-        w.add_clip(0, &clip("two", 2)).unwrap();
+        w.add(0, &clip("two", 2)).unwrap();
         assert_eq!(r.list_channel(0).unwrap().len(), 2);
         assert!(r.add_clip(0, &clip("three", 3)).is_err());
     }
@@ -504,7 +616,7 @@ mod tests {
     #[test]
     fn read_only_after_clean_close() {
         let t = TempDir::new("ro-closed");
-        Store::open(&t.db()).unwrap().add_clip(0, &clip("one", 1)).unwrap();
+        Store::open(&t.db()).unwrap().add(0, &clip("one", 1)).unwrap();
         let r = Store::open_read_only(&t.db()).unwrap();
         assert_eq!(r.list_channel(0).unwrap().len(), 1);
     }
@@ -543,7 +655,7 @@ mod tests {
     #[test]
     fn survives_crash_mid_transaction() {
         let t = TempDir::new("crash");
-        Store::open(&t.db()).unwrap().add_clip(0, &clip("kept", 1)).unwrap();
+        Store::open(&t.db()).unwrap().add(0, &clip("kept", 1)).unwrap();
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "store::tests::crash_child", "--ignored", "--nocapture"])
             .env("CLIPJUMP_RS_CRASH_DB", t.db())

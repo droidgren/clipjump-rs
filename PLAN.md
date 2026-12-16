@@ -1,6 +1,6 @@
 # Clipjump Rust — Plan
 
-Status: plan approved 2026-12-14 (decisions in §10). M0 (toolchain and skeleton) done 2026-12-14. M1 (capture text and persist) built 2026-12-14. M2 (paste mode, text) built 2026-12-15; its release exe passed the Windows Sandbox check (M0 #13), and the M2 manual checks were run, which led to one fix (an OLE-emptied clipboard counts as empty). Paste mode in administrator windows moved to M9 (decision 13). M3 (images, files, rich text) built 2026-12-15; its clipboard tests and a scripted capture run passed in Windows Sandbox. The manual checks are in progress: tests 10 and 11 (Word formatting) led to changes in decision 14 and are to be rerun. M4 (settings and tray) built 2026-12-15; the settings choices are decision 15. Its manual checks passed 2026-12-15 after one fix (`copy_beep` plays the original's tone, which needs no Windows sound scheme), and the version became 0.1.0.
+Status: plan approved 2026-12-14 (decisions in §10). M0 (toolchain and skeleton) done 2026-12-14. M1 (capture text and persist) built 2026-12-14. M2 (paste mode, text) built 2026-12-15; its release exe passed the Windows Sandbox check (M0 #13), and the M2 manual checks were run, which led to one fix (an OLE-emptied clipboard counts as empty). Paste mode in administrator windows moved to M9 (decision 13). M3 (images, files, rich text) built 2026-12-15; its clipboard tests and a scripted capture run passed in Windows Sandbox. The manual checks are in progress: tests 10 and 11 (Word formatting) led to changes in decision 14 and are to be rerun. M4 (settings and tray) built 2026-12-15; the settings choices are decision 15. Its manual checks passed 2026-12-15 after one fix (`copy_beep` plays the original's tone, which needs no Windows sound scheme), and the version became 0.1.0. M5 (paste formats and the rest of paste mode) built 2026-12-15; the choices made while building it are decision 16. Its manual checks (`docs/manual-tests.md`) and the comparison with the reference Clipjump (`docs/compare.md`) are still to run.
 
 **Sources read**
 - `aviaryan/Clipjump` at `6777987` (2016-04-22, v12.5). This is the original. Paths below without a prefix refer to this repo.
@@ -475,7 +475,7 @@ These are **estimates** for an x86_64-pc-windows-msvc release build with `opt-le
 | `libsqlite3-sys` with `bundled`, **only behind the cargo feature `bundled-sqlite`** | Fallback if winsqlite3 proves unusable | +700–900 KB. Justified only as a fallback. |
 | `toml_edit` (parse and display only; no serde, decision 15) | Settings file (§6) | +150–250 KB. Typed settings with defaults, errors with line numbers, and saves from the dialog that keep the user's comments and key order. Measured at M4: the exe grew by 210 KB, which includes the dialog and the rest of M4. |
 | `embed-resource` | Build-dependency only | 0 KB at runtime, plus the icon (~20–40 KB). |
-| later: `regex-lite` (v0.2, Regex replace format) | | +60–120 KB. The full `regex` crate (+400 KB–1 MB) is not justified. |
+| `regex-lite` (v0.2, Regex replace format) | | +60–120 KB. The full `regex` crate (+400 KB–1 MB) is not justified. Measured at M5: the exe grew by 106 KB, which includes the two new windows and the rest of M5. |
 
 **Expected total:** about **500–850 KB for v0.1** and about **0.9–1.3 MB with everything through v0.5**.
 
@@ -608,7 +608,7 @@ The settings file is our own design, not a copy of Clipjump's `settings.ini`.
 - **Saving from the dialog** keeps the user's comments and key order: only values that changed are rewritten, each keeping the comment after it.
 - **Style:** sections by feature, snake_case keys, real booleans and enums, readable hotkeys (`"Ctrl+Shift+A"`) instead of AHK symbols.
 
-The keys as of M4 (the file the app writes explains each one):
+The keys as of M5 (the file the app writes explains each one):
 
 ```toml
 [capture]
@@ -625,12 +625,15 @@ preview_delay_ms = 0      # 0 = show at once, as in the original
 preview_anchor = "mouse"  # mouse | caret | fixed
 preview_x = 0             # with "fixed", in screen pixels
 preview_y = 0
+default_format = "none"   # or a format name such as "sentence_case"
+revert_format = false     # back to default_format after each paste
+cycle_formats = ["common", "trim_formatting", "sentence_case"]  # what Z steps through after "none"
 
 [startup]
 run_at_login = false
 ```
 
-Later milestones add keys: `default_format` and `revert_format` (v0.2), `[hotkeys]` such as `action_mode = "Ctrl+Shift+A"` (v0.3), and window classes for the ignore list (v0.5).
+Later milestones add keys: `[hotkeys]` such as `action_mode = "Ctrl+Shift+A"` (v0.3), and window classes for the ignore list (v0.5).
 
 ---
 
@@ -755,3 +758,16 @@ All open questions are answered. Kept here so the reasons stay with the plan.
     - **Incognito is not in the tray menu yet.** There is no history until v0.4, so the item would do nothing; it comes with history.
     - **Run at startup** is the `run_at_login` setting. The Run value is named `clipjump-rs` and holds the exe path, plus `--data` if one was given. Turning the setting off removes the value only if it points at this exe.
     - **"Edit settings file" opens Notepad**, as the original's "Advanced" link did; whatever is registered for `.toml` may not be a text editor.
+16. **Paste formats and the rest of paste mode in M5** (decided 2026-12-15, while building M5; change any of them if daily use says otherwise).
+    - **Z steps through `cycle_formats`**, after "none". The default is the original's three: Common Formats, Trim formatting, Sentence case. A `default_format` outside the list is added at its end. Changing the default also replaces the format in effect, so the next paste mode starts with it.
+    - **The format lasts across paste modes** unless `revert_format` is on, as in the original (`revFormat2def`).
+    - **Formats change text clips only.** Images, file lists and the "Clipboard" entry are pasted unchanged, with a note in the preview. **A formatted paste is plain text:** the HTML and RTF of the clip would no longer match the text.
+    - **Trim formatting** follows the installed `noformatting` plugin: plain text with spaces, tabs, line breaks and no-break spaces removed from both ends. **UnHTML** removes tags before it decodes entities, so `&lt;b&gt;` stays as the text "<b>", and `<br>` becomes a line break. **DeHTML** doesn't turn non-ASCII characters into entities.
+    - **Regex replace is only in Common Formats**, because it needs a search text. The window has separate Search for and Replace with fields, where the original read both from one two-line field. An invalid pattern shows the error and leaves the text unchanged. The window remembers its format and search text while the app runs.
+    - **Common Formats with "None" and unedited text pastes the original clip**, with its formatting. Cancel pastes nothing.
+    - **Enter (multi-paste) never pops.** During multi-paste, Common Formats pastes the clip unchanged on Enter; the window opens only when Ctrl is released. Releasing Ctrl after a multi-paste closes paste mode quietly, where the original shows "Cancelled". Enter sends only V while Ctrl is still held, so Ctrl isn't released under the user's finger.
+    - **S** puts the clip on the clipboard unformatted. **E** writes `Documents\Clipjump Rust export N.txt` (UTF-8 text, or the paths of a file list) or `.png`, instead of the original's `exportN.cj`, which only Clipjump can read. An existing file is never overwritten.
+    - **Fixed clips keep their number counted from the newest** when clips are added or moved, as in the original. **Q** moves a clip to the first place that isn't fixed. The duplicate check compares a copy with the newest clip that isn't fixed. Fixed clips are never deleted by `max_clips`.
+    - **Tags** are words separated by spaces; extra spaces are removed. An empty field removes them. Tags are never written to the log.
+    - **The trigger can't be Ctrl+Z, Q, S, E, T or F1** any more, since these are paste-mode keys.
+    - **`--list` shows fixed clips and tags.**

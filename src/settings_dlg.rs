@@ -7,21 +7,19 @@
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
-use windows::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED, CheckDlgButton, EM_SETSEL, IsDlgButtonChecked};
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
+use windows::Win32::UI::Controls::EM_SETSEL;
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CB_ADDSTRING, CB_GETCURSEL, CB_GETITEMDATA, CB_SETCURSEL, CB_SETITEMDATA, CBN_SELCHANGE, DestroyIcon,
-    DialogBoxParamW, EndDialog, GWLP_USERDATA, GetDlgItem, GetDlgItemTextW, GetWindowLongPtrW, HICON, ICON_BIG,
-    ICON_SMALL, IDCANCEL, IDOK, IDYES, MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW,
-    SendDlgItemMessageW, SendMessageW, SetDlgItemTextW, SetForegroundWindow, SetWindowLongPtrW, WM_COMMAND,
-    WM_INITDIALOG, WM_SETICON,
+    CBN_SELCHANGE, DialogBoxParamW, EndDialog, GWLP_USERDATA, GetWindowLongPtrW, HICON, IDCANCEL, IDOK, IDYES,
+    MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_YESNO, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, WM_COMMAND,
+    WM_INITDIALOG,
 };
-use windows::core::PCWSTR;
 
+use crate::dlg::{self, checked, combo_add, combo_select, combo_value, set_check, set_text, text};
+use crate::formats::Format;
 use crate::hotkey::{self, Trigger};
 use crate::res::{self, *};
 use crate::settings::{self, Anchor, MAX_CLIPS_LIMIT, MAX_COORD, MAX_DELAY_MS, Settings};
-use crate::wide::to_wide;
 use crate::{dlog, strings};
 
 /// How the dialog was closed.
@@ -70,11 +68,7 @@ pub fn show(hinst: HINSTANCE, current: &Settings, clips: usize) -> Choice {
         )
     };
     OPEN.store(0, Ordering::Relaxed);
-    for icon in ctx.icons.drain(..) {
-        unsafe {
-            let _ = DestroyIcon(icon);
-        }
-    }
+    dlg::destroy_icons(&mut ctx.icons);
     if r <= 0 {
         dlog!("settings dialog: DialogBoxParamW returned {r}: {}", windows::core::Error::from_thread());
         return Choice::Cancel;
@@ -82,53 +76,9 @@ pub fn show(hinst: HINSTANCE, current: &Settings, clips: usize) -> Choice {
     ctx.choice
 }
 
-fn set_text(hwnd: HWND, id: i32, s: &str) {
-    let w = to_wide(s);
-    unsafe {
-        let _ = SetDlgItemTextW(hwnd, id, PCWSTR(w.as_ptr()));
-    }
-}
-
-fn text(hwnd: HWND, id: i32) -> String {
-    let mut buf = [0u16; 2048];
-    let n = unsafe { GetDlgItemTextW(hwnd, id, &mut buf) } as usize;
-    String::from_utf16_lossy(&buf[..n.min(buf.len())]).trim().to_string()
-}
-
-fn set_check(hwnd: HWND, id: i32, on: bool) {
-    unsafe {
-        let _ = CheckDlgButton(hwnd, id, if on { BST_CHECKED } else { BST_UNCHECKED });
-    }
-}
-
-fn checked(hwnd: HWND, id: i32) -> bool {
-    unsafe { IsDlgButtonChecked(hwnd, id) == BST_CHECKED.0 }
-}
-
-fn combo_add(hwnd: HWND, id: i32, label: &str, data: usize) -> usize {
-    let w = to_wide(label);
-    unsafe {
-        let i = SendDlgItemMessageW(hwnd, id, CB_ADDSTRING, WPARAM(0), LPARAM(w.as_ptr() as isize)).0 as usize;
-        SendDlgItemMessageW(hwnd, id, CB_SETITEMDATA, WPARAM(i), LPARAM(data as isize));
-        i
-    }
-}
-
-fn combo_select(hwnd: HWND, id: i32, index: usize) {
-    unsafe {
-        SendDlgItemMessageW(hwnd, id, CB_SETCURSEL, WPARAM(index), LPARAM(0));
-    }
-}
-
-/// The item data of the selected entry.
-fn combo_value(hwnd: HWND, id: i32) -> Option<usize> {
-    unsafe {
-        let i = SendDlgItemMessageW(hwnd, id, CB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
-        if i < 0 {
-            return None;
-        }
-        Some(SendDlgItemMessageW(hwnd, id, CB_GETITEMDATA, WPARAM(i as usize), LPARAM(0)).0 as usize)
-    }
+/// The formats the Settings dialog offers as the default, after "None".
+fn default_formats() -> impl Iterator<Item = Format> {
+    Format::ALL.into_iter().filter(|f| f.cyclable())
 }
 
 fn anchor_label(a: Anchor) -> &'static str {
@@ -167,16 +117,22 @@ fn init(hwnd: HWND, ctx: &mut Ctx) {
     set_text(hwnd, IDC_FIXED_X, &s.preview_x.to_string());
     set_text(hwnd, IDC_FIXED_Y, &s.preview_y.to_string());
     set_text(hwnd, IDC_DELAY, &s.preview_delay_ms.to_string());
+    // Item data: 0 = none, else 1 + the index in Format::ALL.
+    let i = combo_add(hwnd, IDC_DEFAULT_FORMAT, strings::DEFAULT_FORMAT_NONE, 0);
+    combo_select(hwnd, IDC_DEFAULT_FORMAT, i);
+    for f in default_formats() {
+        let data = 1 + Format::ALL.iter().position(|&x| x == f).expect("in ALL");
+        let i = combo_add(hwnd, IDC_DEFAULT_FORMAT, f.name(), data);
+        if s.default_format == Some(f) {
+            combo_select(hwnd, IDC_DEFAULT_FORMAT, i);
+        }
+    }
+    set_check(hwnd, IDC_REVERT_FORMAT, s.revert_format);
     set_check(hwnd, IDC_RUN_AT_LOGIN, s.run_at_login);
     update_fixed(hwnd);
 
+    ctx.icons = dlg::set_icons(hwnd, ctx.hinst);
     unsafe {
-        for (which, large) in [(ICON_SMALL, false), (ICON_BIG, true)] {
-            if let Ok(icon) = res::load_app_icon(ctx.hinst, large) {
-                SendMessageW(hwnd, WM_SETICON, Some(WPARAM(which as usize)), Some(LPARAM(icon.0 as isize)));
-                ctx.icons.push(icon);
-            }
-        }
         let _ = SetForegroundWindow(hwnd);
     }
 }
@@ -189,11 +145,7 @@ fn selected_anchor(hwnd: HWND) -> Anchor {
 fn update_fixed(hwnd: HWND) {
     let on = selected_anchor(hwnd) == Anchor::Fixed;
     for id in [IDC_FIXED_X, IDC_FIXED_Y, IDC_X_LABEL, IDC_Y_LABEL] {
-        unsafe {
-            if let Ok(h) = GetDlgItem(Some(hwnd), id) {
-                let _ = EnableWindow(h, on);
-            }
-        }
+        dlg::enable(hwnd, id, on);
     }
 }
 
@@ -245,14 +197,18 @@ fn read(hwnd: HWND, initial: &Settings) -> Result<Settings, Invalid> {
         preview_anchor,
         preview_x,
         preview_y,
+        default_format: combo_value(hwnd, IDC_DEFAULT_FORMAT)
+            .and_then(|d| d.checked_sub(1))
+            .and_then(|i| Format::ALL.get(i).copied()),
+        revert_format: checked(hwnd, IDC_REVERT_FORMAT),
+        // Only in the file.
+        cycle_formats: initial.cycle_formats.clone(),
         run_at_login: checked(hwnd, IDC_RUN_AT_LOGIN),
     })
 }
 
 fn message(hwnd: HWND, text: &str, flags: windows::Win32::UI::WindowsAndMessaging::MESSAGEBOX_STYLE) -> i32 {
-    let t = to_wide(text);
-    let c = to_wide(strings::SETTINGS_TITLE);
-    unsafe { MessageBoxW(Some(hwnd), PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), flags).0 }
+    dlg::message(hwnd, text, strings::SETTINGS_TITLE, flags)
 }
 
 /// OK: check, confirm a limit that deletes clips, and close.
@@ -262,7 +218,7 @@ fn on_ok(hwnd: HWND, ctx: &mut Ctx) {
         Err(Invalid(id, msg)) => {
             message(hwnd, &msg, MB_OK | MB_ICONWARNING);
             unsafe {
-                if let Ok(h) = GetDlgItem(Some(hwnd), id) {
+                if let Some(h) = dlg::item(hwnd, id) {
                     let _ = SetFocus(Some(h));
                     SendMessageW(h, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
                 }
@@ -323,6 +279,7 @@ mod tests {
     use super::*;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{CreateDialogParamW, DestroyWindow};
+    use windows::core::PCWSTR;
 
     /// Creates the dialog from the embedded template (hidden), fills it from
     /// settings and reads them back: every control is wired both ways.
@@ -341,6 +298,9 @@ mod tests {
             preview_anchor: Anchor::Fixed,
             preview_x: -1200,
             preview_y: 30,
+            default_format: Some(Format::NumberedList),
+            revert_format: true,
+            cycle_formats: vec![Format::Uppercase],
             run_at_login: true,
         };
         for s in [initial, Settings::default()] {
@@ -358,10 +318,8 @@ mod tests {
             let back = read(hwnd, &s).map_err(|Invalid(id, m)| format!("{id}: {m}"));
             unsafe {
                 let _ = DestroyWindow(hwnd);
-                for icon in ctx.icons.drain(..) {
-                    let _ = DestroyIcon(icon);
-                }
             }
+            dlg::destroy_icons(&mut ctx.icons);
             OPEN.store(0, Ordering::Relaxed);
             assert_eq!(back, Ok(s));
         }

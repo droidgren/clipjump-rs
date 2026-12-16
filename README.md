@@ -4,7 +4,7 @@ Clipjump Rust is an unofficial Rust port of Clipjump by Avi Aryan (https://githu
 
 It is a clipboard manager for Windows 10 and 11: every copy is kept, and holding Ctrl while tapping V lets you pick which one to paste. It ships as one small exe with no installer and no runtime dependencies.
 
-> **Status: version 0.1.0 (milestones M0–M4).** Text, formatted text, images and files you copy are recorded and kept across restarts, and paste mode (hold Ctrl, tap V to pick a clip) pastes any of them. A settings file, a Settings dialog and the tray menu control it. See [PLAN.md](PLAN.md) for the design and roadmap, and [CHANGELOG.md](CHANGELOG.md) for what changed in each milestone.
+> **Status: version 0.1.0 (milestones M0–M4), with M5 built and awaiting its manual checks.** Text, formatted text, images and files you copy are recorded and kept across restarts, and paste mode (hold Ctrl, tap V to pick a clip) pastes any of them, as copied or in a paste format. Clips can be fixed in place, tagged, moved to the top, exported and pasted several at a time. A settings file, a Settings dialog and the tray menu control it. See [PLAN.md](PLAN.md) for the design and roadmap, and [CHANGELOG.md](CHANGELOG.md) for what changed in each milestone.
 
 ## What it does so far
 
@@ -20,6 +20,8 @@ It is a clipboard manager for Windows 10 and 11: every copy is kept, and holding
   - Holding Shift when you release Ctrl pastes the clip and then deletes it.
   - The next paste mode starts on the clip you pasted last, until you copy something new.
   - If the clipboard holds something that wasn't recorded (a password from a password manager, an unusual format), paste mode starts on an extra "Clipboard" entry that pastes it unchanged. Its contents are not shown.
+  - **Paste formats:** Z changes the format the clip is pasted in, and the preview shows the result. By default Z steps through Common Formats, Trim formatting and Sentence case (`cycle_formats`). Common Formats opens a window when you release Ctrl, where you choose any format, see and edit the result, and chain formats. The formats are Trim formatting, Trim white space, Sentence case, lowercase, UPPERCASE, Numbered list, HTML list, BBCode list, DeHTML, UnHTML and Regex replace. They change text clips only, and a formatted paste is plain text. The format lasts until you change it, or goes back to a default after each paste (`default_format`, `revert_format`).
+  - Space fixes the clip at its position: new copies go around it. Q moves the clip to the top. T tags it. S puts it on the clipboard without pasting. E exports it to `Documents\Clipjump Rust export N.txt` (`.png` for an image). Enter pastes it and keeps paste mode open, to paste several clips in a row. F1 lists the keys.
   - Ctrl+Shift+V and AltGr+V are left alone, and so is Ctrl+V in programs running as administrator, where Windows doesn't let Clipjump Rust paste (planned for M9).
 - Clipboard changes made by the original Clipjump (`Clipjump.exe`, `Clipjump_x64.exe`) are ignored, so running both doesn't copy its paste-mode browsing into this history. Other programs can be added to that list (`ignore_apps`).
 - **Tray menu:** Settings, Edit settings file, Reload settings, Open data folder, Run at startup, Disable, About and Exit. Disable stops recording and leaves Ctrl+V alone, and the icon turns grey, until you choose it again.
@@ -35,10 +37,13 @@ Settings are in `clipjump-rs.toml`, next to the data (see below). The first star
 | `copy_toast` | `true` | Show "Transferred to Clipjump Rust" after each copy. |
 | `copy_beep` | `false` | Play a short tone (1500 Hz, 150 ms, as in the original) after each copy. It plays even when Windows has no sound scheme. |
 | `ignore_apps` | the original Clipjump | Programs whose copies are never recorded, by exe name, such as `"KeePass.exe"`. |
-| `[paste_mode]` `trigger` | `"Ctrl+V"` | Ctrl and the key that opens paste mode: a letter, a digit, F1–F24 or Insert, but not C, X, A or 1–9. With another key, Ctrl+V pastes as usual. |
+| `[paste_mode]` `trigger` | `"Ctrl+V"` | Ctrl and the key that opens paste mode: a letter, a digit, F1–F24 or Insert, but not a paste-mode key (C, X, A, Z, Q, S, E, T, F1, 1–9). With another key, Ctrl+V pastes as usual. |
 | `preserve_position` | `true` | Start on the clip pasted last, until something new is copied. |
 | `preview_anchor` | `"mouse"` | Where the preview appears: `"mouse"`, `"caret"` (below the text cursor, or by the mouse where there is none) or `"fixed"` (at `preview_x`, `preview_y`, in screen pixels). |
 | `preview_delay_ms` | `0` | Milliseconds to wait before showing the preview. |
+| `default_format` | `"none"` | The paste format paste mode starts with: `"none"` (paste as copied) or a format name such as `"sentence_case"`. |
+| `revert_format` | `false` | Go back to `default_format` after each paste. Otherwise a format chosen with Z lasts until you change it. |
+| `cycle_formats` | `["common", "trim_formatting", "sentence_case"]` | The formats Z steps through after "none". The names: `common`, `trim_formatting`, `trim_whitespace`, `sentence_case`, `lowercase`, `uppercase`, `numbered_list`, `html_list`, `bbcode_list`, `dehtml`, `unhtml`. Regex replace is only in Common Formats, because it needs a search text. |
 | `[startup]` `run_at_login` | `false` | Start Clipjump Rust when you log on to Windows (the tray menu's Run at startup). |
 
 ## Running
@@ -49,7 +54,7 @@ Put `clipjump-rs.exe` in any folder and run it. An icon appears in the notificat
 |---|---|
 | `--debug` | Write a log to `data\clipjump-rs.log`. |
 | `--data <folder>` | Keep settings and data in `<folder>` instead of the default location. |
-| `--list` | Print the stored clips' number, date, kind, size and source app (never their contents), then exit. Works while the app is running. |
+| `--list` | Print the stored clips' number, date, kind, size, source app, whether they are fixed and their tags (never their contents), then exit. Works while the app is running. |
 
 `--list` prints to the console it was started from. Windows doesn't wait for a GUI program, so in cmd use `start /wait clipjump-rs --list`, and in PowerShell pipe it: `.\clipjump-rs --list | Out-Host`.
 
@@ -86,6 +91,7 @@ Measured at M0 (2026-12-14) with Rust 1.100.1, MSVC 14.44 (VS 2022 Build Tools),
 | `clipjump-rs.exe` at M2 (adds the keyboard hook, paste mode and its preview) | **412.5 KB** (422,400 B) |
 | `clipjump-rs.exe` at M3 (adds images through WIC, files and rich text) | **436.0 KB** (446,464 B) |
 | `clipjump-rs.exe` at M4 (adds the settings file through `toml_edit`, the Settings dialog and the tray menu) | **646.0 KB** (661,504 B) |
+| `clipjump-rs.exe` at M5 (adds the paste formats with `regex-lite`, the Common Formats and Tags windows, fixed clips, multi-paste and export) | **752.0 KB** (770,048 B) |
 | M1 with `--features bundled-sqlite` | 1,470.5 KB (1,505,792 B) |
 | Probe baseline: an empty program with std and the static CRT | 201.0 KB (205,824 B) |
 | Probe + SQLite through Windows' `winsqlite3.dll` (`LoadLibraryExW`, a 20-function table, a small insert/select workload) | +12.0 KB |
@@ -93,7 +99,7 @@ Measured at M0 (2026-12-14) with Rust 1.100.1, MSVC 14.44 (VS 2022 Build Tools),
 
 So the default build uses the system `winsqlite3.dll` (3.53.4 on Windows 11 24H2) and the bundled engine is an opt-in fallback (`bundled-sqlite` feature, from M1). Most of the baseline is the Rust standard library and the static C runtime.
 
-The release exe imports only system DLLs: `kernel32`, `user32`, `gdi32`, `advapi32`, `shell32`, `comctl32`, `wtsapi32`, `ntdll`, `ole32`, `oleaut32`, `windowscodecs` (WIC, for images), `oleacc` (the text cursor position), `bcryptprimitives` (random seeds for the standard library's hash maps) and the `api-ms-win-core-synch` and `api-ms-win-shcore-scaling` API sets (checked with `dumpbin /dependents` at M4). `winsqlite3.dll` is loaded at runtime from System32.
+The release exe imports only system DLLs: `kernel32`, `user32`, `gdi32`, `advapi32`, `shell32`, `comctl32`, `wtsapi32`, `ntdll`, `ole32`, `oleaut32`, `combase` (freeing the Documents folder path for export), `windowscodecs` (WIC, for images), `oleacc` (the text cursor position), `bcryptprimitives` (random seeds for the standard library's hash maps) and the `api-ms-win-core-synch` and `api-ms-win-shcore-scaling` API sets (checked with `dumpbin /dependents` at M5). `winsqlite3.dll` is loaded at runtime from System32.
 
 ## License
 

@@ -17,6 +17,7 @@
 //! which can take seconds.
 
 use crate::model::{Hash, Kind, NewClip};
+use crate::store::Payload;
 use crate::strings;
 
 pub const CF_DIB: u32 = 8;
@@ -272,6 +273,22 @@ pub fn parse_hdrop(data: &[u8]) -> Option<Vec<String>> {
         list.split(|&b| b == 0).take_while(|p| !p.is_empty()).map(|p| String::from_utf8_lossy(p).into_owned()).collect()
     };
     (!paths.is_empty()).then_some(paths)
+}
+
+/// What E in paste mode writes to a file, and the file's extension: text as
+/// UTF-8, an image as its PNG, a file list as one path per line. None for a
+/// clip with none of these.
+pub fn export_bytes(kind: Kind, p: &Payload) -> Option<(&'static str, Vec<u8>)> {
+    let format = |name: &str| p.formats.iter().find(|(n, _)| n == name).map(|(_, d)| d);
+    match kind {
+        Kind::Text => p.text.as_ref().map(|t| ("txt", t.clone().into_bytes())),
+        Kind::Image => format(FMT_PNG).map(|png| ("png", png.clone())),
+        Kind::Files => {
+            let paths = parse_hdrop(format(&format_name(CF_HDROP))?)?;
+            Some(("txt", paths.iter().map(|p| format!("{p}\r\n")).collect::<String>().into_bytes()))
+        }
+        Kind::Other => None,
+    }
 }
 
 /// The name a standard format is stored under.
@@ -597,5 +614,17 @@ pub(crate) mod tests {
         let mut m1 = Fnv128::new();
         m1.write(b"text\0abc");
         assert_eq!(text_hash("abc"), m1.finish());
+    }
+
+    #[test]
+    fn export_bytes_per_kind() {
+        let p = |text: Option<&str>, formats: Vec<(String, Vec<u8>)>| Payload { text: text.map(Into::into), formats };
+        assert_eq!(export_bytes(Kind::Text, &p(Some("a\r\nb"), vec![])), Some(("txt", b"a\r\nb".to_vec())));
+        assert_eq!(export_bytes(Kind::Text, &p(None, vec![])), None);
+        let png = p(None, vec![(FMT_PNG.into(), vec![1, 2, 3])]);
+        assert_eq!(export_bytes(Kind::Image, &png), Some(("png", vec![1, 2, 3])));
+        let files = p(None, vec![(format_name(CF_HDROP), hdrop(&[r"C:\a.txt", r"D:\b"]))]);
+        assert_eq!(export_bytes(Kind::Files, &files), Some(("txt", b"C:\\a.txt\r\nD:\\b\r\n".to_vec())));
+        assert_eq!(export_bytes(Kind::Other, &files), None);
     }
 }

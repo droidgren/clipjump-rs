@@ -11,12 +11,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EVENT_SYSTEM_FOREGROUND, GetForegroundWindow, GetWindowThreadProcessId, WINEVENT_OUTOFCONTEXT,
+    BringWindowToTop, EVENT_SYSTEM_FOREGROUND, GetForegroundWindow, GetWindowThreadProcessId, IsWindow,
+    SetForegroundWindow, WINEVENT_OUTOFCONTEXT,
 };
 
 use crate::{dlog, hook};
@@ -73,6 +75,43 @@ fn update(hwnd: HWND) {
             if pass { "is" } else { "is not" },
             if pass { "passes through" } else { "opens paste mode" }
         );
+    }
+}
+
+/// Brings one of our windows (a dialog opened from paste mode) to the front.
+/// Windows lets only the foreground program do that, and paste mode runs
+/// while another program is in front: attaching to its input thread for a
+/// moment makes us count as it.
+pub fn bring_to_front(hwnd: HWND) {
+    unsafe {
+        let fg = GetForegroundWindow();
+        let fg_thread = if fg.is_invalid() { 0 } else { GetWindowThreadProcessId(fg, None) };
+        let me = GetCurrentThreadId();
+        let attached = fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, true).as_bool();
+        let _ = SetForegroundWindow(hwnd);
+        let _ = BringWindowToTop(hwnd);
+        if attached {
+            let _ = AttachThreadInput(me, fg_thread, false);
+        }
+    }
+}
+
+/// Gives the foreground back to `hwnd` (the program a dialog of ours was
+/// opened over) and waits a little for it to arrive, so keys sent next go
+/// there.
+pub fn give_back(hwnd: HWND) {
+    unsafe {
+        if hwnd.is_invalid() || !IsWindow(Some(hwnd)).as_bool() {
+            return;
+        }
+        let _ = SetForegroundWindow(hwnd);
+        for _ in 0..30 {
+            if GetForegroundWindow() == hwnd {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        dlog!("the window pasted into did not come back to the front");
     }
 }
 

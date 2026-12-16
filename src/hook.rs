@@ -93,7 +93,14 @@ fn post(ev: usize, arg: isize) {
     }
 }
 
-/// Paste mode was closed by the app (Ctrl release missed, session locked).
+/// True while paste mode is open as far as the hook knows: the Ctrl key that
+/// opened it hasn't been released yet.
+pub fn is_active() -> bool {
+    MODE.load(Ordering::Relaxed) == MODE_ACTIVE
+}
+
+/// Paste mode was closed by the app (Ctrl release missed, session locked, or
+/// a key such as S that closes it).
 pub fn set_idle() {
     MODE.store(MODE_IDLE, Ordering::Relaxed);
 }

@@ -5,6 +5,10 @@
 //! a clean Ctrl+V and not, say, Ctrl+Shift+V ("paste as plain text" in some
 //! apps). They are not pressed again afterwards: a modifier left stuck down is
 //! worse than one the user has to press again.
+//!
+//! Multi-paste (Enter in paste mode) pastes while the user still holds Ctrl.
+//! Then only V is sent: an injected Ctrl key-up would leave Ctrl up for every
+//! program although it is held, and paste mode would close.
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
@@ -27,8 +31,9 @@ pub struct KeyEvent {
 }
 
 /// The key events for a paste, given which of Shift/Alt/Win (in the order
-/// LShift, RShift, LAlt, RAlt, LWin, RWin) are down.
-pub fn paste_sequence(held: [bool; 6]) -> Vec<KeyEvent> {
+/// LShift, RShift, LAlt, RAlt, LWin, RWin) are down. `ctrl_down`: Ctrl is
+/// held by the user, so it isn't pressed or released.
+pub fn paste_sequence(held: [bool; 6], ctrl_down: bool) -> Vec<KeyEvent> {
     const MODS: [(u16, bool); 6] = [
         (VK_LSHIFT.0, false),
         (VK_RSHIFT.0, false),
@@ -50,18 +55,22 @@ pub fn paste_sequence(held: [bool; 6]) -> Vec<KeyEvent> {
     }
     let ctrl = VK_LCONTROL.0;
     let key_v = VK_V as u16;
-    v.push(KeyEvent { vk: ctrl, up: false, extended: false });
+    if !ctrl_down {
+        v.push(KeyEvent { vk: ctrl, up: false, extended: false });
+    }
     v.push(KeyEvent { vk: key_v, up: false, extended: false });
     v.push(KeyEvent { vk: key_v, up: true, extended: false });
-    v.push(KeyEvent { vk: ctrl, up: true, extended: false });
+    if !ctrl_down {
+        v.push(KeyEvent { vk: ctrl, up: true, extended: false });
+    }
     v
 }
 
-/// Sends Ctrl+V to the foreground window.
-pub fn send_ctrl_v() -> Result<(), String> {
+/// Sends Ctrl+V to the foreground window. `ctrl_down`: see `paste_sequence`.
+pub fn send_ctrl_v(ctrl_down: bool) -> Result<(), String> {
     let held = [VK_LSHIFT, VK_RSHIFT, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN]
         .map(|vk| unsafe { GetAsyncKeyState(vk.0 as i32) } < 0);
-    let inputs: Vec<INPUT> = paste_sequence(held)
+    let inputs: Vec<INPUT> = paste_sequence(held, ctrl_down)
         .into_iter()
         .map(|k| {
             let mut flags = KEYBD_EVENT_FLAGS(0);
@@ -103,18 +112,24 @@ mod tests {
 
     #[test]
     fn plain_ctrl_v() {
-        assert_eq!(names(&paste_sequence([false; 6])), ["A2v", "56v", "56^", "A2^"]);
+        assert_eq!(names(&paste_sequence([false; 6], false)), ["A2v", "56v", "56^", "A2^"]);
+    }
+
+    #[test]
+    fn with_ctrl_held_only_v_is_sent() {
+        assert_eq!(names(&paste_sequence([false; 6], true)), ["56v", "56^"]);
+        assert_eq!(names(&paste_sequence([true, false, false, false, false, false], true)), ["A0^", "56v", "56^"]);
     }
 
     #[test]
     fn shift_is_released_without_mask() {
-        let seq = paste_sequence([true, false, false, false, false, false]);
+        let seq = paste_sequence([true, false, false, false, false, false], false);
         assert_eq!(names(&seq), ["A0^", "A2v", "56v", "56^", "A2^"]);
     }
 
     #[test]
     fn alt_and_win_are_masked_then_released() {
-        let seq = paste_sequence([false, true, false, true, true, false]);
+        let seq = paste_sequence([false, true, false, true, true, false], false);
         assert_eq!(names(&seq), ["E8v", "E8^", "A1^", "A5^", "5B^", "A2v", "56v", "56^", "A2^"]);
         assert!(seq.iter().find(|k| k.vk == VK_RMENU.0).unwrap().extended);
         assert!(seq.iter().find(|k| k.vk == VK_LWIN.0).unwrap().extended);

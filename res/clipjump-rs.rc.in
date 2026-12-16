@@ -39,7 +39,7 @@ END
 // scales with the font and the monitor's DPI.
 #include <windows.h>
 
-101 DIALOGEX 0, 0, 286, 264
+101 DIALOGEX 0, 0, 286, 296
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 EXSTYLE WS_EX_APPWINDOW
 CAPTION "Clipjump Rust Settings"
@@ -55,7 +55,7 @@ BEGIN
     LTEXT           "Don't record copies from these &programs (exe names, separated by commas):", -1, 15, 75, 256, 8
     EDITTEXT        1005, 15, 86, 256, 12, ES_AUTOHSCROLL
 
-    GROUPBOX        "Paste mode", -1, 7, 108, 272, 100
+    GROUPBOX        "Paste mode", -1, 7, 108, 272, 132
     LTEXT           "&Open paste mode with", -1, 15, 123, 78, 8
     LTEXT           "Ctrl +", -1, 95, 123, 20, 8
     COMBOBOX        1006, 117, 121, 52, 160, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
@@ -70,11 +70,49 @@ BEGIN
     EDITTEXT        1011, 79, 171, 38, 12, ES_NUMBER | ES_AUTOHSCROLL
     LTEXT           "milliseconds (0 = at once)", -1, 122, 173, 150, 8
     LTEXT           "A fixed position is in screen pixels, from the top-left corner of the main monitor.", -1, 15, 189, 256, 16
+    LTEXT           "Paste &format", -1, 15, 209, 62, 8
+    COMBOBOX        1016, 79, 207, 96, 160, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "(Z changes it in paste mode)", -1, 180, 209, 94, 8
+    AUTOCHECKBOX    "&Go back to this format after each paste", 1017, 15, 224, 256, 10
 
-    GROUPBOX        "Startup", -1, 7, 212, 272, 26
-    AUTOCHECKBOX    "R&un Clipjump Rust when you log on to Windows", 1012, 15, 223, 256, 10
+    GROUPBOX        "Startup", -1, 7, 244, 272, 26
+    AUTOCHECKBOX    "R&un Clipjump Rust when you log on to Windows", 1012, 15, 255, 256, 10
 
-    PUSHBUTTON      "&Edit settings file", 1013, 7, 244, 76, 14
-    DEFPUSHBUTTON   "OK", IDOK, 175, 244, 50, 14
-    PUSHBUTTON      "Cancel", IDCANCEL, 229, 244, 50, 14
+    PUSHBUTTON      "&Edit settings file", 1013, 7, 276, 76, 14
+    DEFPUSHBUTTON   "OK", IDOK, 175, 276, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 229, 276, 50, 14
+END
+
+// Tags (T in paste mode; src/tags_dlg.rs).
+102 DIALOGEX 0, 0, 260, 62
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_APPWINDOW | WS_EX_TOPMOST
+CAPTION "Tags - Clipjump Rust"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "", 1101, 7, 7, 246, 8, SS_NOPREFIX | SS_ENDELLIPSIS
+    EDITTEXT        1102, 7, 19, 246, 12, ES_AUTOHSCROLL
+    DEFPUSHBUTTON   "OK", IDOK, 149, 41, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 203, 41, 50, 14
+END
+
+// Common Formats (the "common" paste format; src/formats_dlg.rs).
+103 DIALOGEX 0, 0, 400, 250
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_APPWINDOW | WS_EX_TOPMOST
+CAPTION "Common Formats - Clipjump Rust"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "&Format", -1, 7, 7, 96, 8
+    LISTBOX         1201, 7, 18, 96, 160, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_BORDER | WS_TABSTOP
+    LTEXT           "&Text to paste (you can edit it)", -1, 110, 7, 283, 8
+    EDITTEXT        1202, 110, 18, 283, 160, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL
+    LTEXT           "", 1203, 7, 184, 386, 18, SS_NOPREFIX
+    LTEXT           "&Search for", 1205, 7, 208, 40, 8
+    EDITTEXT        1204, 48, 206, 140, 12, ES_AUTOHSCROLL
+    LTEXT           "&Replace with", 1207, 196, 208, 46, 8
+    EDITTEXT        1208, 244, 206, 149, 12, ES_AUTOHSCROLL
+    PUSHBUTTON      "&Apply, then choose another", 1206, 7, 229, 100, 14
+    DEFPUSHBUTTON   "&Paste", IDOK, 289, 229, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 343, 229, 50, 14
 END

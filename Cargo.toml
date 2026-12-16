@@ -39,6 +39,8 @@ windows = { version = "0.101.0", features = [
 toml_edit = { version = "0.25.21", default-features = false, features = ["parse", "display"] }
 # Only with the bundled-sqlite feature (PLAN.md §6).
 libsqlite3-sys = { version = "0.41.0", features = ["bundled"], optional = true }
+# The Regex replace paste format (PLAN.md §5.1): far smaller than `regex`.
+regex-lite = "0.1.9"
 
 [features]
 # Compile SQLite in (+~1.1 MB) instead of using Windows' winsqlite3.dll.

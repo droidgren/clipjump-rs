@@ -35,6 +35,10 @@ enum Job {
     /// Read the clipboard only to learn whether it holds the newest clip.
     Probe,
     Delete(i64),
+    SetFixed(i64, bool),
+    SetTags(i64, String),
+    /// Q in paste mode.
+    MoveToFront(i64),
     Quit,
 }
 
@@ -43,7 +47,12 @@ pub enum Event {
     Added {
         meta: ClipMeta,
         seq: u32,
+        /// The channel's order (newest first) when fixed clips kept their
+        /// places; None when the new clip simply went first.
+        order: Option<Vec<i64>>,
     },
+    /// The channel's new order, newest first, after a clip was moved.
+    Reordered(Vec<i64>),
     /// At sequence number `seq` the clipboard holds clip `clip` (an
     /// identical copy of the newest one), or is empty (`None`).
     Synced {
@@ -96,6 +105,18 @@ impl Worker {
         let _ = self.jobs.send(Job::Delete(id));
     }
 
+    pub fn set_fixed(&self, id: i64, fixed: bool) {
+        let _ = self.jobs.send(Job::SetFixed(id, fixed));
+    }
+
+    pub fn set_tags(&self, id: i64, tags: String) {
+        let _ = self.jobs.send(Job::SetTags(id, tags));
+    }
+
+    pub fn move_to_front(&self, id: i64) {
+        let _ = self.jobs.send(Job::MoveToFront(id));
+    }
+
     pub fn try_event(&self) -> Option<Event> {
         self.events.try_recv().ok()
     }
@@ -144,6 +165,32 @@ fn run(store: Store, jobs: Receiver<Job>, events: Sender<Event>, notify: isize, 
                 Ok(found) => dlog!("clip {id} deleted{}", if found { "" } else { " (was already gone)" }),
                 Err(e) => {
                     dlog!("delete_clip {id}: {e}");
+                    out.push(Event::Failed(e.to_string()));
+                }
+            },
+            Job::SetFixed(id, fixed) => match store.set_fixed(id, fixed) {
+                Ok(_) => dlog!("clip {id} {}", if fixed { "fixed" } else { "unfixed" }),
+                Err(e) => {
+                    dlog!("set_fixed {id}: {e}");
+                    out.push(Event::Failed(e.to_string()));
+                }
+            },
+            // The tags themselves are clip contents of a sort: not logged.
+            Job::SetTags(id, tags) => match store.set_tags(id, &tags) {
+                Ok(_) => dlog!("clip {id}: tags set"),
+                Err(e) => {
+                    dlog!("set_tags {id}: {e}");
+                    out.push(Event::Failed(e.to_string()));
+                }
+            },
+            Job::MoveToFront(id) => match store.move_to_front(DEFAULT_CHANNEL, id) {
+                Ok(Some(order)) => {
+                    dlog!("clip {id} moved to the front");
+                    out.push(Event::Reordered(order));
+                }
+                Ok(None) => dlog!("clip {id} to move is gone"),
+                Err(e) => {
+                    dlog!("move_to_front {id}: {e}");
                     out.push(Event::Failed(e.to_string()));
                 }
             },
@@ -265,7 +312,7 @@ fn capture(store: &Store, config: &Config, our_pid: u32, last_seq: &mut u32, rec
         },
     };
     match store.add_clip(DEFAULT_CHANNEL, &clip) {
-        Ok(meta) => {
+        Ok((meta, order)) => {
             // Metadata only: clip contents never go to the log.
             dlog!(
                 "capture seq {seq}: clip {} {} {} B from {}",
@@ -274,7 +321,7 @@ fn capture(store: &Store, config: &Config, our_pid: u32, last_seq: &mut u32, rec
                 meta.size,
                 meta.source_exe.as_deref().unwrap_or("?")
             );
-            Some(Event::Added { meta, seq })
+            Some(Event::Added { meta, seq, order })
         }
         Err(e) => {
             dlog!("add_clip: {e}");

@@ -72,3 +72,159 @@ pub struct NewClip {
     pub hash: Hash,
     pub source_exe: Option<String>,
 }
+
+// Fixed clips (PLAN.md §1.2): a fixed clip keeps its position counted from
+// the newest when clips are added or moved, as in the original. These work on
+// any list in channel order (newest first), so the store (ids) and the UI
+// (`ClipMeta`) reorder the same way.
+
+/// Rebuilds a list of `len` items: each fixed item at its index, the others
+/// filling the free slots in order.
+fn arrange<T>(fixed: Vec<(usize, T)>, rest: impl IntoIterator<Item = T>, len: usize) -> Vec<T> {
+    let mut fixed = fixed.into_iter().peekable();
+    let mut rest = rest.into_iter();
+    let mut out = Vec::with_capacity(len);
+    while out.len() < len {
+        let i = out.len();
+        if fixed.peek().is_some_and(|(at, _)| *at <= i) {
+            out.push(fixed.next().expect("peeked").1);
+        } else if let Some(r) = rest.next() {
+            out.push(r);
+        } else if let Some((_, f)) = fixed.next() {
+            out.push(f);
+        } else {
+            break;
+        }
+    }
+    out.extend(fixed.map(|(_, f)| f));
+    out.extend(rest);
+    out
+}
+
+/// `items` with `new` added as the newest: fixed items keep their index, so
+/// `new` goes to the first slot that isn't fixed and the others move one older.
+pub fn insert_newest<T>(items: Vec<T>, new: T, is_fixed: impl Fn(&T) -> bool) -> Vec<T> {
+    let len = items.len() + 1;
+    let mut fixed = Vec::new();
+    let mut others = Vec::with_capacity(len);
+    others.push(new);
+    for (i, it) in items.into_iter().enumerate() {
+        if is_fixed(&it) {
+            fixed.push((i, it));
+        } else {
+            others.push(it);
+        }
+    }
+    arrange(fixed, others, len)
+}
+
+/// `items` with item `index` moved to the front (Q in paste mode). Fixed
+/// items keep their index; the moved one, even if fixed, takes the first slot
+/// that isn't.
+pub fn move_to_front<T>(items: Vec<T>, index: usize, is_fixed: impl Fn(&T) -> bool) -> Vec<T> {
+    let len = items.len();
+    if index >= len {
+        return items;
+    }
+    let mut fixed = Vec::new();
+    let mut others = Vec::with_capacity(len);
+    let mut moved = None;
+    for (i, it) in items.into_iter().enumerate() {
+        if i == index {
+            moved = Some(it);
+        } else if is_fixed(&it) {
+            fixed.push((i, it));
+        } else {
+            others.push(it);
+        }
+    }
+    arrange(fixed, moved.into_iter().chain(others), len)
+}
+
+/// Puts `clips` in the order of `ids` (newest first), as the store reported
+/// it. Clips it doesn't list keep their relative order, after the others.
+pub fn sort_by_ids(clips: &mut [ClipMeta], ids: &[i64]) {
+    let rank = |id: i64| ids.iter().position(|&x| x == id).unwrap_or(usize::MAX);
+    // A stable sort keeps the unlisted ones in order.
+    clips.sort_by_cached_key(|c| rank(c.id));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Items are letters; upper case means fixed.
+    fn fixed(c: &char) -> bool {
+        c.is_uppercase()
+    }
+
+    fn s(v: Vec<char>) -> String {
+        v.into_iter().collect()
+    }
+
+    #[test]
+    fn insert_without_fixed_goes_first() {
+        assert_eq!(s(insert_newest("abc".chars().collect(), 'n', fixed)), "nabc");
+        assert_eq!(s(insert_newest(Vec::new(), 'n', fixed)), "n");
+    }
+
+    #[test]
+    fn insert_keeps_fixed_positions() {
+        assert_eq!(s(insert_newest("aBcd".chars().collect(), 'n', fixed)), "nBacd");
+        // A fixed newest clip stays newest; the new one comes second.
+        assert_eq!(s(insert_newest("Abc".chars().collect(), 'n', fixed)), "Anbc");
+        // Neighbouring fixed clips, and a fixed oldest clip.
+        assert_eq!(s(insert_newest("aBCdE".chars().collect(), 'n', fixed)), "nBCaEd");
+        assert_eq!(s(insert_newest("abC".chars().collect(), 'n', fixed)), "naCb");
+        assert_eq!(s(insert_newest("AB".chars().collect(), 'n', fixed)), "ABn");
+    }
+
+    /// The original swaps each fixed clip one step newer after an insert,
+    /// from the newest to the oldest. `insert_newest` must give the same.
+    #[test]
+    fn insert_matches_the_original_swaps() {
+        let original = |items: &str, new: char| {
+            let mut v: Vec<char> = std::iter::once(new).chain(items.chars()).collect();
+            for i in 1..v.len() {
+                if fixed(&v[i]) {
+                    v.swap(i, i - 1);
+                }
+            }
+            s(v)
+        };
+        for items in ["", "a", "A", "aB", "Ab", "AB", "aBcD", "ABcDe", "abCDEf", "AbCdEf", "aaBBaa"] {
+            assert_eq!(s(insert_newest(items.chars().collect(), 'n', fixed)), original(items, 'n'), "{items}");
+        }
+    }
+
+    #[test]
+    fn move_to_front_keeps_fixed_positions() {
+        assert_eq!(s(move_to_front("abcd".chars().collect(), 2, fixed)), "cabd");
+        assert_eq!(s(move_to_front("aBcd".chars().collect(), 3, fixed)), "dBac");
+        assert_eq!(s(move_to_front("Abcd".chars().collect(), 2, fixed)), "Acbd");
+        // A fixed clip moves too, to the first free slot.
+        assert_eq!(s(move_to_front("abCd".chars().collect(), 2, fixed)), "Cabd");
+        assert_eq!(s(move_to_front("AbCd".chars().collect(), 2, fixed)), "ACbd");
+        assert_eq!(s(move_to_front("abc".chars().collect(), 0, fixed)), "abc");
+        assert_eq!(s(move_to_front("abc".chars().collect(), 9, fixed)), "abc");
+    }
+
+    #[test]
+    fn sort_by_store_order() {
+        let meta = |id| ClipMeta {
+            id,
+            channel: 0,
+            created_utc: 0,
+            kind: Kind::Text,
+            size: 0,
+            preview: String::new(),
+            fixed: false,
+            tags: String::new(),
+            hash: [0; 16],
+            source_exe: None,
+        };
+        let mut clips: Vec<ClipMeta> = [1, 2, 3, 4, 5].into_iter().map(meta).collect();
+        sort_by_ids(&mut clips, &[3, 1, 9, 2]);
+        assert_eq!(clips.iter().map(|c| c.id).collect::<Vec<_>>(), [3, 1, 2, 4, 5]);
+    }
+}

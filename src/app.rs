@@ -13,7 +13,10 @@
 //!
 //! Paste mode (PLAN.md §1.2, §5.4): the keyboard hook posts `WM_APP_HOOK`.
 //! Browsing never touches the clipboard; the chosen clip is written once, when
-//! Ctrl is released, and only if the clipboard doesn't already hold it.
+//! Ctrl is released, and only if the clipboard doesn't already hold it (in
+//! the same paste format). The Tags dialog and the Common Formats window run
+//! modal loops, so they are opened after the app state is released
+//! (`Deferred`).
 //!
 //! Settings (PLAN.md §6): loaded at start, from the Settings dialog, and again
 //! whenever the file changes (a timer compares its time stamp). A file with an
@@ -35,18 +38,20 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetLastInput
 use windows::Win32::UI::Shell::{NIN_SELECT, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
-    GetMessageW, KillTimer, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
-    SW_SHOWNORMAL, SetTimer, TranslateMessage, WM_APP, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY,
-    WM_LBUTTONDBLCLK, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP, WTS_SESSION_LOCK,
-    WTS_SESSION_UNLOCK,
+    GetForegroundWindow, GetMessageW, KillTimer, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterWindowMessageW, SW_SHOWNORMAL, SetTimer, TranslateMessage, WM_APP, WM_CLIPBOARDUPDATE, WM_CLOSE,
+    WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_TOOLWINDOW,
+    WS_POPUP, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::{Error, PCWSTR, w};
 
 use crate::clipboard::{self, Offered};
+use crate::formats::Format;
+use crate::formats_dlg::{self, Choice as FormatChoice};
 use crate::hook::{self, EV_KEY, EV_RELEASE, EV_TRIGGER, Hook};
 use crate::imaging::{self, Pixels};
-use crate::model::{ClipMeta, DEFAULT_CHANNEL, Kind};
-use crate::pastemode::{Action, Entry, Outcome, PasteMode, View, key_for_vk};
+use crate::model::{self, ClipMeta, DEFAULT_CHANNEL, Kind};
+use crate::pastemode::{Action, Effect, Entry, Outcome, PasteMode, Step, View, key_for_vk};
 use crate::paths::{Mode, Paths};
 use crate::popup::{self, Anchor, Block, Item, Popup};
 use crate::settings::{self, Settings, Stamp};
@@ -55,7 +60,7 @@ use crate::store::Store;
 use crate::tray::{Command, MenuState, Tray};
 use crate::wide::to_wide;
 use crate::worker::{self, Event, Worker};
-use crate::{about, capture, caret, dlog, foreground, paste, startup, strings};
+use crate::{about, capture, caret, dlog, foreground, paste, startup, strings, tags_dlg};
 
 pub const CLASS_NAME: PCWSTR = w!("clipjump-rs.main");
 pub const WM_APP_TRAY: u32 = WM_APP + 1;
@@ -139,6 +144,12 @@ struct App {
     /// number means it holds something unrecorded.
     synced_seq: u32,
     synced_clip: Option<i64>,
+    /// The paste format `synced_clip` was written in (None = as copied).
+    synced_format: Option<Format>,
+    /// What the Common Formats window remembers.
+    chooser: formats_dlg::Memory,
+    /// The Tags dialog or the Common Formats window is open.
+    modal: bool,
     /// Read-only connection for loading clips to paste, opened when first needed.
     reader: Option<Store>,
     /// The decoded thumbnail of the image clip previewed last (None if it
@@ -150,6 +161,15 @@ struct App {
     fg_watch: Option<foreground::Watch>,
     // Last: dropping it waits briefly for the thread to stop.
     worker: Worker,
+}
+
+/// A dialog to open once the app state is no longer borrowed. `target` is the
+/// window that was in front, which gets the foreground back afterwards.
+enum Deferred {
+    /// T: ask for the tags of clip `id`.
+    Tag { id: i64, header: String, tags: String, target: HWND },
+    /// Released with Common Formats: choose a format for clip `id`'s text.
+    Choose { id: i64, text: String, pop: bool, target: HWND },
 }
 
 impl App {
@@ -174,10 +194,11 @@ impl App {
         if self.synced_seq == 0 || seq.wrapping_sub(self.synced_seq) as i32 >= 0 {
             self.synced_seq = seq;
             self.synced_clip = clip;
+            self.synced_format = None;
         }
     }
 
-    fn on_hook(&mut self, hwnd: HWND, ev: usize, arg: isize) {
+    fn on_hook(&mut self, hwnd: HWND, ev: usize, arg: isize) -> Option<Deferred> {
         match ev {
             EV_TRIGGER => {
                 self.pm.abort();
@@ -195,25 +216,76 @@ impl App {
                         SetTimer(Some(hwnd), TIMER_PREVIEW_DELAY, delay, None);
                     }
                 }
+                None
             }
             EV_KEY => {
-                if let Some(key) = key_for_vk(arg as u32, self.settings.trigger.vk)
-                    && let Some(view) = self.pm.key(key)
-                {
-                    self.present(view);
-                }
+                let key = key_for_vk(arg as u32, self.settings.trigger.vk)?;
+                let step = self.pm.key(key)?;
+                self.on_step(hwnd, step)
             }
             EV_RELEASE => {
                 if !self.pm.is_active() {
-                    return;
+                    return None;
                 }
                 let outcome = self.pm.release(arg != 0);
                 self.end_pm(hwnd);
                 dlog!("paste mode: {outcome:?}");
-                self.commit(hwnd, outcome);
+                self.commit(hwnd, outcome)
             }
-            _ => {}
+            _ => None,
         }
+    }
+
+    /// Carries out what a paste-mode key does and shows the new view.
+    fn on_step(&mut self, hwnd: HWND, step: Step) -> Option<Deferred> {
+        let mut view = step.view;
+        let mut deferred = None;
+        if step.effect != Effect::None {
+            dlog!("paste mode: {:?}", step.effect);
+        }
+        match step.effect {
+            Effect::None => {}
+            Effect::ToggleFixed(i) => {
+                if let Some(c) = self.clips.get_mut(i) {
+                    c.fixed = !c.fixed;
+                    self.worker.set_fixed(c.id, c.fixed);
+                }
+            }
+            Effect::MoveToFirst(i) => {
+                if let Some(id) = self.clips.get(i).map(|c| c.id) {
+                    let clips = std::mem::take(&mut self.clips);
+                    self.clips = model::move_to_front(clips, i, |c| c.fixed);
+                    self.worker.move_to_front(id);
+                    if let Some(at) = self.clips.iter().position(|c| c.id == id) {
+                        view = self.pm.select(at).or(view);
+                    }
+                }
+            }
+            // Multi-paste: Ctrl is still held, unless it went up just now.
+            Effect::Paste(outcome) => self.paste_outcome(hwnd, outcome, hook::is_active()),
+            Effect::ToSystem(i) => {
+                self.closed_by_key(hwnd);
+                self.clip_to_clipboard(hwnd, i);
+            }
+            Effect::Export(i) => {
+                self.closed_by_key(hwnd);
+                self.export(hwnd, i);
+            }
+            Effect::Tag(i) => {
+                self.closed_by_key(hwnd);
+                deferred = self.tag_request(hwnd, i);
+            }
+        }
+        if let Some(v) = view {
+            self.present(v);
+        }
+        deferred
+    }
+
+    /// S, E or T closed paste mode while Ctrl is still down.
+    fn closed_by_key(&mut self, hwnd: HWND) {
+        hook::set_idle();
+        self.end_pm(hwnd);
     }
 
     /// Closes paste mode without acting (Ctrl release missed, session locked).
@@ -259,8 +331,22 @@ impl App {
     }
 
     fn show_preview(&mut self, v: View) {
+        let anchor = self.pm_anchor;
+        if v.help {
+            let items = [
+                Item::Text(Block { text: strings::PM_HELP_TITLE, color: popup::ACCENT, bold: true }),
+                Item::Text(Block::plain(strings::PM_HELP)),
+            ];
+            if let Some(p) = self.preview.as_mut() {
+                p.show(&items, anchor);
+            }
+            return;
+        }
         let n = self.clips.len();
+        let format_name = v.format.map(Format::name);
         let mut image = None;
+        let mut details = None;
+        let mut note = None;
         let (header, body) = match v.entry {
             None => (strings::pm_header(&self.channel_name, 0, 0), strings::PM_EMPTY.to_string()),
             Some(Entry::Live) => {
@@ -272,12 +358,24 @@ impl App {
                     Offered::Other => Some(strings::PM_LIVE_OTHER),
                 };
                 let body = what.map_or_else(|| strings::PM_LIVE_EMPTY.to_string(), strings::pm_live_body);
+                details = strings::pm_details(false, "", format_name);
+                if v.format.is_some() {
+                    note = Some(strings::PM_FORMAT_LIVE);
+                }
                 (strings::pm_header_live(&self.channel_name), body)
             }
             Some(Entry::Clip(i)) => {
-                let (id, kind, preview) = match self.clips.get(i) {
-                    Some(c) => (c.id, c.kind, c.preview.clone()),
-                    None => (0, Kind::Text, String::new()),
+                let (id, kind, preview, fixed, tags) = match self.clips.get(i) {
+                    Some(c) => (c.id, c.kind, c.preview.clone(), c.fixed, c.tags.clone()),
+                    None => (0, Kind::Text, String::new(), false, String::new()),
+                };
+                details = strings::pm_details(fixed, &tags, format_name);
+                note = match v.format {
+                    None => None,
+                    Some(_) if kind != Kind::Text => Some(strings::PM_FORMAT_TEXT_ONLY),
+                    Some(Format::Common) if v.multi => Some(strings::PM_FORMAT_MULTI),
+                    Some(Format::Common) => Some(strings::PM_FORMAT_CHOOSE),
+                    Some(_) => None,
                 };
                 let body = match kind {
                     // The size line goes under the picture.
@@ -287,7 +385,11 @@ impl App {
                     }
                     _ => {
                         let more = preview.chars().count() >= capture::PREVIEW_CHARS;
-                        strings::preview_body(&preview, more)
+                        let shown = match v.format {
+                            Some(f) if kind == Kind::Text && f.previewable() => f.apply(&preview, "", ""),
+                            _ => preview,
+                        };
+                        strings::preview_body(&shown, more)
                     }
                 };
                 (strings::pm_header(&self.channel_name, i + 1, n), body)
@@ -300,17 +402,25 @@ impl App {
             (Some(id), Some((tid, Some(px)))) if *tid == id => Some(Item::Image(px)),
             _ => None,
         };
-        let mut items = Vec::with_capacity(5);
+        let dim = |text| Item::Text(Block { text, color: popup::DIM, bold: false });
+        let mut items = Vec::with_capacity(8);
         let titled;
         let hint;
         match v.action {
             Action::Paste => {
                 items.push(Item::Text(Block { text: &header, color: popup::ACCENT, bold: true }));
+                if let Some(d) = &details {
+                    items.push(dim(d));
+                }
                 items.extend(picture);
                 let color = if image.is_some() { popup::DIM } else { popup::FG };
                 items.push(Item::Text(Block { text: &body, color, bold: false }));
+                items.extend(note.map(dim));
                 if v.backwards {
-                    items.push(Item::Text(Block { text: strings::PM_BACKWARDS, color: popup::DIM, bold: false }));
+                    items.push(dim(strings::PM_BACKWARDS));
+                }
+                if v.multi {
+                    items.push(dim(strings::PM_MULTI));
                 }
             }
             Action::Cancel | Action::Delete => {
@@ -330,11 +440,10 @@ impl App {
                 items.push(Item::Text(Block::plain(&hint)));
                 if v.entry.is_some() {
                     items.extend(picture);
-                    items.push(Item::Text(Block { text: &body, color: popup::DIM, bold: false }));
+                    items.push(dim(&body));
                 }
             }
         }
-        let anchor = self.pm_anchor;
         if let Some(p) = self.preview.as_mut() {
             p.show(&items, anchor);
         }
@@ -361,51 +470,210 @@ impl App {
         Ok(self.reader.as_ref().expect("just opened"))
     }
 
-    fn commit(&mut self, hwnd: HWND, outcome: Outcome) {
+    fn commit(&mut self, hwnd: HWND, outcome: Outcome) -> Option<Deferred> {
         match outcome {
-            Outcome::Nothing => {}
+            Outcome::Nothing | Outcome::Closed => {}
             Outcome::Cancelled => self.show_toast(hwnd, strings::TOAST_CANCELLED, TOAST_MS),
-            Outcome::PasteLive => self.send_paste(hwnd),
-            Outcome::Paste { index, pop } => {
-                let Some(id) = self.clips.get(index).map(|c| c.id) else { return };
-                if let Err(e) = self.put_on_clipboard(hwnd, id) {
-                    dlog!("paste: {e}");
-                    self.show_toast(hwnd, &strings::paste_failed_toast(&e), ERROR_TOAST_MS);
-                    return;
-                }
-                self.send_paste(hwnd);
-                if pop {
-                    self.delete_at(index);
-                }
-            }
             Outcome::Delete { index } => {
                 self.delete_at(index);
                 self.show_toast(hwnd, strings::TOAST_DELETED, TOAST_MS);
             }
+            // Common Formats on a text clip: choose the format now, unless
+            // one of our dialogs is already open (then paste it as it is).
+            Outcome::Paste { index, pop, format: Some(Format::Common) }
+                if !self.modal && self.clips.get(index).is_some_and(|c| c.kind == Kind::Text) =>
+            {
+                let id = self.clips[index].id;
+                match self.clip_payload(id) {
+                    Ok(p) => {
+                        let target = unsafe { GetForegroundWindow() };
+                        return Some(Deferred::Choose { id, text: p.text.unwrap_or_default(), pop, target });
+                    }
+                    Err(e) => {
+                        dlog!("paste: {e}");
+                        self.show_toast(hwnd, &strings::paste_failed_toast(&e), ERROR_TOAST_MS);
+                    }
+                }
+            }
+            o => self.paste_outcome(hwnd, o, false),
+        }
+        None
+    }
+
+    /// Pastes for `Outcome::Paste` or `PasteLive`. `ctrl_down`: the user
+    /// still holds Ctrl (multi-paste).
+    fn paste_outcome(&mut self, hwnd: HWND, outcome: Outcome, ctrl_down: bool) {
+        match outcome {
+            Outcome::PasteLive => self.send_paste(hwnd, ctrl_down),
+            Outcome::Paste { index, pop, format } => {
+                let Some(c) = self.clips.get(index) else { return };
+                let id = c.id;
+                // Formats change text only, and Common Formats isn't a format
+                // of its own (it pastes as it is during multi-paste).
+                let format = format.filter(|&f| c.kind == Kind::Text && f != Format::Common);
+                if let Err(e) = self.put_on_clipboard(hwnd, id, format) {
+                    dlog!("paste: {e}");
+                    self.show_toast(hwnd, &strings::paste_failed_toast(&e), ERROR_TOAST_MS);
+                    return;
+                }
+                self.send_paste(hwnd, ctrl_down);
+                if pop {
+                    self.delete_at(index);
+                }
+            }
+            _ => {}
         }
     }
 
-    fn send_paste(&mut self, hwnd: HWND) {
-        if let Err(e) = paste::send_ctrl_v() {
+    fn send_paste(&mut self, hwnd: HWND, ctrl_down: bool) {
+        if let Err(e) = paste::send_ctrl_v(ctrl_down) {
             dlog!("paste: {e}");
             self.show_toast(hwnd, &strings::paste_failed_toast(&e), ERROR_TOAST_MS);
         }
     }
 
-    /// Makes clip `id` the clipboard's content, unless it already is.
-    fn put_on_clipboard(&mut self, hwnd: HWND, id: i64) -> Result<(), String> {
-        if clipboard::sequence_number() == self.synced_seq && self.synced_clip == Some(id) {
-            return Ok(());
-        }
-        let payload = self
-            .reader()?
+    fn clip_payload(&mut self, id: i64) -> Result<crate::store::Payload, String> {
+        self.reader()?
             .payload(id)
             .map_err(|e| format!("cannot read the clip: {e}"))?
-            .ok_or_else(|| "the clip is no longer stored".to_string())?;
-        clipboard::write_payload(Some(hwnd), &payload)?;
+            .ok_or_else(|| "the clip is no longer stored".to_string())
+    }
+
+    /// Makes clip `id`, in `format`, the clipboard's content, unless it
+    /// already is. A formatted clip is plain text.
+    fn put_on_clipboard(&mut self, hwnd: HWND, id: i64, format: Option<Format>) -> Result<(), String> {
+        if clipboard::sequence_number() == self.synced_seq
+            && self.synced_clip == Some(id)
+            && self.synced_format == format
+        {
+            return Ok(());
+        }
+        let payload = self.clip_payload(id)?;
+        match format {
+            None => clipboard::write_payload(Some(hwnd), &payload)?,
+            Some(f) => {
+                let text = f.apply(payload.text.as_deref().unwrap_or(""), "", "");
+                clipboard::write(Some(hwnd), &[(capture::CF_UNICODETEXT, &clipboard::text_bytes(&text))])?;
+            }
+        }
         self.synced_seq = clipboard::own_seq();
         self.synced_clip = Some(id);
+        self.synced_format = format;
         Ok(())
+    }
+
+    /// Puts plain text that isn't a clip on the clipboard, without recording it.
+    fn put_text(&mut self, hwnd: HWND, text: &str) -> Result<(), String> {
+        clipboard::write(Some(hwnd), &[(capture::CF_UNICODETEXT, &clipboard::text_bytes(text))])?;
+        self.synced_seq = clipboard::own_seq();
+        self.synced_clip = None;
+        self.synced_format = None;
+        Ok(())
+    }
+
+    /// The Common Formats window closed: paste what it chose into `target`.
+    fn chosen(&mut self, hwnd: HWND, id: i64, pop: bool, choice: FormatChoice, target: HWND) {
+        dlog!(
+            "common formats: {}",
+            match &choice {
+                FormatChoice::Cancel => "cancelled",
+                FormatChoice::Original => "pasting the clip as it is",
+                FormatChoice::Text(_) => "pasting the formatted text",
+            }
+        );
+        let written = match choice {
+            FormatChoice::Cancel => {
+                self.show_toast(hwnd, strings::TOAST_CANCELLED, TOAST_MS);
+                return;
+            }
+            FormatChoice::Original => {
+                foreground::give_back(target);
+                self.put_on_clipboard(hwnd, id, None)
+            }
+            FormatChoice::Text(t) => {
+                foreground::give_back(target);
+                self.put_text(hwnd, &t)
+            }
+        };
+        match written {
+            Ok(()) => {
+                self.send_paste(hwnd, false);
+                if pop {
+                    self.delete_id(id);
+                }
+            }
+            Err(e) => {
+                dlog!("paste: {e}");
+                self.show_toast(hwnd, &strings::paste_failed_toast(&e), ERROR_TOAST_MS);
+            }
+        }
+    }
+
+    /// S: clip `index` onto the clipboard, as it was copied.
+    fn clip_to_clipboard(&mut self, hwnd: HWND, index: usize) {
+        let Some(id) = self.clips.get(index).map(|c| c.id) else { return };
+        match self.put_on_clipboard(hwnd, id, None) {
+            Ok(()) => {
+                let text = strings::on_clipboard_toast(&self.channel_name, index + 1);
+                self.show_toast(hwnd, &text, TOAST_MS * 2);
+            }
+            Err(e) => {
+                dlog!("to the clipboard: {e}");
+                self.show_toast(hwnd, &strings::paste_failed_toast(&e), ERROR_TOAST_MS);
+            }
+        }
+    }
+
+    /// E: clip `index` to a new file in the Documents folder.
+    fn export(&mut self, hwnd: HWND, index: usize) {
+        let Some((id, kind)) = self.clips.get(index).map(|c| (c.id, c.kind)) else { return };
+        let saved = self.clip_payload(id).and_then(|p| {
+            let (ext, bytes) = capture::export_bytes(kind, &p).ok_or(strings::EXPORT_NOTHING)?;
+            write_export(&documents_folder()?, ext, &bytes)
+        });
+        match saved {
+            Ok(path) => {
+                dlog!("clip {id} exported");
+                let text = strings::exported_toast(&self.channel_name, index + 1, &path.display().to_string());
+                self.show_toast(hwnd, &text, ERROR_TOAST_MS);
+            }
+            Err(e) => {
+                dlog!("export: {e}");
+                self.show_toast(hwnd, &strings::export_failed_toast(&e), ERROR_TOAST_MS);
+            }
+        }
+    }
+
+    /// T: the Tags dialog for clip `index`, once the app state is released.
+    fn tag_request(&mut self, hwnd: HWND, index: usize) -> Option<Deferred> {
+        if self.modal {
+            self.show_toast(hwnd, strings::TOAST_BUSY, ERROR_TOAST_MS);
+            return None;
+        }
+        let c = self.clips.get(index)?;
+        Some(Deferred::Tag {
+            id: c.id,
+            header: strings::pm_header(&self.channel_name, index + 1, self.clips.len()),
+            tags: c.tags.clone(),
+            target: unsafe { GetForegroundWindow() },
+        })
+    }
+
+    fn set_tags(&mut self, hwnd: HWND, id: i64, tags: String) {
+        let Some(c) = self.clips.iter_mut().find(|c| c.id == id) else { return };
+        if c.tags == tags {
+            return;
+        }
+        c.tags = tags.clone();
+        let toast = if tags.is_empty() { strings::TOAST_TAGS_REMOVED } else { strings::TOAST_TAGS_SAVED };
+        self.worker.set_tags(id, tags);
+        self.show_toast(hwnd, toast, TOAST_MS * 2);
+    }
+
+    fn delete_id(&mut self, id: i64) {
+        if let Some(i) = self.clips.iter().position(|c| c.id == id) {
+            self.delete_at(i);
+        }
     }
 
     fn delete_at(&mut self, index: usize) {
@@ -444,6 +712,7 @@ impl App {
         let s = &self.settings;
         hook::set_trigger(s.trigger.vk);
         self.pm.set_preserve(s.preserve_position);
+        self.pm.set_formats(s.default_format, s.cycle_formats.clone(), s.revert_format);
         let config = |s: &Settings| worker::Config {
             max_clips: s.max_clips,
             store_duplicates: s.store_duplicates,
@@ -463,7 +732,7 @@ impl App {
         let s = &self.settings;
         dlog!(
             "settings: trigger {}, max_clips {}, duplicates {}, toast {}, beep {}, ignore {}, preserve {}, \
-             anchor {}, delay {} ms, run at login {}",
+             anchor {}, delay {} ms, format {} (revert {}, Z: {}), run at login {}",
             s.trigger,
             s.max_clips,
             s.store_duplicates,
@@ -473,6 +742,9 @@ impl App {
             s.preserve_position,
             s.preview_anchor.name(),
             s.preview_delay_ms,
+            s.default_format.map_or(crate::formats::NONE_ID, Format::id),
+            s.revert_format,
+            s.cycle_formats.iter().map(|f| f.id()).collect::<Vec<_>>().join(","),
             s.run_at_login
         );
     }
@@ -709,6 +981,9 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
                 pm_shown: false,
                 synced_seq: 0,
                 synced_clip: None,
+                synced_format: None,
+                chooser: formats_dlg::Memory::default(),
+                modal: false,
                 reader: None,
                 thumb: None,
                 watchdog: Watchdog::default(),
@@ -760,7 +1035,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_APP_HOOK => {
-            with_app(|a| a.on_hook(hwnd, wparam.0, lparam.0));
+            if let Some(d) = with_app(|a| a.on_hook(hwnd, wparam.0, lparam.0)).flatten() {
+                run_deferred(hwnd, d);
+            }
             LRESULT(0)
         }
         WM_APP_WORKER => {
@@ -912,12 +1189,16 @@ fn on_worker(hwnd: HWND) {
         }
         while let Some(event) = a.worker.try_event() {
             match event {
-                Event::Added { meta, seq } => {
+                Event::Added { meta, seq, order } => {
                     if matches!(a.thumb, Some((id, _)) if id == meta.id) {
                         a.thumb = None;
                     }
                     a.sync(seq, Some(meta.id));
                     a.clips.insert(0, meta);
+                    // Fixed clips kept their places.
+                    if let Some(order) = order {
+                        model::sort_by_ids(&mut a.clips, &order);
+                    }
                     a.pm.clip_added();
                     a.update_tip();
                     if a.settings.copy_toast {
@@ -929,11 +1210,72 @@ fn on_worker(hwnd: HWND) {
                     }
                 }
                 Event::Synced { seq, clip } => a.sync(seq, clip),
+                Event::Reordered(order) => model::sort_by_ids(&mut a.clips, &order),
                 Event::Removed(ids) => a.removed(&ids),
                 Event::Failed(e) => a.show_toast(hwnd, &strings::save_failed_toast(&e), ERROR_TOAST_MS),
             }
         }
     });
+}
+
+/// Opens a dialog that paste mode asked for, with the app state released.
+fn run_deferred(hwnd: HWND, d: Deferred) {
+    let Some(hinst) = with_app(|a| {
+        a.modal = true;
+        a.hinst
+    }) else {
+        return;
+    };
+    match d {
+        Deferred::Tag { id, header, tags, target } => {
+            let new = tags_dlg::show(hinst, &header, &tags);
+            foreground::give_back(target);
+            with_app(|a| {
+                a.modal = false;
+                if let Some(t) = new {
+                    a.set_tags(hwnd, id, t);
+                }
+            });
+        }
+        Deferred::Choose { id, text, pop, target } => {
+            let mut memory = with_app(|a| a.chooser.clone()).unwrap_or_default();
+            let choice = formats_dlg::show(hinst, &text, &mut memory);
+            with_app(|a| {
+                a.modal = false;
+                a.chooser = memory;
+                a.chosen(hwnd, id, pop, choice, target);
+            });
+        }
+    }
+}
+
+/// The user's Documents folder.
+fn documents_folder() -> Result<std::path::PathBuf, String> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Documents, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    unsafe {
+        let p = SHGetKnownFolderPath(&FOLDERID_Documents, KF_FLAG_DEFAULT, None)
+            .map_err(|e| format!("cannot find the Documents folder: {e}"))?;
+        let path = p.to_string().map_err(|e| e.to_string());
+        CoTaskMemFree(Some(p.0 as *const _));
+        Ok(std::path::PathBuf::from(path?))
+    }
+}
+
+/// Writes `bytes` to the first free "Clipjump Rust export N.ext" in `dir`.
+fn write_export(dir: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
+    use std::io::Write;
+    for n in 1..10_000 {
+        let path = dir.join(format!("{}.{ext}", strings::export_name(n)));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut f) => {
+                return f.write_all(bytes).map(|()| path).map_err(|e| e.to_string());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+    }
+    Err("too many exported clips in the Documents folder".into())
 }
 
 /// Tray callback, `NOTIFYICON_VERSION_4` layout: the event is in LOWORD(lParam),

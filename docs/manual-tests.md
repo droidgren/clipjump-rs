@@ -245,3 +245,80 @@ clipjump-rs.exe --data %TEMP%\cjrs-m4 --debug
   **Expected:** A message that the list must hold exe file names; the dialog stays open with the list selected. Cancel.
 - [x] **20.** Exit. Start it again with the same `--data`.\
   **Expected:** The settings from the file are in effect (for example the trigger you left there). With `--debug`, the log has a `settings: trigger …` line at start and one after every change.
+
+## M5: paste formats and the rest of paste mode
+
+Exit the original Clipjump first. Start from an empty data folder, with Notepad at hand (Word too for step 8):
+
+```bat
+:: cmd
+clipjump-rs.exe --data %TEMP%\cjrs-m5 --debug
+```
+
+```powershell
+# PowerShell
+.\clipjump-rs.exe --data $env:TEMP\cjrs-m5 --debug
+```
+
+In Notepad, type these three lines (the third has two spaces at each end), and leave empty lines below them for the pastes:
+
+```text
+first line. SECOND line
+a-b
+  padded text  
+```
+
+"Hold Ctrl, V, V" means: hold Ctrl down, tap V twice, keep holding Ctrl.
+
+- [x] **1.** Copy line 1 without its line break, then line 2, then line 3 with its spaces.\
+  **Expected:** Three notes; the tray tooltip says 3 clips.
+- [x] **2.** Hold Ctrl, V, V, V (clip 3, `first line. SECOND line`). Tap Z three times, watching the preview. Release.\
+  **Expected:** Under the header a dim line names the format: "Format: Common Formats" with the note "Release Ctrl to choose the format.", then "Format: Trim formatting" (the text doesn't change), then "Format: Sentence case" with the preview showing `First line. Second line`. Release pastes `First line. Second line`.
+- [x] **3.** Hold Ctrl, V. Then Z. Release.\
+  **Expected:** Paste mode starts on clip 3, still with "Format: Sentence case" (the format lasts across paste modes). Z removes the format line. Release pastes `first line. SECOND line` unchanged.
+- [x] **4.** Hold Ctrl, V, A (`  padded text  `), Z, Z (Trim formatting). Release. Press End to see where the text ends.\
+  **Expected:** `padded text` is pasted without the spaces. Then Hold Ctrl, V, Z, Z (back to no format line), X, release.
+- [x] **5.** **Regex replace.** Hold Ctrl, V, then V or C until `a-b` is shown. Z (Common Formats). Release.\
+  **Expected:** The "Common Formats - Clipjump Rust" window opens in front of Notepad. None is selected, the text box shows `a-b`, and Search for and Replace with are greyed out.
+- [x] **6.** Choose Regex replace. Type `-` in Search for and `_` in Replace with. Press Paste.\
+  **Expected:** The fields become available; the text box shows `a_b` as you type. Paste closes the window, Notepad is in front again and `a_b` is pasted.
+- [x] **7.** Hold Ctrl, V (still `a-b`, format still Common Formats), release.\
+  **Expected:** The window remembers Regex replace, `-` and `_`. Then:
+  - Add `(` to Search for: the line under the list says "The search text is not a valid regular expression: …" and the text box shows `a-b`. Remove the `(`.
+  - Press "Apply, then choose another": None is selected and the text box keeps `a_b`. Choose Numbered list: `1. a_b`. Paste: `1. a_b` and a line break are pasted.
+  - Hold Ctrl, V, release again, then Cancel: nothing is pasted.
+  - Hold Ctrl, V, Z, Z, Z (no format line), X, release.
+- [x] **8.** In Word, type a word, make it bold and copy it. Hold Ctrl, V (the bold word), Z (Common Formats), release. Choose None and press Paste. Then do it again, choose UPPERCASE and Paste.\
+  **Expected:** With None and the text unedited, the word is pasted bold. With UPPERCASE it is pasted in capitals, not bold (a formatted paste is plain text). Then Hold Ctrl, V, Z, Z, Z (no format line), X, release.
+- [ ] **9.** Snip a screenshot (Win+Shift+S). Hold Ctrl, V (the image), Z, Z. Release into Paint or Word.\
+  **Expected:** The preview shows the picture, "Format: Trim formatting" and "Paste formats change text only: this clip is pasted as it is." The image is pasted. Then Hold Ctrl, V, Z, Z (no format line), X, release.
+- [x] **10.** **Fix.** Hold Ctrl, V, then V until `first line. SECOND line` is shown; note its number k. Space. X, release. Copy a new line `fourth` in Notepad. Hold Ctrl, V, and V through the clips. X, release.\
+  **Expected:** Space adds "Fixed" to the dim line. After copying `fourth`, the fixed clip is still clip k; the clips that were newer than it moved one place older around it. In a command prompt, `clipjump-rs.exe --data %TEMP%\cjrs-m5 --list` shows `[fixed]` on that row.
+- [x] **11.** **Move to the top.** Hold Ctrl, V, then V until the oldest clip is shown. Q. Then V through the clips. X, release.\
+  **Expected:** After Q the header says "Clip 1 of n" with the same clip. The fixed clip is still clip k.
+- [x] **12.** Hold Ctrl, V, V until the fixed clip is shown. Space. X, release.\
+  **Expected:** "Fixed" disappears from the dim line.
+- [x] **13.** **To the clipboard.** Hold Ctrl, V, V (clip 2). S. Then tap Ctrl+V quickly.\
+  **Expected:** Paste mode closes at S, with a note "{Default} Clip 2 is on the clipboard". The quick Ctrl+V pastes clip 2. The number of clips doesn't change.
+- [x] **14.** **Multi-paste.** Hold Ctrl, V, A. Enter. V. Enter. Release.\
+  **Expected:** The first Enter pastes clip 1 and paste mode stays open with "Pasted. Enter pastes again; releasing Ctrl closes paste mode." The second Enter pastes clip 2 straight after it. Release closes the preview without pasting again. Ctrl isn't stuck: typing a letter afterwards types the letter.
+- [x] **15.** Hold Ctrl, V, A, Z (Common Formats). Enter. Z, Z, Z (no format line). X, release.\
+  **Expected:** Before Enter, the preview says "Enter pastes it as it is; Common Formats opens only when you release Ctrl." Enter pastes clip 1 unchanged and no window opens.
+- [x] **16.** **Tags.** Hold Ctrl, V, A. T.\
+  **Expected:** Paste mode closes and the "Tags - Clipjump Rust" window opens in front, asking "{Default} Clip 1: tags, separated by spaces:".
+- [x] **17.** Click into Notepad, leaving the Tags window open. Hold Ctrl, V, T.\
+  **Expected:** A note "Close the open Clipjump Rust window first." Paste mode is closed.
+- [x] **18.** In the Tags window, type `  work   notes ` and press OK. Hold Ctrl, V, A. X, release. Run `--list` as in step 10.\
+  **Expected:** A note "Tags saved"; Notepad is in front again. The dim line says "Tags: work notes"; `--list` shows `tags: work notes`. T again, clear the field, OK: "Tags removed".
+- [x] **19.** **Export.** Hold Ctrl, V, A. E. Then the same with the image from step 9.\
+  **Expected:** A note "{Default} Clip 1 exported to" and the path `Documents\Clipjump Rust export 1.txt`, which holds the clip's text in UTF-8. The image gives `Clipjump Rust export 2.png`, which opens in Photos. An existing file is never overwritten.
+- [x] **20.** **Help.** Hold Ctrl, V. F1. F1 again. X, release.\
+  **Expected:** F1 shows "Paste mode keys, with Ctrl held" and the list of keys; F1 again shows the clip again.
+- [x] **21.** **Default format.** Settings: Paste format = Sentence case, tick "Go back to this format after each paste", OK. Hold Ctrl, V, A. Release. Hold Ctrl, V, A, Z (no format line). Release. Hold Ctrl, V.\
+  **Expected:** The file says `default_format = "sentence_case"` and `revert_format = true`. The first paste mode starts with "Format: Sentence case" and pastes in sentence case. The second pastes unchanged. The third starts on Sentence case again. Set Paste format back to None (as copied) and untick the box.
+- [x] **22.** In the settings file (Edit settings file), set `cycle_formats = ["uppercase", "numbered_list"]` and `default_format = "lowercase"`, and save. Hold Ctrl, V, then tap Z four times. X, release.\
+  **Expected:** "Settings reloaded". Paste mode starts on lowercase; Z goes to no format, UPPERCASE, Numbered list, then lowercase (a default that isn't in the list is added at the end of it).
+- [x] **23.** Set `default_format = "regex_replace"` and save. Then `cycle_formats = ["none"]`. Then `trigger = "Ctrl+Z"`. Put back the defaults (`"none"`, `["common", "trim_formatting", "sentence_case"]`, `"Ctrl+V"`) at the end.\
+  **Expected:** Each one gives a note naming its line, and the previous settings stay: `default_format can't be "regex_replace": it needs a search text, so it is only in Common Formats`, then `cycle_formats can't list "none": it is always first`, then `trigger can't be Ctrl+Z: Z is a paste-mode key`.
+- [x] **24.** Exit.\
+  **Expected:** The log has `settings:` lines with the format settings, and no clip text, tag text or search text.

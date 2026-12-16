@@ -16,6 +16,7 @@ use std::time::SystemTime;
 
 use toml_edit::{Array, Document, DocumentMut, Item, Table, Value};
 
+use crate::formats::{self, Format};
 use crate::hotkey::Trigger;
 use crate::pastemode;
 
@@ -60,6 +61,12 @@ pub struct Settings {
     /// Screen position of the preview with `Anchor::Fixed`, in pixels.
     pub preview_x: i32,
     pub preview_y: i32,
+    /// The paste format paste mode starts with; None = as copied.
+    pub default_format: Option<Format>,
+    /// Back to `default_format` after each paste.
+    pub revert_format: bool,
+    /// The formats Z steps through, after "none".
+    pub cycle_formats: Vec<Format>,
     // [startup]
     pub run_at_login: bool,
 }
@@ -80,6 +87,10 @@ impl Default for Settings {
             preview_anchor: Anchor::Mouse,
             preview_x: 0,
             preview_y: 0,
+            default_format: None,
+            revert_format: false,
+            // The original's format plugins, in its order.
+            cycle_formats: vec![Format::Common, Format::TrimFormatting, Format::SentenceCase],
             run_at_login: false,
         }
     }
@@ -112,7 +123,8 @@ ignore_apps = ["Clipjump.exe", "Clipjump_x64.exe"]
 
 [paste_mode]
 # Hold Ctrl and tap this key to open paste mode: "Ctrl+" and a letter, a
-# digit, F1 to F24 or Insert. C, X, A and 1-9 are paste-mode keys.
+# digit, F1 to F24 or Insert. C, X, A, Z, Q, S, E, T, F1 and 1-9 are
+# paste-mode keys.
 trigger = "Ctrl+V"
 # Start on the clip pasted last, until something new is copied.
 preserve_position = true
@@ -124,6 +136,17 @@ preview_delay_ms = 0
 preview_anchor = "mouse"
 preview_x = 0
 preview_y = 0
+# The paste format to start with: "none" (paste as copied) or one of the
+# names below. Z changes it in paste mode.
+default_format = "none"
+# Go back to the default format after each paste.
+revert_format = false
+# The formats Z steps through in paste mode, after "none". The names:
+# "common" (Common Formats: choose any format when you paste, Regex replace
+# too), "trim_formatting", "trim_whitespace", "sentence_case", "lowercase",
+# "uppercase", "numbered_list", "html_list", "bbcode_list", "dehtml",
+# "unhtml".
+cycle_formats = ["common", "trim_formatting", "sentence_case"]
 
 [startup]
 # Start Clipjump Rust when you log on to Windows.
@@ -253,6 +276,37 @@ const FIELDS: &[Field] = &[
         write: |s| Value::from(s.preview_y as i64),
     },
     Field {
+        section: "paste_mode",
+        key: "default_format",
+        read: |s, i| format_name(string(i)?).map(|v| s.default_format = v),
+        write: |s| Value::from(s.default_format.map_or(formats::NONE_ID, Format::id)),
+    },
+    Field {
+        section: "paste_mode",
+        key: "revert_format",
+        read: |s, i| boolean(i).map(|v| s.revert_format = v),
+        write: |s| Value::from(s.revert_format),
+    },
+    Field {
+        section: "paste_mode",
+        key: "cycle_formats",
+        read: |s, i| {
+            let bad = || "must be a list of format names in quotes, such as [\"common\", \"uppercase\"]".to_string();
+            let list = i.as_array().ok_or_else(bad)?;
+            let mut out = Vec::new();
+            for v in list.iter() {
+                let f = format_name(v.as_str().ok_or_else(bad)?)?.ok_or("can't list \"none\": it is always first")?;
+                if out.contains(&f) {
+                    return Err(format!("lists \"{}\" twice", f.id()));
+                }
+                out.push(f);
+            }
+            s.cycle_formats = out;
+            Ok(())
+        },
+        write: |s| Value::Array(s.cycle_formats.iter().map(|f| f.id()).collect::<Array>()),
+    },
+    Field {
         section: "startup",
         key: "run_at_login",
         read: |s, i| boolean(i).map(|v| s.run_at_login = v),
@@ -276,6 +330,19 @@ fn string_list(i: &Item) -> Result<Vec<String>, String> {
     let bad = || "must be a list of names in quotes, such as [\"KeePass.exe\"]".to_string();
     let a = i.as_array().ok_or_else(bad)?;
     a.iter().map(|v| v.as_str().map(|s| s.trim().to_string()).ok_or_else(bad)).collect()
+}
+
+/// A format for `default_format` or `cycle_formats`: "none" (Ok(None)) or a
+/// format that needs no search text.
+fn format_name(name: &str) -> Result<Option<Format>, String> {
+    if name.trim().eq_ignore_ascii_case(formats::NONE_ID) {
+        return Ok(None);
+    }
+    match Format::from_id(name) {
+        Some(f) if f.cyclable() => Ok(Some(f)),
+        Some(f) => Err(format!("can't be \"{}\": it needs a search text, so it is only in Common Formats", f.id())),
+        None => Err(format!("has an unknown format {name:?}; the names are listed above it in the default file")),
+    }
 }
 
 /// A program name for `ignore_apps`: an exe file name without a folder.
@@ -476,6 +543,9 @@ preview_delay_ms = 250
 preview_anchor = "Fixed"
 preview_x = -1900
 preview_y = 40
+default_format = "Sentence_Case"
+revert_format = true
+cycle_formats = ["uppercase", "common"]
 [startup]
 run_at_login = true
 "#;
@@ -496,9 +566,15 @@ run_at_login = true
                 preview_anchor: Anchor::Fixed,
                 preview_x: -1900,
                 preview_y: 40,
+                default_format: Some(Format::SentenceCase),
+                revert_format: true,
+                cycle_formats: vec![Format::Uppercase, Format::Common],
                 run_at_login: true,
             }
         );
+        // An empty cycle and no default are allowed.
+        let l = load("[paste_mode]\ncycle_formats = []\ndefault_format = \"NONE\"\n");
+        assert_eq!((l.errors.len(), l.settings.cycle_formats.len(), l.settings.default_format), (0, 0, None));
     }
 
     #[test]
@@ -531,8 +607,18 @@ run_at_login = true
         assert!(err("[paste_mode]\ntrigger = \"Shift+V\"").contains("must be Ctrl and one key"));
         assert!(err("[paste_mode]\ntrigger = \"Ctrl+5\"").contains("paste-mode key"));
         assert!(err("[paste_mode]\ntrigger = \"Ctrl+C\"").contains("paste-mode key"));
+        // The paste-mode keys added in M5.
+        for k in ["Z", "Q", "S", "E", "T", "F1"] {
+            assert!(err(&format!("[paste_mode]\ntrigger = \"Ctrl+{k}\"")).contains("paste-mode key"), "{k}");
+        }
         assert!(err("[paste_mode]\npreview_anchor = \"top\"").contains("\"mouse\""));
         assert!(err("[paste_mode]\npreview_delay_ms = 6000").contains("0 to 5000"));
+        assert!(err("[paste_mode]\ndefault_format = \"bold\"").contains("unknown format \"bold\""));
+        assert!(err("[paste_mode]\ndefault_format = \"regex_replace\"").contains("only in Common Formats"));
+        assert!(err("[paste_mode]\ncycle_formats = \"common\"").contains("list of format names"));
+        assert!(err("[paste_mode]\ncycle_formats = [\"none\"]").contains("always first"));
+        assert!(err("[paste_mode]\ncycle_formats = [\"common\", \"Common\"]").contains("twice"));
+        assert!(err("[paste_mode]\ncycle_formats = [\"regex_replace\"]").contains("only in Common Formats"));
         assert!(err("capture = 5").contains("must be a section"));
         // Inline tables are tables too.
         assert_eq!(load("capture = { max_clips = 3 }").settings.max_clips, 3);

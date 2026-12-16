@@ -4,6 +4,27 @@ All notable changes to Clipjump Rust are listed here, newest first. The format f
 
 ## [Unreleased]
 
+### M5: paste formats and the rest of paste mode
+
+#### Added
+- **Paste formats.** In paste mode, Z changes the format the clip is pasted in, and the preview shows the result. By default Z steps through Common Formats, Trim formatting and Sentence case, then back to none. The format lasts until you change it.
+  - **Common Formats** opens a window when you release Ctrl. Choose any format and see the result; edit the text before pasting; "Apply, then choose another" chains formats. Choosing None for unedited text pastes the clip with its formatting. The window remembers the format and the search text until Clipjump Rust exits.
+  - The formats: Trim formatting, Trim white space, Sentence case, lowercase, UPPERCASE, Numbered list, HTML list, BBCode list, DeHTML, UnHTML and Regex replace (in Common Formats only).
+  - Formats change text clips only, and a formatted paste is plain text. An image, a file list or the "Clipboard" entry is pasted unchanged, with a note in the preview.
+- **Space** fixes the clip at its position: new copies and moved clips go around it. Fixed clips are never deleted by `max_clips`.
+- **Q** moves the clip to the top (the first place that isn't fixed).
+- **T** opens a window to tag the clip. The preview shows a clip's tags.
+- **S** puts the clip on the clipboard without pasting it.
+- **E** exports the clip to `Documents\Clipjump Rust export N.txt`, or `.png` for an image. A file list is exported as its paths.
+- **Enter** pastes the clip and keeps paste mode open, to paste several clips in a row.
+- **F1** shows the paste-mode keys.
+- **Settings:** `default_format` (the format paste mode starts with), `revert_format` (go back to it after each paste) and `cycle_formats` (the formats Z steps through). The Settings dialog has the first two.
+- `--list` shows which clips are fixed, and their tags.
+
+#### Changed
+- Ctrl+Z, Ctrl+Q, Ctrl+S, Ctrl+E, Ctrl+T and Ctrl+F1 can no longer be the trigger, because Z, Q, S, E, T and F1 are now paste-mode keys. A settings file with one of them gives a note naming the line.
+- The duplicate check compares a copy with the newest clip that isn't fixed.
+
 ## [0.1.0] - 2026-12-15
 
 The first version: Clipjump Rust records what you copy and pastes it back through paste mode, with settings and a tray menu. Built in milestones M0–M4, listed below.

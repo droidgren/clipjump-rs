@@ -1,7 +1,8 @@
 //! Paste mode (PLAN.md §1.2, §5.5): a pure state machine, no Win32.
 //!
 //! The keyboard hook turns key presses into calls here; the app renders the
-//! returned `View` and carries out the `Outcome` when Ctrl is released.
+//! returned `View`, carries out each key's `Effect` at once, and the `Outcome`
+//! when Ctrl is released.
 //!
 //! **Entries.** The clips of the channel, newest first. When the clipboard
 //! holds something that isn't a recorded clip (a password from a password
@@ -9,6 +10,12 @@
 //! entry, `Live`, comes first. Releasing Ctrl on it sends a plain Ctrl+V, so a
 //! quick Ctrl+V tap always pastes what is really on the clipboard. The original
 //! records every copy, so it never needs this.
+//!
+//! **Paste format.** The format chosen with Z lasts across paste modes, as in
+//! the original, unless `revert` sets it back to the default after each paste
+//! mode.
+
+use crate::formats::Format;
 
 /// A key pressed while paste mode is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,9 +32,28 @@ pub enum Key {
     Digit(u8),
     /// `-`: flip the direction of the number keys.
     ToggleDirection,
+    /// Z: the next paste format.
+    NextFormat,
+    /// Space: fix or unfix the clip at its position.
+    Fix,
+    /// Q: move the clip to the front.
+    MoveFirst,
+    /// S: put the clip on the clipboard and close.
+    ToSystem,
+    /// E: export the clip to a file and close.
+    Export,
+    /// T: close and ask for the clip's tags.
+    Tag,
+    /// Enter: paste now and stay open (multi-paste).
+    MultiPaste,
+    /// F1: show or hide the list of keys.
+    Help,
 }
 
 pub const VK_V: u32 = 0x56;
+const VK_RETURN: u32 = 0x0D;
+const VK_SPACE: u32 = 0x20;
+const VK_F1: u32 = 0x70;
 const VK_SUBTRACT: u32 = 0x6D;
 const VK_OEM_MINUS: u32 = 0xBD;
 const VK_NUMPAD1: u32 = 0x61;
@@ -45,6 +71,14 @@ pub fn key_for_vk(vk: u32, trigger: u32) -> Option<Key> {
         0x31..=0x39 => Some(Key::Digit((vk - 0x30) as u8)),
         VK_NUMPAD1..=VK_NUMPAD9 => Some(Key::Digit((vk - VK_NUMPAD1 + 1) as u8)),
         VK_OEM_MINUS | VK_SUBTRACT => Some(Key::ToggleDirection),
+        0x5A => Some(Key::NextFormat), // Z
+        VK_SPACE => Some(Key::Fix),    // Space
+        0x51 => Some(Key::MoveFirst),  // Q
+        0x53 => Some(Key::ToSystem),   // S
+        0x45 => Some(Key::Export),     // E
+        0x54 => Some(Key::Tag),        // T
+        VK_RETURN => Some(Key::MultiPaste),
+        VK_F1 => Some(Key::Help),
         _ => None,
     }
 }
@@ -77,6 +111,12 @@ pub struct View {
     pub backwards: bool,
     /// X can switch to Delete here.
     pub can_delete: bool,
+    /// The paste format; None = as copied.
+    pub format: Option<Format>,
+    /// F1: show the keys instead of the clip.
+    pub help: bool,
+    /// Enter has pasted in this paste mode: releasing Ctrl just closes it.
+    pub multi: bool,
 }
 
 /// What to do once Ctrl is released.
@@ -86,15 +126,44 @@ pub enum Outcome {
     Nothing,
     /// Send Ctrl+V without touching the clipboard.
     PasteLive,
-    /// Put clip `index` on the clipboard and paste it; with `pop`, delete it afterwards.
+    /// Put clip `index` on the clipboard in `format` and paste it; with
+    /// `pop`, delete it afterwards.
     Paste {
         index: usize,
         pop: bool,
+        format: Option<Format>,
     },
     Delete {
         index: usize,
     },
     Cancelled,
+    /// Closed after a multi-paste: nothing more to do.
+    Closed,
+}
+
+/// What a key does besides changing the view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    None,
+    /// Space: fix or unfix clip `index`.
+    ToggleFixed(usize),
+    /// Q: move clip `index` to the front; the app reorders the clips (fixed
+    /// ones keep their places) and calls `select` with its new index.
+    MoveToFirst(usize),
+    /// Enter: paste now (`Outcome::Paste` or `PasteLive`); paste mode stays open.
+    Paste(Outcome),
+    /// S, E, T: paste mode has closed; act on clip `index`.
+    ToSystem(usize),
+    Export(usize),
+    Tag(usize),
+}
+
+/// The result of a key: the new view (None once paste mode has closed) and
+/// what to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Step {
+    pub view: Option<View>,
+    pub effect: Effect,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -105,6 +174,8 @@ struct Session {
     pos: usize,
     action: Action,
     backwards: bool,
+    help: bool,
+    multi: bool,
 }
 
 impl Session {
@@ -122,21 +193,17 @@ impl Session {
         }
     }
 
+    fn clip(&self) -> Option<usize> {
+        match self.entry() {
+            Some(Entry::Clip(i)) => Some(i),
+            _ => None,
+        }
+    }
+
     fn step(&mut self, delta: isize) {
         let n = self.count() as isize;
         if n > 0 {
             self.pos = (self.pos as isize + delta).rem_euclid(n) as usize;
-        }
-    }
-
-    fn view(&self) -> View {
-        let entry = self.entry();
-        View {
-            entry,
-            clips: self.clips,
-            action: self.action,
-            backwards: self.backwards,
-            can_delete: matches!(entry, Some(Entry::Clip(_))),
         }
     }
 }
@@ -147,12 +214,26 @@ pub struct PasteMode {
     preserve: bool,
     /// Where the next paste mode starts (clip index), if `preserve`.
     saved: usize,
+    /// The paste format now, the one to go back to, and those Z steps through.
+    format: Option<Format>,
+    default_format: Option<Format>,
+    cycle: Vec<Format>,
+    /// Back to the default format after each paste mode.
+    revert: bool,
     session: Option<Session>,
 }
 
 impl PasteMode {
     pub fn new(preserve: bool) -> PasteMode {
-        PasteMode { preserve, saved: 0, session: None }
+        PasteMode {
+            preserve,
+            saved: 0,
+            format: None,
+            default_format: None,
+            cycle: Vec::new(),
+            revert: false,
+            session: None,
+        }
     }
 
     /// Changes PreserveClipPos (settings reloaded). Turning it off forgets the
@@ -164,8 +245,38 @@ impl PasteMode {
         }
     }
 
+    /// The format settings. A new default takes effect at once.
+    pub fn set_formats(&mut self, default: Option<Format>, cycle: Vec<Format>, revert: bool) {
+        if default != self.default_format {
+            self.format = default;
+        }
+        self.default_format = default;
+        self.cycle = cycle;
+        self.revert = revert;
+    }
+
+    /// The paste format now.
+    #[cfg(test)]
+    pub fn format(&self) -> Option<Format> {
+        self.format
+    }
+
     pub fn is_active(&self) -> bool {
         self.session.is_some()
+    }
+
+    fn view(&self, s: &Session) -> View {
+        let entry = s.entry();
+        View {
+            entry,
+            clips: s.clips,
+            action: s.action,
+            backwards: s.backwards,
+            can_delete: matches!(entry, Some(Entry::Clip(_))),
+            format: self.format,
+            help: s.help,
+            multi: s.multi,
+        }
     }
 
     /// Opens paste mode over `clips` clips. `live`: the clipboard holds
@@ -178,19 +289,48 @@ impl PasteMode {
         } else {
             0
         };
-        let s = Session { clips, live, pos, action: Action::Paste, backwards: false };
+        let s = Session { clips, live, pos, action: Action::Paste, backwards: false, help: false, multi: false };
         self.session = Some(s);
-        s.view()
+        self.view(&s)
     }
 
-    /// Handles a key; returns the new view, or None if paste mode isn't open.
-    pub fn key(&mut self, key: Key) -> Option<View> {
-        let s = self.session.as_mut()?;
+    /// The format after `self.format` in the Z cycle: none, the cycle's
+    /// formats, then the default if the cycle doesn't have it.
+    fn next_format(&self) -> Option<Format> {
+        let mut seq: Vec<Option<Format>> = vec![None];
+        seq.extend(self.cycle.iter().map(|&f| Some(f)));
+        if !seq.contains(&self.default_format) {
+            seq.push(self.default_format);
+        }
+        let at = seq.iter().position(|&f| f == self.format).map_or(0, |i| i + 1);
+        seq[at % seq.len()]
+    }
+
+    /// Paste mode closed: the start position for next time, and the format.
+    fn finish(&mut self, clip: Option<usize>) {
+        if self.preserve
+            && let Some(i) = clip
+        {
+            self.saved = i;
+        }
+        if self.revert {
+            self.format = self.default_format;
+        }
+    }
+
+    /// Handles a key; None if paste mode isn't open.
+    pub fn key(&mut self, key: Key) -> Option<Step> {
+        let mut s = self.session?;
+        let mut effect = Effect::None;
+        let mut close = false;
+        if key != Key::Help {
+            s.help = false;
+        }
         match (s.action, key) {
             (_, Key::Cycle) => {
                 s.action = match s.action {
                     Action::Paste | Action::Delete => Action::Cancel,
-                    Action::Cancel if matches!(s.entry(), Some(Entry::Clip(_))) => Action::Delete,
+                    Action::Cancel if s.clip().is_some() => Action::Delete,
                     Action::Cancel => Action::Cancel,
                 };
             }
@@ -208,8 +348,59 @@ impl PasteMode {
                 s.step(if s.backwards { -d } else { d });
             }
             (Action::Paste, Key::ToggleDirection) => s.backwards = !s.backwards,
+            (Action::Paste, Key::NextFormat) => self.format = self.next_format(),
+            (Action::Paste, Key::Help) => s.help = !s.help,
+            (Action::Paste, Key::Fix) => {
+                if let Some(i) = s.clip() {
+                    effect = Effect::ToggleFixed(i);
+                }
+            }
+            (Action::Paste, Key::MoveFirst) => {
+                if let Some(i) = s.clip() {
+                    effect = Effect::MoveToFirst(i);
+                }
+            }
+            (Action::Paste, Key::ToSystem | Key::Export | Key::Tag) => {
+                if let Some(i) = s.clip() {
+                    effect = match key {
+                        Key::ToSystem => Effect::ToSystem(i),
+                        Key::Export => Effect::Export(i),
+                        _ => Effect::Tag(i),
+                    };
+                    close = true;
+                }
+            }
+            (Action::Paste, Key::MultiPaste) => {
+                let outcome = match s.entry() {
+                    Some(Entry::Live) => Some(Outcome::PasteLive),
+                    Some(Entry::Clip(index)) => Some(Outcome::Paste { index, pop: false, format: self.format }),
+                    None => None,
+                };
+                if let Some(o) = outcome {
+                    effect = Effect::Paste(o);
+                    s.multi = true;
+                    // As after any paste: the start position and the format.
+                    self.finish(s.clip());
+                }
+            }
         }
-        Some(s.view())
+        if close {
+            self.session = None;
+            self.finish(s.clip());
+            return Some(Step { view: None, effect });
+        }
+        self.session = Some(s);
+        Some(Step { view: Some(self.view(&s)), effect })
+    }
+
+    /// Shows clip `index` (after the app moved it with Q).
+    pub fn select(&mut self, index: usize) -> Option<View> {
+        let mut s = self.session?;
+        if index < s.clips {
+            s.pos = index + s.live as usize;
+        }
+        self.session = Some(s);
+        Some(self.view(&s))
     }
 
     /// Ctrl was released: closes paste mode and says what to do. `shift`: Shift
@@ -219,8 +410,9 @@ impl PasteMode {
         let outcome = match (s.action, s.entry()) {
             (Action::Cancel, _) => Outcome::Cancelled,
             (_, None) => Outcome::Nothing,
+            (Action::Paste, _) if s.multi => Outcome::Closed,
             (Action::Paste, Some(Entry::Live)) => Outcome::PasteLive,
-            (Action::Paste, Some(Entry::Clip(index))) => Outcome::Paste { index, pop: shift },
+            (Action::Paste, Some(Entry::Clip(index))) => Outcome::Paste { index, pop: shift, format: self.format },
             (Action::Delete, Some(Entry::Clip(index))) => Outcome::Delete { index },
             // Cycle never selects Delete on Live.
             (Action::Delete, Some(Entry::Live)) => Outcome::Cancelled,
@@ -234,13 +426,18 @@ impl PasteMode {
                 _ => {}
             }
         }
+        self.finish(None);
         outcome
     }
 
     /// Closes paste mode without doing anything (Ctrl release missed, session
     /// locked). Returns whether it was open.
     pub fn abort(&mut self) -> bool {
-        self.session.take().is_some()
+        let open = self.session.take().is_some();
+        if open {
+            self.finish(None);
+        }
+        open
     }
 
     /// A new clip was recorded: the next paste mode starts at the newest clip.
@@ -253,6 +450,14 @@ impl PasteMode {
 mod tests {
     use super::*;
     use Key::*;
+
+    fn paste(index: usize) -> Outcome {
+        Outcome::Paste { index, pop: false, format: None }
+    }
+
+    fn pop(index: usize) -> Outcome {
+        Outcome::Paste { index, pop: true, format: None }
+    }
 
     /// Runs a session: `start(clips, live)`, the keys, then release.
     fn run(pm: &mut PasteMode, clips: usize, live: bool, keys: &[Key], shift: bool) -> Outcome {
@@ -269,19 +474,19 @@ mod tests {
 
     #[test]
     fn tap_pastes_the_newest() {
-        assert_eq!(run(&mut fresh(), 5, false, &[], false), Outcome::Paste { index: 0, pop: false });
+        assert_eq!(run(&mut fresh(), 5, false, &[], false), paste(0));
     }
 
     #[test]
     fn trigger_v_v_pastes_the_third_newest() {
-        assert_eq!(run(&mut fresh(), 5, false, &[Next, Next], false), Outcome::Paste { index: 2, pop: false });
+        assert_eq!(run(&mut fresh(), 5, false, &[Next, Next], false), paste(2));
     }
 
     #[test]
     fn wraps_at_both_ends() {
-        assert_eq!(run(&mut fresh(), 3, false, &[Next, Next, Next], false), Outcome::Paste { index: 0, pop: false });
-        assert_eq!(run(&mut fresh(), 3, false, &[Prev], false), Outcome::Paste { index: 2, pop: false });
-        assert_eq!(run(&mut fresh(), 1, false, &[Next, Prev, Next], false), Outcome::Paste { index: 0, pop: false });
+        assert_eq!(run(&mut fresh(), 3, false, &[Next, Next, Next], false), paste(0));
+        assert_eq!(run(&mut fresh(), 3, false, &[Prev], false), paste(2));
+        assert_eq!(run(&mut fresh(), 1, false, &[Next, Prev, Next], false), paste(0));
     }
 
     #[test]
@@ -299,35 +504,32 @@ mod tests {
         let mut pm = fresh();
         pm.start(5, false);
         pm.key(Cycle);
-        for k in [Next, Next, Prev, Newest, Digit(3), ToggleDirection] {
-            pm.key(k);
+        for k in [Next, Next, Prev, Newest, Digit(3), ToggleDirection, NextFormat, Fix, MoveFirst, ToSystem, Help] {
+            assert_eq!(pm.key(k).unwrap().effect, Effect::None);
         }
-        let v = pm.key(Cycle).unwrap();
-        assert_eq!((v.entry, v.action, v.backwards), (Some(Entry::Clip(0)), Action::Delete, false));
+        let v = pm.key(Cycle).unwrap().view.unwrap();
+        assert_eq!(
+            (v.entry, v.action, v.backwards, v.format, v.help),
+            (Some(Entry::Clip(0)), Action::Delete, false, None, false)
+        );
         assert_eq!(pm.release(false), Outcome::Delete { index: 0 });
     }
 
     #[test]
     fn shift_pops() {
-        assert_eq!(run(&mut fresh(), 4, false, &[Next], true), Outcome::Paste { index: 1, pop: true });
+        assert_eq!(run(&mut fresh(), 4, false, &[Next], true), pop(1));
     }
 
     #[test]
     fn newest_and_digits() {
         let mut pm = PasteMode::new(false);
-        assert_eq!(run(&mut pm, 20, false, &[Digit(5)], false), Outcome::Paste { index: 5, pop: false });
-        assert_eq!(run(&mut pm, 20, false, &[Digit(5), Digit(9)], false), Outcome::Paste { index: 14, pop: false });
-        assert_eq!(run(&mut pm, 20, false, &[Next, Next, Newest], false), Outcome::Paste { index: 0, pop: false });
+        assert_eq!(run(&mut pm, 20, false, &[Digit(5)], false), paste(5));
+        assert_eq!(run(&mut pm, 20, false, &[Digit(5), Digit(9)], false), paste(14));
+        assert_eq!(run(&mut pm, 20, false, &[Next, Next, Newest], false), paste(0));
         // `-` flips the direction; jumps wrap.
-        assert_eq!(
-            run(&mut pm, 20, false, &[ToggleDirection, Digit(3)], false),
-            Outcome::Paste { index: 17, pop: false }
-        );
-        assert_eq!(
-            run(&mut pm, 20, false, &[ToggleDirection, ToggleDirection, Digit(3)], false),
-            Outcome::Paste { index: 3, pop: false }
-        );
-        assert_eq!(run(&mut pm, 4, false, &[Digit(9)], false), Outcome::Paste { index: 1, pop: false });
+        assert_eq!(run(&mut pm, 20, false, &[ToggleDirection, Digit(3)], false), paste(17));
+        assert_eq!(run(&mut pm, 20, false, &[ToggleDirection, ToggleDirection, Digit(3)], false), paste(3));
+        assert_eq!(run(&mut pm, 4, false, &[Digit(9)], false), paste(1));
         // The direction doesn't carry over to the next session.
         let v = pm.start(20, false);
         assert!(!v.backwards);
@@ -339,8 +541,9 @@ mod tests {
         let v = pm.start(0, false);
         assert_eq!(v.entry, None);
         assert!(!v.can_delete);
-        for k in [Next, Prev, Newest, Digit(4)] {
-            assert_eq!(pm.key(k).unwrap().entry, None);
+        for k in [Next, Prev, Newest, Digit(4), Fix, MoveFirst, ToSystem, Export, Tag, MultiPaste] {
+            let step = pm.key(k).unwrap();
+            assert_eq!((step.view.unwrap().entry, step.effect), (None, Effect::None), "{k:?}");
         }
         assert_eq!(pm.release(false), Outcome::Nothing);
         assert_eq!(run(&mut pm, 0, false, &[Cycle, Cycle], false), Outcome::Cancelled);
@@ -353,23 +556,30 @@ mod tests {
         assert_eq!((v.entry, v.can_delete), (Some(Entry::Live), false));
         assert_eq!(pm.release(true), Outcome::PasteLive);
         // V moves to the newest clip; wrapping comes back to Live.
-        assert_eq!(run(&mut pm, 3, true, &[Next], false), Outcome::Paste { index: 0, pop: false });
+        assert_eq!(run(&mut pm, 3, true, &[Next], false), paste(0));
         assert_eq!(run(&mut pm, 3, true, &[Next, Next, Next, Next], false), Outcome::PasteLive);
-        assert_eq!(run(&mut pm, 3, true, &[Prev], false), Outcome::Paste { index: 2, pop: false });
-        assert_eq!(run(&mut pm, 3, true, &[Newest], false), Outcome::Paste { index: 0, pop: false });
+        assert_eq!(run(&mut pm, 3, true, &[Prev], false), paste(2));
+        assert_eq!(run(&mut pm, 3, true, &[Newest], false), paste(0));
         // Live can't be deleted: X keeps Cancel.
         assert_eq!(run(&mut pm, 3, true, &[Cycle, Cycle], false), Outcome::Cancelled);
         // An empty channel with something unrecorded on the clipboard.
         assert_eq!(run(&mut pm, 0, true, &[Next, Newest], false), Outcome::PasteLive);
+        // The clip keys do nothing on Live.
+        pm.start(3, true);
+        for k in [Fix, MoveFirst, ToSystem, Export, Tag] {
+            assert_eq!(pm.key(k).unwrap().effect, Effect::None, "{k:?}");
+        }
+        assert!(pm.is_active());
+        pm.abort();
     }
 
     #[test]
     fn preserve_position_on() {
         let mut pm = fresh();
-        assert_eq!(run(&mut pm, 5, false, &[Next, Next], false), Outcome::Paste { index: 2, pop: false });
+        assert_eq!(run(&mut pm, 5, false, &[Next, Next], false), paste(2));
         // The next session starts on the pasted clip.
         assert_eq!(pm.start(5, false).entry, Some(Entry::Clip(2)));
-        assert_eq!(pm.release(false), Outcome::Paste { index: 2, pop: false });
+        assert_eq!(pm.release(false), paste(2));
         // Cancel keeps it.
         assert_eq!(run(&mut pm, 5, false, &[Next, Cycle], false), Outcome::Cancelled);
         assert_eq!(pm.start(5, false).entry, Some(Entry::Clip(2)));
@@ -387,7 +597,7 @@ mod tests {
     #[test]
     fn preserve_position_is_clamped_and_skipped_for_live() {
         let mut pm = fresh();
-        assert_eq!(run(&mut pm, 5, false, &[Prev], true), Outcome::Paste { index: 4, pop: true });
+        assert_eq!(run(&mut pm, 5, false, &[Prev], true), pop(4));
         // The popped clip is gone: start at the new oldest.
         assert_eq!(pm.start(4, false).entry, Some(Entry::Clip(3)));
         pm.abort();
@@ -401,7 +611,7 @@ mod tests {
     #[test]
     fn preserve_position_off() {
         let mut pm = PasteMode::new(false);
-        assert_eq!(run(&mut pm, 5, false, &[Next, Next], false), Outcome::Paste { index: 2, pop: false });
+        assert_eq!(run(&mut pm, 5, false, &[Next, Next], false), paste(2));
         assert_eq!(pm.start(5, false).entry, Some(Entry::Clip(0)));
     }
 
@@ -409,12 +619,144 @@ mod tests {
     fn keys_and_release_without_session() {
         let mut pm = fresh();
         assert_eq!(pm.key(Next), None);
+        assert_eq!(pm.select(0), None);
         assert_eq!(pm.release(false), Outcome::Nothing);
         assert!(!pm.abort());
         pm.start(1, false);
         assert!(pm.is_active());
         assert!(pm.abort());
         assert!(!pm.is_active());
+    }
+
+    /// The original's three formats, in its order.
+    fn with_formats(default: Option<Format>, revert: bool) -> PasteMode {
+        let mut pm = fresh();
+        pm.set_formats(default, vec![Format::Common, Format::TrimFormatting, Format::SentenceCase], revert);
+        pm
+    }
+
+    #[test]
+    fn z_cycles_formats_and_they_last() {
+        let mut pm = with_formats(None, false);
+        pm.start(3, false);
+        let f = |pm: &mut PasteMode| pm.key(NextFormat).unwrap().view.unwrap().format;
+        assert_eq!(f(&mut pm), Some(Format::Common));
+        assert_eq!(f(&mut pm), Some(Format::TrimFormatting));
+        assert_eq!(f(&mut pm), Some(Format::SentenceCase));
+        assert_eq!(f(&mut pm), None);
+        assert_eq!(f(&mut pm), Some(Format::Common));
+        assert_eq!(f(&mut pm), Some(Format::TrimFormatting));
+        assert_eq!(pm.release(false), Outcome::Paste { index: 0, pop: false, format: Some(Format::TrimFormatting) });
+        // Without revert, the format stays for the next paste mode.
+        assert_eq!(pm.start(3, false).format, Some(Format::TrimFormatting));
+        assert_eq!(pm.release(false), Outcome::Paste { index: 0, pop: false, format: Some(Format::TrimFormatting) });
+    }
+
+    #[test]
+    fn revert_goes_back_to_the_default() {
+        let mut pm = with_formats(Some(Format::Uppercase), true);
+        assert_eq!(pm.start(3, false).format, Some(Format::Uppercase));
+        // A default outside the cycle comes after it.
+        let seq: Vec<_> = (0..5).map(|_| pm.key(NextFormat).unwrap().view.unwrap().format).collect();
+        assert_eq!(
+            seq,
+            [
+                None,
+                Some(Format::Common),
+                Some(Format::TrimFormatting),
+                Some(Format::SentenceCase),
+                Some(Format::Uppercase)
+            ]
+        );
+        pm.key(NextFormat);
+        assert_eq!(pm.release(false), Outcome::Paste { index: 0, pop: false, format: None });
+        assert_eq!(pm.format(), Some(Format::Uppercase));
+        // Cancel, abort and the closing keys revert too.
+        pm.start(3, false);
+        pm.key(NextFormat);
+        pm.abort();
+        assert_eq!(pm.format(), Some(Format::Uppercase));
+        pm.start(3, false);
+        pm.key(NextFormat);
+        pm.key(ToSystem);
+        assert_eq!(pm.format(), Some(Format::Uppercase));
+        // A new default applies at once; the same default leaves Z's choice.
+        pm.set_formats(Some(Format::Uppercase), vec![], false);
+        pm.start(3, false);
+        pm.key(NextFormat);
+        pm.abort();
+        pm.set_formats(Some(Format::Uppercase), vec![], false);
+        assert_eq!(pm.format(), None);
+        pm.set_formats(Some(Format::Lowercase), vec![], false);
+        assert_eq!(pm.format(), Some(Format::Lowercase));
+    }
+
+    #[test]
+    fn space_and_q_report_the_clip() {
+        let mut pm = fresh();
+        pm.start(5, true);
+        pm.key(Next);
+        pm.key(Next);
+        let s = pm.key(Fix).unwrap();
+        assert_eq!((s.effect, s.view.unwrap().entry), (Effect::ToggleFixed(1), Some(Entry::Clip(1))));
+        assert_eq!(pm.key(MoveFirst).unwrap().effect, Effect::MoveToFirst(1));
+        // The app moved it to index 0 and selects it there.
+        assert_eq!(pm.select(0).unwrap().entry, Some(Entry::Clip(0)));
+        assert_eq!(pm.select(9).unwrap().entry, Some(Entry::Clip(0)));
+        assert_eq!(pm.release(false), paste(0));
+    }
+
+    #[test]
+    fn s_e_t_close_on_the_clip() {
+        for (k, e) in [(ToSystem, Effect::ToSystem(2)), (Export, Effect::Export(2)), (Tag, Effect::Tag(2))] {
+            let mut pm = fresh();
+            pm.start(5, false);
+            pm.key(Digit(2));
+            assert_eq!(pm.key(k).unwrap(), Step { view: None, effect: e });
+            assert!(!pm.is_active());
+            assert_eq!(pm.release(false), Outcome::Nothing);
+            // The next paste mode starts there.
+            assert_eq!(pm.start(5, false).entry, Some(Entry::Clip(2)));
+        }
+    }
+
+    #[test]
+    fn enter_pastes_and_stays_then_release_closes() {
+        let mut pm = with_formats(None, false);
+        pm.start(4, false);
+        pm.key(Next);
+        pm.key(NextFormat);
+        let s = pm.key(MultiPaste).unwrap();
+        assert_eq!(s.effect, Effect::Paste(Outcome::Paste { index: 1, pop: false, format: Some(Format::Common) }));
+        let v = s.view.unwrap();
+        assert!(v.multi && v.entry == Some(Entry::Clip(1)));
+        pm.key(Next);
+        assert_eq!(
+            pm.key(MultiPaste).unwrap().effect,
+            Effect::Paste(Outcome::Paste { index: 2, pop: false, format: Some(Format::Common) })
+        );
+        // Releasing Ctrl doesn't paste a third time, even with Shift.
+        assert_eq!(pm.release(true), Outcome::Closed);
+        assert_eq!(pm.start(4, false).entry, Some(Entry::Clip(2)));
+        // X after a multi-paste still cancels; on Live, Enter pastes it as is.
+        pm.key(MultiPaste);
+        pm.key(Cycle);
+        assert_eq!(pm.release(false), Outcome::Cancelled);
+        pm.start(4, true);
+        assert_eq!(pm.key(MultiPaste).unwrap().effect, Effect::Paste(Outcome::PasteLive));
+        assert_eq!(pm.release(false), Outcome::Closed);
+    }
+
+    #[test]
+    fn f1_shows_help_until_another_key() {
+        let mut pm = fresh();
+        pm.start(3, false);
+        assert!(pm.key(Help).unwrap().view.unwrap().help);
+        assert!(!pm.key(Help).unwrap().view.unwrap().help);
+        pm.key(Help);
+        let v = pm.key(Next).unwrap().view.unwrap();
+        assert!(!v.help && v.entry == Some(Entry::Clip(1)));
+        assert!(!pm.start(3, false).help);
     }
 
     #[test]
@@ -431,7 +773,16 @@ mod tests {
         assert_eq!(key_for_vk(0x60, VK_V), None); // numpad 0
         assert_eq!(key_for_vk(0xBD, VK_V), Some(ToggleDirection));
         assert_eq!(key_for_vk(0x6D, VK_V), Some(ToggleDirection));
-        assert_eq!(key_for_vk(b'S' as u32, VK_V), None);
+        assert_eq!(key_for_vk(b'Z' as u32, VK_V), Some(NextFormat));
+        assert_eq!(key_for_vk(0x20, VK_V), Some(Fix));
+        assert_eq!(key_for_vk(b'Q' as u32, VK_V), Some(MoveFirst));
+        assert_eq!(key_for_vk(b'S' as u32, VK_V), Some(ToSystem));
+        assert_eq!(key_for_vk(b'E' as u32, VK_V), Some(Export));
+        assert_eq!(key_for_vk(b'T' as u32, VK_V), Some(Tag));
+        assert_eq!(key_for_vk(0x0D, VK_V), Some(MultiPaste));
+        assert_eq!(key_for_vk(0x70, VK_V), Some(Help));
+        assert_eq!(key_for_vk(0x71, VK_V), None); // F2
+        assert_eq!(key_for_vk(b'H' as u32, VK_V), None); // edit: M8
         assert_eq!(key_for_vk(0xA2, VK_V), None); // Ctrl itself
         // Another trigger key: V is then just a letter.
         assert_eq!(key_for_vk(b'B' as u32, b'B' as u32), Some(Next));

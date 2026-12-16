@@ -24,6 +24,24 @@ pub const IDC_RUN_AT_LOGIN: i32 = 1012;
 pub const IDC_EDIT_FILE: i32 = 1013;
 pub const IDC_X_LABEL: i32 = 1014;
 pub const IDC_Y_LABEL: i32 = 1015;
+pub const IDC_DEFAULT_FORMAT: i32 = 1016;
+pub const IDC_REVERT_FORMAT: i32 = 1017;
+
+/// The Tags dialog.
+pub const IDD_TAGS: u16 = 102;
+pub const IDC_TAGS_PROMPT: i32 = 1101;
+pub const IDC_TAGS: i32 = 1102;
+
+/// The Common Formats dialog.
+pub const IDD_FORMATS: u16 = 103;
+pub const IDC_FMT_LIST: i32 = 1201;
+pub const IDC_FMT_TEXT: i32 = 1202;
+pub const IDC_FMT_ABOUT: i32 = 1203;
+pub const IDC_FMT_SEARCH: i32 = 1204;
+pub const IDC_FMT_SEARCH_LABEL: i32 = 1205;
+pub const IDC_FMT_APPLY: i32 = 1206;
+pub const IDC_FMT_REPLACE_LABEL: i32 = 1207;
+pub const IDC_FMT_REPLACE: i32 = 1208;
 
 /// `MAKEINTRESOURCEW`.
 pub fn int_resource(id: u16) -> PCWSTR {

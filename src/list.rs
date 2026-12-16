@@ -69,13 +69,15 @@ fn write_list(
     for (i, c) in clips.iter().enumerate() {
         writeln!(
             out,
-            "{:>5}  {:>6}  {:<19}  {:<5}  {:>9}  {}",
+            "{:>5}  {:>6}  {:<19}  {:<5}  {:>9}  {}{}{}",
             i + 1,
             c.id,
             time(c.created_utc),
             c.kind.label(),
             human_size(c.size),
-            c.source_exe.as_deref().unwrap_or("-")
+            c.source_exe.as_deref().unwrap_or("-"),
+            if c.fixed { "  [fixed]" } else { "" },
+            if c.tags.is_empty() { String::new() } else { format!("  tags: {}", c.tags) }
         )?;
     }
     Ok(())
@@ -156,14 +158,17 @@ mod tests {
 
     #[test]
     fn list_shows_metadata_but_never_contents() {
-        let clips = [meta(12, Kind::Text, 3000, Some("notepad.exe")), meta(7, Kind::Text, 20, None)];
+        let mut fixed = meta(7, Kind::Text, 20, None);
+        fixed.fixed = true;
+        fixed.tags = "a b".into();
+        let clips = [meta(12, Kind::Text, 3000, Some("notepad.exe")), fixed];
         let mut out = Vec::new();
         write_list(&mut out, r"C:\d\clipjump-rs.db", "Default", &clips, &|ms| format!("t{ms}")).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("{Default}: 2 clips"), "{s}");
         assert!(s.contains("    1      12  t12000"), "{s}");
         assert!(s.contains("2.9 KB  notepad.exe"), "{s}");
-        assert!(s.contains("20 B  -"), "{s}");
+        assert!(s.contains("20 B  -  [fixed]  tags: a b\n"), "{s}");
         assert!(!s.contains("SECRET"));
     }
 
