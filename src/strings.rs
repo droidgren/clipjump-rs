@@ -737,21 +737,27 @@ pub const MODE_PORTABLE: &str = "portable (next to the exe)";
 pub const MODE_APPDATA: &str = "per-user (%APPDATA%)";
 pub const MODE_OVERRIDE: &str = "set by --data";
 
+/// About's details: how this copy was installed (PLAN.md §3 v0.7).
+pub const INSTALL_PORTABLE: &str = "Not installed (a portable exe)";
+pub const INSTALL_FOR_YOU: &str = "Installed for you";
+pub const INSTALL_FOR_ALL_USERS: &str = "Installed for all users";
+
 /// About's details: whether paste mode works in programs running as
 /// administrator (PLAN.md §3 v0.6).
 pub const ADMIN_UI_ACCESS: &str =
-    "Programs running as administrator: paste mode works there (installed copy, UI access).";
+    "Programs running as administrator: paste mode works there (installed for all users, UI access).";
 pub const ADMIN_ELEVATED: &str =
     "Programs running as administrator: paste mode works there (Clipjump Rust runs as administrator too).";
 pub const ADMIN_PASSTHROUGH: &str = "Programs running as administrator: Ctrl+V pastes as usual there. \
-Paste mode works there in the installed copy (see the README).";
+Paste mode works there when Clipjump Rust is installed for all users (see the README).";
 
 pub const ERR_TITLE: &str = "Clipjump Rust - error";
 
-pub const USAGE: &str = "Usage: clipjump-rs.exe [--debug] [--data <folder>] [--list]\n\n\
+pub const USAGE: &str = "Usage: clipjump-rs.exe [--debug] [--data <folder>] [--list] [--exit]\n\n\
 --debug          write a log file to the data folder\n\
 --data <folder>  keep settings and data in <folder>\n\
---list           print the stored clips' details (not their contents) and exit";
+--list           print the stored clips' details (not their contents) and exit\n\
+--exit           ask the running Clipjump Rust to exit, and wait for it";
 
 /// The history line of --list: "History: 12 entries, 3.4 KB".
 pub fn list_history(n: usize, size: &str) -> String {

@@ -2,9 +2,9 @@
 
 Clipjump Rust is an unofficial Rust port of Clipjump by Avi Aryan (https://github.com/aviaryan/Clipjump, http://clipjump.sourceforge.net). Not affiliated with or endorsed by the original author.
 
-It is a clipboard manager for Windows 10 and 11: every copy is kept, and holding Ctrl while tapping V lets you pick which one to paste. It ships as one small exe with no installer and no runtime dependencies. An optional installed copy also works in programs running as administrator.
+It is a clipboard manager for Windows 10 and 11: every copy is kept, and holding Ctrl while tapping V lets you pick which one to paste. It is one small exe with no runtime dependencies: run it from any folder, or install it with the setup, just for you or for all users. Installed for all users, it also works in programs running as administrator.
 
-> **Status: version 0.5.0 (milestones M0–M8), with M9 built and being checked.** Text, formatted text, images and files you copy are recorded and kept across restarts, and paste mode (hold Ctrl, tap V to pick a clip) pastes any of them, as copied or in a paste format. Clips can be fixed in place, tagged, moved to the top, exported and pasted several at a time, and kept apart in channels. Action Mode (Ctrl+Shift+A) switches channels and has PitSwap and one-time stop. F in paste mode searches every channel, and the History window keeps every copy of the last 30 days to search and paste again. M8 adds editing clips in Notepad or Paint, hold clip, copying paths and file contents from File Explorer, an ignore-list window and the Channel Organizer. M9 adds an optional installed copy, signed on your own computer, where paste mode also works in programs running as administrator. A settings file, a Settings dialog and the tray menu control it. See [PLAN.md](PLAN.md) for the design and roadmap, and [CHANGELOG.md](CHANGELOG.md) for what changed in each milestone.
+> **Status: version 0.5.0 (milestones M0–M8), with M9 and M10 built and being checked.** Text, formatted text, images and files you copy are recorded and kept across restarts, and paste mode (hold Ctrl, tap V to pick a clip) pastes any of them, as copied or in a paste format. Clips can be fixed in place, tagged, moved to the top, exported and pasted several at a time, and kept apart in channels. Action Mode (Ctrl+Shift+A) switches channels and has PitSwap and one-time stop. F in paste mode searches every channel, and the History window keeps every copy of the last 30 days to search and paste again. M8 adds editing clips in Notepad or Paint, hold clip, copying paths and file contents from File Explorer, an ignore-list window and the Channel Organizer. M9 and M10 add a setup that installs it just for you or for all users; installed for all users, it is signed on your own computer and paste mode also works in programs running as administrator. A settings file, a Settings dialog and the tray menu control it. See [PLAN.md](PLAN.md) for the design and roadmap, and [CHANGELOG.md](CHANGELOG.md) for what changed in each milestone.
 
 ## What it does so far
 
@@ -25,7 +25,7 @@ It is a clipboard manager for Windows 10 and 11: every copy is kept, and holding
   - **H edits the clip** in Notepad, or an image clip in Paint (`text_editor`, `image_editor`). Each time you save the file the clip changes, keeping its place, fixed mark and tags. Edited text is plain text. Clips of copied files can't be edited.
   - Up and Down switch to the next and previous channel.
   - **F searches** the clips and tags of every channel: a search box opens where the preview was, and the preview shows the newest match. Every word typed must be in the clip, in any order and case. Up and Down go to older and newer matches, Enter pastes the match, Ctrl+Enter pastes it and keeps searching, Ctrl+F goes back to paste mode on the match, Esc cancels.
-  - Ctrl+Shift+V and AltGr+V are left alone. So is Ctrl+V in programs running as administrator, where Windows doesn't let the portable exe paste; the installed copy works there (see [Programs running as administrator](#programs-running-as-administrator)).
+  - Ctrl+Shift+V and AltGr+V are left alone. So is Ctrl+V in programs running as administrator, where Windows doesn't let the program paste unless it is installed for all users (see [Programs running as administrator](#programs-running-as-administrator)).
 - **The ignore list:** copies aren't recorded when the program that made them, or the window in front, is on it, and Ctrl+V there pastes as usual. It holds programs (`ignore_apps`) and window classes (`ignore_classes`). Its window (Action Mode L, or "Programs to ignore..." in Settings) can pick a window you click. The original Clipjump (`Clipjump.exe`, `Clipjump_x64.exe`) is on the list from the start, so running both doesn't copy its paste-mode browsing into this history.
 - **Win shortcuts** (`win_shortcuts`, off by default, as the original's option): Win+C and Win+X copy and record; Ctrl+C and Ctrl+X copy without recording.
 - **Channels** keep clips apart: copies go to the active channel, and paste mode opens on it. Channel 0 is "Default"; only it is limited by `max_clips`. A channel whose name starts with `_` is protected: each copy beeps and asks first (Y records it there, N or Esc doesn't, Insert records it in channel 0).
@@ -72,40 +72,60 @@ Settings are in `clipjump-rs.toml`, next to the data (see below). The first star
 | `image_editor` | `"mspaint.exe"` | The program H opens an image clip in. |
 | `[startup]` `run_at_login` | `false` | Start Clipjump Rust when you log on to Windows (the tray menu's Run at startup). |
 
+## Installing
+
+There are two ways to use Clipjump Rust:
+
+- **Portable:** put `clipjump-rs.exe` in any folder and run it. Settings and clips are kept next to it.
+- **With the setup**, `clipjump-rs-setup-<version>.exe`, which asks how to install:
+  - **Just for me** (the default): no administrator rights needed. It installs in `%LOCALAPPDATA%\Programs\Clipjump Rust`, with a Start menu entry. In programs running as administrator, Ctrl+V pastes as usual there, without paste mode.
+  - **For all users**: Windows asks for an administrator once. It installs in `C:\Program Files\Clipjump Rust`, with a Start menu entry for everyone, and paste mode also works in programs running as administrator (see [below](#programs-running-as-administrator)).
+
+  Installed either way, Clipjump Rust keeps each user's settings and clips in `%APPDATA%\clipjump-rs`. The setup starts it when it is done if you leave "Start Clipjump Rust" ticked. Turn on Run at startup in its tray menu to start it at logon.
+
+Things to know about the setup:
+- **Updates:** run a newer setup. It updates the copy that is installed, in the same way, without asking again. A running Clipjump Rust is asked to exit first. To change between "just for me" and "for all users", uninstall first.
+- **Uninstall** from Settings > Apps (or Control Panel > Programs). It asks whether to delete your clips and settings too (default No); other users' stay either way. It also removes the Run at startup entry if it starts the uninstalled copy.
+- The setup isn't signed (yet), so Windows SmartScreen may say "Windows protected your PC" for a downloaded copy: choose More info, then Run anyway. Some antivirus programs distrust NSIS setups too.
+- **Silent use**, for scripts: `clipjump-rs-setup-<version>.exe /S /CurrentUser` or `/S /AllUsers` (from a prompt running as administrator, or Windows asks), and `/D=<folder>` (last, without quotes) for another folder; for all users it must be in Program Files. Uninstall: `"<folder>\uninstall.exe" /S`, plus `/DeleteData` to delete the uninstalling user's clips and settings. Exit codes: 0 done, 1 cancelled, 2 failed.
+- To keep the clips and settings of a portable copy, copy its `clipjump-rs.toml` and `data` folder to `%APPDATA%\clipjump-rs` while neither copy runs.
+
 ## Running
 
-Put `clipjump-rs.exe` in any folder and run it. An icon appears in the notification area; right-click it for the menu.
+Run `clipjump-rs.exe` (or Clipjump Rust from the Start menu). An icon appears in the notification area; right-click it for the menu.
 
 | Option | Effect |
 |---|---|
 | `--debug` | Write a log to `data\clipjump-rs.log`. |
 | `--data <folder>` | Keep settings and data in `<folder>` instead of the default location. |
 | `--list` | Print each channel's clips: their number, date, kind, size, source app, whether they are fixed and their tags (never their contents), and the number of history entries and their size, then exit. Works while the app is running. |
+| `--exit` | Ask the running Clipjump Rust to exit, as from its tray menu, and wait up to 5 seconds. The exit code is 0 if none was running or it exited, 1 if it is still running. The setup uses it. |
 
 `--list` prints to the console it was started from. Windows doesn't wait for a GUI program, so in cmd use `start /wait clipjump-rs --list`, and in PowerShell pipe it: `.\clipjump-rs --list | Out-Host`.
 
-**Where data goes.** If the exe's folder is writable, or already contains `clipjump-rs.toml`, settings and data are kept next to the exe (portable mode): clips and history in `data\clipjump-rs.db`. Otherwise they go to `%APPDATA%\clipjump-rs\`, as they always do for the installed copy. About > "Show details" tells you which one is in use.
+**Where data goes.** If the exe's folder is writable, or already contains `clipjump-rs.toml`, settings and data are kept next to the exe (portable mode): clips and history in `data\clipjump-rs.db`. Otherwise they go to `%APPDATA%\clipjump-rs\`, as they always do for a copy installed by the setup (it puts a `clipjump-rs.installed` file next to the exe it installs just for you). About > "Show details" tells you how it was installed and where its data is.
 
 Only one instance runs per Windows session; starting it again tells you it is already running.
 
 ## Programs running as administrator
 
-Windows keeps a program that isn't running as administrator away from the windows of one that is: it hides their keys and drops the keys it sends them. So in such a window (Notepad started with "Run as administrator", an elevated terminal) the portable exe leaves Ctrl+V alone and it pastes as usual, without paste mode.
+Windows keeps a program that isn't running as administrator away from the windows of one that is: it hides their keys and drops the keys it sends them. So in such a window (Notepad started with "Run as administrator", an elevated terminal) the portable exe, and the copy installed just for you, leave Ctrl+V alone, and it pastes as usual, without paste mode.
 
-The **installed copy** works there too. It is the same program, built with UI access (`uiAccess="true"` in its manifest), which Windows grants only to an exe that is signed with a certificate the computer trusts and that sits in a folder only administrators can change. Running Clipjump Rust itself as administrator would also work, but then it can't start at logon without a prompt, and where Windows asks for a separate administrator account it would run as that account.
+**Installed for all users, paste mode works there too.** That copy is the same program built with UI access (`uiAccess="true"` in its manifest, the `uiaccess` cargo feature). Windows grants UI access only to an exe in a folder only administrators can change, such as Program Files, and signed with a certificate the computer trusts. The setup doesn't come with such a certificate. Instead, running as administrator, it:
 
-To make one, in a PowerShell window in this folder:
+1. makes a new code-signing certificate on this computer, `CN=Clipjump Rust (this computer)` (an end entity that can't act as a certificate authority, valid 50 years);
+2. signs the installed exe with it;
+3. adds the certificate, without its key, to the computer's trusted root certificates;
+4. deletes the certificate and its private key, and checks that Windows accepts the signature.
 
-1. As yourself: `powershell -ExecutionPolicy Bypass -File tools\uiaccess\build.ps1`. It makes a code-signing certificate in your own certificate store the first time (`CN=Clipjump Rust local code signing`, valid 10 years, its private key not exportable), builds the exe with the `uiaccess` feature and signs it. The result is in `target\uiaccess`: `clipjump-rs.exe` and `clipjump-rs-signing.cer`, the certificate without its key.
-2. As administrator (PowerShell started with "Run as administrator"): `powershell -ExecutionPolicy Bypass -File tools\uiaccess\install.ps1`. It checks the exe and the certificate, adds the certificate to the computer's trusted root certificates, copies the exe to `C:\Program Files\Clipjump Rust` and adds Clipjump Rust to the Start menu. Run it again after each new build.
-3. Exit the portable copy and start Clipjump Rust from the Start menu. Turn on Run at startup in its tray menu if you want it at logon. About > "Show details" says "paste mode works there (installed copy, UI access)".
+No key is left that could sign anything else, and no key of the developer's is trusted on your computer. Each update makes a new certificate and removes the older one from the trusted roots; uninstalling removes it. It needs Windows PowerShell, which every Windows 10 and 11 has; where application control limits PowerShell (Constrained Language Mode), the setup says so and installs nothing. **Check first that your organization allows** adding a certificate to the trusted roots.
+
+Running Clipjump Rust itself as administrator would also work, but then it can't start at logon without a prompt, and where Windows asks for a separate administrator account it would run as that account.
 
 Things to know:
-- **Check first that your organization allows** adding a certificate to the trusted roots. Anything signed with that certificate's key is trusted on this computer; the key stays in your certificate store, where programs running as you can use it.
-- The installed copy keeps its settings and clips in `%APPDATA%\clipjump-rs\`, never next to the exe. To take the portable copy's along, copy its `clipjump-rs.toml` and `data` folder there while neither copy runs.
-- Windows checks the installed copy each time it starts, so start it from the Start menu, Run at startup, cmd or `Start-Process`; PowerShell's `&` can't start it (it says the operation requires elevation). To list its clips, use the portable exe on its data: `clipjump-rs.exe --list --data %APPDATA%\clipjump-rs`.
+- Windows checks the copy for all users each time it starts, so start it from the Start menu, Run at startup, cmd or `Start-Process`; PowerShell's `&` can't start it (it says the operation requires elevation). To list its clips, use the portable exe on its data: `clipjump-rs.exe --list --data %APPDATA%\clipjump-rs`.
 - The programs it starts (the clip editor, the data folder, links in About) are started by File Explorer, as from the Start menu, so they don't get its UI access. File Explorer must be running for that.
-- `tools\uiaccess\uninstall.ps1`, as administrator, removes the installed copy, the Start menu entry and the trust in the certificate (`-KeepCertificate` keeps the trust). Turn off Run at startup first. Your data and the certificate in your own store stay; the script's help says how to delete the certificate.
+- **If you used M9's scripts** (`tools\uiaccess`, before the setup): the setup updates that copy in `C:\Program Files\Clipjump Rust` and stops trusting its certificate. That certificate's key is still in your own certificate store; delete it in PowerShell, as yourself: `Get-ChildItem Cert:\CurrentUser\My | Where-Object Subject -eq 'CN=Clipjump Rust local code signing' | Remove-Item -DeleteKey`.
 
 ## Building
 
@@ -119,7 +139,9 @@ cargo test --features bundled-sqlite   # the same tests on compiled-in SQLite
 
 Clipboard tests that overwrite the real clipboard are `#[ignore]`d. Run them on demand with `cargo test -- --ignored --test-threads=1 clipboard`. They save and restore the clipboard text, but anything else recording the clipboard (Windows clipboard history, another clipboard manager) will see the test strings.
 
-The `bundled-sqlite` feature compiles SQLite into the exe instead of using Windows' `winsqlite3.dll`. The `uiaccess` feature builds the installed copy (see [Programs running as administrator](#programs-running-as-administrator)); Windows won't start that exe outside Program Files, so build it with `tools\uiaccess\build.ps1`, which uses its own target folder and leaves `target\release` alone.
+The `bundled-sqlite` feature compiles SQLite into the exe instead of using Windows' `winsqlite3.dll`. The `uiaccess` feature builds the copy installed for all users (see [Programs running as administrator](#programs-running-as-administrator)); Windows won't start that exe unless it is signed and in Program Files, so only the setup installs it.
+
+**The setup** needs NSIS (`winget install NSIS.NSIS`). `powershell -ExecutionPolicy Bypass -File tools\installer\build.ps1` builds both exes (the `uiaccess` one in its own target folder in `%TEMP%`, leaving `target\release` alone) and writes `target\installer\clipjump-rs-setup-<version>.exe`; `-SkipBuild` reuses the built exes. The setup script is `tools\installer\clipjump-rs.nsi`, and `tools\installer\sign.ps1` is the part that signs on install. `tools\sandbox\test-installer.ps1 -Prepare <folder on C:>` sets up a Windows Sandbox run of its silent install and uninstall checks.
 
 The release exe is `target\release\clipjump-rs.exe`. The C runtime is linked statically (`.cargo/config.toml`), so no VC++ redistributable is needed.
 
@@ -142,6 +164,8 @@ Measured at M0 (2026-12-14) with Rust 1.100.1, MSVC 14.44 (VS 2022 Build Tools),
 | `clipjump-rs.exe` at M8 (adds editing clips, hold clip, copying from File Explorer, the ignore-list window, the Channel Organizer and Win shortcuts) | **940.0 KB** (962,560 B) |
 | `clipjump-rs.exe` at M9 (adds starting programs through File Explorer for the installed copy) | **944.0 KB** (966,656 B) |
 | M9 with `--features uiaccess`, signed | 945.3 KB (968,024 B) |
+| `clipjump-rs.exe` at M10 (adds `--exit` and knowing how it was installed) | **945.0 KB** (967,680 B) |
+| `clipjump-rs-setup-0.5.0.exe` at M10 (NSIS, solid LZMA: both exes, unsigned, and the uninstaller) | **557.7 KB** (571,093 B) |
 | M1 with `--features bundled-sqlite` | 1,470.5 KB (1,505,792 B) |
 | Probe baseline: an empty program with std and the static CRT | 201.0 KB (205,824 B) |
 | Probe + SQLite through Windows' `winsqlite3.dll` (`LoadLibraryExW`, a 20-function table, a small insert/select workload) | +12.0 KB |

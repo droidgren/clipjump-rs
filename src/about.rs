@@ -8,7 +8,7 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
 use windows::core::{HRESULT, PCWSTR};
 
-use crate::paths::{Mode, Paths};
+use crate::paths::{Install, Mode, Paths};
 use crate::wide::to_wide;
 use crate::{dlog, foreground, launch, res, strings};
 
@@ -23,6 +23,11 @@ pub fn show(hinst: HINSTANCE, paths: &Paths) {
         Mode::AppData => strings::MODE_APPDATA,
         Mode::Override => strings::MODE_OVERRIDE,
     };
+    let install = match paths.install {
+        Install::Portable => strings::INSTALL_PORTABLE,
+        Install::ForYou => strings::INSTALL_FOR_YOU,
+        Install::ForAllUsers => strings::INSTALL_FOR_ALL_USERS,
+    };
     let admin = if foreground::ui_access() {
         strings::ADMIN_UI_ACCESS
     } else if foreground::we_are_elevated() {
@@ -31,7 +36,7 @@ pub fn show(hinst: HINSTANCE, paths: &Paths) {
         strings::ADMIN_PASSTHROUGH
     };
     let details = to_wide(&format!(
-        "Mode: {mode}\nSettings: {}\nData: {}\n\n{admin}",
+        "{install}\nMode: {mode}\nSettings: {}\nData: {}\n\n{admin}",
         paths.settings_file().display(),
         paths.data_dir().display()
     ));

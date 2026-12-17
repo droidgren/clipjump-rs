@@ -98,6 +98,9 @@ use crate::{
 };
 
 pub const CLASS_NAME: PCWSTR = w!("clipjump-rs.main");
+/// Registered message that `--exit` (the setup) posts: exit as from the tray
+/// menu. Registered so that it can be let through UIPI by name.
+pub const EXIT_MESSAGE: PCWSTR = w!("clipjump-rs.exit");
 pub const WM_APP_TRAY: u32 = WM_APP + 1;
 /// Posted by a second instance before it exits.
 pub const WM_APP_ANOTHER_INSTANCE: u32 = WM_APP + 2;
@@ -156,6 +159,7 @@ const HOLD_WAIT_MS: u32 = 1500;
 const NATIVE_COPY_MS: u32 = 1000;
 
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+static EXIT_REQUESTED: AtomicU32 = AtomicU32::new(0);
 
 /// `RegisterHotKey` ids of the `[hotkeys]` settings.
 const HK_ACTION_MODE: i32 = 1;
@@ -2107,6 +2111,8 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
 
         let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
         TASKBAR_CREATED.store(taskbar_created, Ordering::Relaxed);
+        let exit_requested = RegisterWindowMessageW(EXIT_MESSAGE);
+        EXIT_REQUESTED.store(exit_requested, Ordering::Relaxed);
 
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -2135,8 +2141,9 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
         .map_err(|e| format!("cannot create the main window: {e}"))?;
 
         // Let these through even if a less-privileged process sends them
-        // (Explorer or a second instance at a lower integrity level).
-        for m in [taskbar_created, WM_APP_ANOTHER_INSTANCE] {
+        // (Explorer, a second instance or the setup at a lower integrity
+        // level than the UI-access copy).
+        for m in [taskbar_created, WM_APP_ANOTHER_INSTANCE, exit_requested] {
             if m != 0 {
                 let _ = ChangeWindowMessageFilterEx(hwnd, m, MSGFLT_ALLOW, None);
             }
@@ -2379,6 +2386,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 a.tray.remove();
             });
             unsafe { PostQuitMessage(0) };
+            LRESULT(0)
+        }
+        // `--exit` (the setup): as Exit in the tray menu.
+        m if m != 0 && m == EXIT_REQUESTED.load(Ordering::Relaxed) => {
+            dlog!("asked to exit (--exit)");
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
             LRESULT(0)
         }
         m if m != 0 && m == TASKBAR_CREATED.load(Ordering::Relaxed) => {

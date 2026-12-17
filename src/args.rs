@@ -11,6 +11,8 @@ pub struct Args {
     pub data_dir: Option<PathBuf>,
     /// `--list`: print the clips' metadata and exit.
     pub list: bool,
+    /// `--exit`: ask the running copy to exit, wait for it, and exit.
+    pub exit: bool,
 }
 
 impl Args {
@@ -23,6 +25,8 @@ impl Args {
                 out.debug = true;
             } else if s == "--list" {
                 out.list = true;
+            } else if s == "--exit" {
+                out.exit = true;
             } else if s == "--data" {
                 let dir = it.next().ok_or("--data needs a folder")?;
                 out.data_dir = Some(non_empty(dir.into())?);
@@ -60,7 +64,8 @@ mod tests {
         assert_eq!(a.data_dir, Some(PathBuf::from(r"C:\x y")));
         let b = parse(&["--data=rel", "--list"]).unwrap();
         assert_eq!(b.data_dir, Some(PathBuf::from("rel")));
-        assert!(b.list && !b.debug);
+        assert!(b.list && !b.debug && !b.exit);
+        assert!(parse(&["--exit"]).unwrap().exit);
     }
 
     #[test]

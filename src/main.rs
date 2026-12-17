@@ -62,6 +62,11 @@ fn main() {
         }
     };
 
+    // --exit (for the setup) only talks to the running copy.
+    if args.exit {
+        std::process::exit(instance::request_exit());
+    }
+
     // --list reads the database next to a running instance; no mutex needed.
     if args.list {
         let code = match paths::resolve(args.data_dir.as_deref()) {
@@ -97,10 +102,11 @@ fn main() {
         error_box(&format!("Cannot open the log file {}:\n{e}", paths.log_file().display()));
     }
     dlog!(
-        "{} {} starting (pid {}); mode {:?}, root {}",
+        "{} {} starting (pid {}); {:?}, mode {:?}, root {}",
         strings::APP_NAME,
         strings::VERSION,
         std::process::id(),
+        paths.install,
         paths.mode,
         paths.root.display()
     );

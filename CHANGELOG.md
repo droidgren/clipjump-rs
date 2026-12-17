@@ -4,6 +4,22 @@ All notable changes to Clipjump Rust are listed here, newest first. The format f
 
 ## [Unreleased]
 
+### M10: installer (2026-12-17)
+
+#### Added
+- **A setup**, `clipjump-rs-setup-<version>.exe` (NSIS, 558 KB), that installs Clipjump Rust **just for you**, without administrator rights, in `%LOCALAPPDATA%\Programs\Clipjump Rust`, or **for all users**, with one UAC prompt, in `C:\Program Files\Clipjump Rust`, where paste mode also works in programs running as administrator. It adds a Start menu entry and an entry in Settings > Apps, and can start Clipjump Rust when it is done. The setup always starts as you and runs only the machine-wide steps as administrator, so it works where Windows asks for a separate administrator account.
+- **Signed on your computer.** For all users, the setup makes a new code-signing certificate on the computer, signs the installed exe with it, trusts the certificate and deletes the certificate's key, so nothing else can ever be signed with it. Each update makes a new one; uninstalling stops trusting it.
+- Updates in place, in the way it was installed, without asking again; a running Clipjump Rust is asked to exit first. A copy installed with M9's scripts is updated too, and M9's certificate is no longer trusted.
+- An uninstaller, which asks whether to delete your clips and settings too and removes the Run at startup entry if it starts the uninstalled copy.
+- Silent use: `/S` with `/CurrentUser` or `/AllUsers` and `/D=<folder>`; the uninstaller takes `/S` and `/DeleteData`.
+- `--exit`: asks the running Clipjump Rust to exit, as from its tray menu, and waits for it.
+- About > "Show details" says whether this copy is installed for you, for all users, or not at all.
+- `tools\installer\build.ps1` builds both exes and the setup; `tools\sandbox\test-installer.ps1` runs the setup's silent checks in Windows Sandbox.
+
+#### Changed
+- A copy installed just for you keeps its settings and clips in `%APPDATA%\clipjump-rs`, as the copy for all users does. The setup marks it with a `clipjump-rs.installed` file next to the exe.
+- M9's `tools\uiaccess` scripts are gone: the setup replaces them, and no long-lived signing key is kept in your certificate store any more.
+
 ### M9: administrator windows (2026-12-16)
 
 #### Added
