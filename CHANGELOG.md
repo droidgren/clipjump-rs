@@ -1,8 +1,12 @@
 # Changelog
 
-All notable changes to Clipjump Rust are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version 0.1.0 is the first; it covers milestones M0–M4. Version 0.2.0 adds M5, 0.3.0 adds M6, 0.4.0 adds M7, and 0.5.0 adds M8 (see [PLAN.md](PLAN.md) §9).
+All notable changes to Clipjump Rust are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version 0.1.0 is the first; it covers milestones M0–M4. Version 0.2.0 adds M5, 0.3.0 adds M6, 0.4.0 adds M7, 0.5.0 adds M8, and 0.6.0 adds M9 and M10 (see [PLAN.md](PLAN.md) §9).
 
 ## [Unreleased]
+
+## [0.6.0] - 2026-12-17
+
+Installing: a setup that installs Clipjump Rust just for you, without administrator rights, or for all users, where paste mode also works in programs running as administrator. For that, the copy for all users has UI access and is signed on your own computer with a key that is destroyed right away. Built in milestones M9 and M10.
 
 ### M10: installer (2026-12-17)
 

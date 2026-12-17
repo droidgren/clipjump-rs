@@ -624,37 +624,37 @@ Start-Process C:\Temp\cjrs-sbx\installer.wsb
 Get-Content C:\Temp\cjrs-sbx\out\results.txt
 ```
 
-- [ ] **1.** The build.\
+- [x] **1.** The build.\
   **Expected:** It ends with "Done:" and `target\installer\clipjump-rs-setup-<version>.exe`, under 1 MB. `results.txt` ends with "0 failed": just for me (install, start, update while running, `--exit`, uninstall with `/DeleteData`, Run entry removed) and for all users (refusals, install over a planted M9 certificate, signature Valid, no key in `LocalMachine\My`, exactly one trusted root, update while running with a new root, uninstall).
 
 **Part 1: just for me.**
 
-- [ ] **2.** Double-click the setup (if SmartScreen stops it: More info, Run anyway).\
+- [x] **2.** Double-click the setup (if SmartScreen stops it: More info, Run anyway).\
   **Expected:** No UAC prompt. The first page offers "Just for me" (selected) and "For all users (needs an administrator)", each with its explanation; the Install button gets the UAC shield only while "For all users" is selected. Install: the finish page says it is installed just for you and that Ctrl+V pastes as usual in programs running as administrator. Leave "Start Clipjump Rust" ticked and Finish: the tray icon appears.
-- [ ] **3.** About > "Show details".\
+- [x] **3.** About > "Show details".\
   **Expected:** "Installed for you", "Mode: per-user (%APPDATA%)", settings in `%APPDATA%\clipjump-rs`. `%LOCALAPPDATA%\Programs\Clipjump Rust` holds `clipjump-rs.exe`, `clipjump-rs.installed`, `LICENSE.txt`, `NOTICE.txt` and `uninstall.exe`. The Start menu has Clipjump Rust; Settings > Apps lists Clipjump Rust with its version.
-- [ ] **4.** Copy `one`, `two` and `three`. In the administrator Notepad, hold Ctrl, V, V, release.\
+- [x] **4.** Copy `one`, `two` and `three`. In the administrator Notepad, hold Ctrl, V, V, release.\
   **Expected:** No paste mode: `three` is pasted once.
-- [ ] **5.** With Clipjump Rust running, double-click the setup again.\
+- [x] **5.** With Clipjump Rust running, double-click the setup again.\
   **Expected:** The first page is "Update Clipjump Rust", installed just for you, with no choice. Install: the running copy exits by itself (no message), and Finish starts it again. Its clips are still there.
-- [ ] **6.** Tray menu > Run at startup (on). Then uninstall from Settings > Apps.\
+- [x] **6.** Tray menu > Run at startup (on). Then uninstall from Settings > Apps.\
   **Expected:** The running copy exits. The uninstaller asks "Also delete your clips and settings?" with No as the default; answer No. The folder, the Start menu entry and the Settings > Apps entry are gone; `%APPDATA%\clipjump-rs` is still there; `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` has no `clipjump-rs` value.
 
 **Part 2: for all users.**
 
-- [ ] **7.** Double-click the setup, choose "For all users", Install.\
+- [x] **7.** Double-click the setup, choose "For all users", Install.\
   **Expected:** Exactly one UAC prompt, asking for the administrator account. The finish page says paste mode also works in programs running as administrator; Finish with "Start Clipjump Rust" ticked starts it as you (Task Manager > Details: the user name is yours, not the administrator's).
-- [ ] **8.** About > "Show details".\
+- [x] **8.** About > "Show details".\
   **Expected:** "Installed for all users" and "Programs running as administrator: paste mode works there (installed for all users, UI access)."
-- [ ] **9.** In PowerShell (as yourself): `Get-AuthenticodeSignature "C:\Program Files\Clipjump Rust\clipjump-rs.exe" | Format-List Status, SignerCertificate`, then `Get-ChildItem Cert:\LocalMachine\My, Cert:\LocalMachine\Root | Where-Object Subject -like '*Clipjump*' | Format-List PSParentPath, Subject, Thumbprint, HasPrivateKey, NotAfter`.\
+- [x] **9.** In PowerShell (as yourself): `Get-AuthenticodeSignature "C:\Program Files\Clipjump Rust\clipjump-rs.exe" | Format-List Status, SignerCertificate`, then `Get-ChildItem Cert:\LocalMachine\My, Cert:\LocalMachine\Root | Where-Object Subject -like '*Clipjump*' | Format-List PSParentPath, Subject, Thumbprint, HasPrivateKey, NotAfter`.\
   **Expected:** Status Valid, signer `CN=Clipjump Rust (this computer)`. One certificate, in `Root`, with HasPrivateKey False, valid for 50 years; nothing in `My`. If you had installed with M9's scripts, `CN=Clipjump Rust local code signing` is no longer in `Root`.
-- [ ] **10.** Run M9's checks 7–14 on this copy (paste mode, Ctrl+V tap, a copy and hold clip in the administrator Notepad, H opening your own Notepad, Open data folder and links, the Start menu, Run at startup), starting it from the Start menu, not with `--data`.\
+- [x] **10.** Run M9's checks 7–14 on this copy (paste mode, Ctrl+V tap, a copy and hold clip in the administrator Notepad, H opening your own Notepad, Open data folder and links, the Start menu, Run at startup), starting it from the Start menu, not with `--data`.\
   **Expected:** As in M9. (This is the M9 check: in Notepad started as administrator, hold Ctrl, V, V, release pastes the 2nd-newest clip.)
-- [ ] **11.** With it running, double-click the setup again.\
+- [x] **11.** With it running, double-click the setup again.\
   **Expected:** The first page is "Update Clipjump Rust", installed for all users. One UAC prompt; the running copy exits by itself. Afterwards step 9 shows one certificate in `Root` with a new thumbprint, and still nothing in `My`.
-- [ ] **12.** Uninstall from Settings > Apps; answer No to deleting the clips.\
+- [x] **12.** Uninstall from Settings > Apps; answer No to deleting the clips.\
   **Expected:** The running copy exits; one UAC prompt. `C:\Program Files\Clipjump Rust`, the Start menu entry and the Settings > Apps entry are gone; step 9's second command lists nothing; the Run entry is gone if Run at startup was on.
-- [ ] **13.** `.\target\release\clipjump-rs.exe`, then in another PowerShell `.\target\release\clipjump-rs.exe --exit; $LASTEXITCODE` (start it with `Start-Process -Wait` if `$LASTEXITCODE` stays empty).\
+- [x] **13.** `.\target\release\clipjump-rs.exe`, then in another PowerShell `.\target\release\clipjump-rs.exe --exit; $LASTEXITCODE` (start it with `Start-Process -Wait` if `$LASTEXITCODE` stays empty).\
   **Expected:** The tray icon goes away and the exit code is 0. Running `--exit` again gives 0 too.
-- [ ] **14.** (Only if you used M9's scripts.) In PowerShell, as yourself: `Get-ChildItem Cert:\CurrentUser\My | Where-Object Subject -eq 'CN=Clipjump Rust local code signing' | Remove-Item -DeleteKey`.\
+- [x] **14.** (Only if you used M9's scripts.) In PowerShell, as yourself: `Get-ChildItem Cert:\CurrentUser\My | Where-Object Subject -eq 'CN=Clipjump Rust local code signing' | Remove-Item -DeleteKey`.\
   **Expected:** The M9 signing key is gone from your own store.
