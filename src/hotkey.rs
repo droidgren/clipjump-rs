@@ -66,19 +66,7 @@ impl Hotkey {
         let usage = || "must be modifiers and one key, such as \"Ctrl+Shift+A\", or \"\" for none".to_string();
         let parts: Vec<&str> = s.split('+').map(str::trim).collect();
         let (key, mods) = parts.split_last().ok_or_else(usage)?;
-        let mut bits = 0;
-        for m in mods {
-            let bit = MODIFIERS
-                .iter()
-                .find(|(_, name)| name.eq_ignore_ascii_case(m))
-                .map(|&(b, _)| b)
-                .or_else(|| m.eq_ignore_ascii_case("control").then_some(MOD_CONTROL))
-                .ok_or_else(usage)?;
-            if bits & bit != 0 {
-                return Err(usage());
-            }
-            bits |= bit;
-        }
+        let bits = modifier_bits(mods).ok_or_else(usage)?;
         if bits & (MOD_CONTROL | MOD_ALT | MOD_WIN) == 0 {
             return Err("must have Ctrl, Alt or Win in it, such as \"Ctrl+Shift+A\"".into());
         }
@@ -106,6 +94,73 @@ impl std::fmt::Display for Hotkey {
         }
         f.write_str(&name_from_vk(self.vk).unwrap_or_else(|| format!("0x{:02X}", self.vk)))
     }
+}
+
+/// The `MOD_*` bits of modifier names; None for an unknown or repeated one.
+fn modifier_bits(names: &[&str]) -> Option<u32> {
+    let mut bits = 0;
+    for m in names {
+        let bit = MODIFIERS
+            .iter()
+            .find(|(_, name)| name.eq_ignore_ascii_case(m))
+            .map(|&(b, _)| b)
+            .or_else(|| m.eq_ignore_ascii_case("control").then_some(MOD_CONTROL))?;
+        if bits & bit != 0 {
+            return None;
+        }
+        bits |= bit;
+    }
+    Some(bits)
+}
+
+/// Quick paste's modifiers, such as "Ctrl+Alt+Shift": held with a digit 1 to
+/// 9, they paste that clip without paste mode. They need Ctrl or Alt. Ctrl+Alt
+/// alone is AltGr on many layouts (AltGr+2 is @ on a Swedish keyboard), and
+/// Win with a digit belongs to the taskbar, so neither is allowed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Modifiers(pub u32);
+
+impl Modifiers {
+    /// Parses "Ctrl+Alt+Shift"; "" means none (Ok(None)). Errors read as the
+    /// end of a sentence about the setting.
+    pub fn parse(s: &str) -> Result<Option<Modifiers>, String> {
+        if s.trim().is_empty() {
+            return Ok(None);
+        }
+        let usage = || "must be modifiers only, such as \"Ctrl+Alt+Shift\" or \"Alt+Shift\", or \"\" for none";
+        let parts: Vec<&str> = s.split('+').map(str::trim).collect();
+        let bits = modifier_bits(&parts).ok_or_else(usage)?;
+        if bits & MOD_WIN != 0 {
+            return Err("can't have Win in it: Win and a digit are the taskbar's keys".into());
+        }
+        if bits & (MOD_CONTROL | MOD_ALT) == 0 {
+            return Err("must have Ctrl or Alt in it, such as \"Ctrl+Alt+Shift\"".into());
+        }
+        if bits == MOD_CONTROL | MOD_ALT {
+            return Err(
+                "can't be Ctrl+Alt: that is AltGr on many keyboards, which types characters such as @ with digits"
+                    .into(),
+            );
+        }
+        Ok(Some(Modifiers(bits)))
+    }
+
+    /// These modifiers with `vk`.
+    pub fn with(self, vk: u32) -> Hotkey {
+        Hotkey { mods: self.0, vk }
+    }
+}
+
+impl std::fmt::Display for Modifiers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = MODIFIERS.iter().filter(|(b, _)| self.0 & b != 0).map(|&(_, n)| n).collect();
+        f.write_str(&names.join("+"))
+    }
+}
+
+/// Quick paste's modifiers as the settings file writes them: "" for none.
+pub fn modifiers_text(m: Option<Modifiers>) -> String {
+    m.map(|m| m.to_string()).unwrap_or_default()
 }
 
 /// A hotkey as the settings file writes it: "" for none.
@@ -191,6 +246,27 @@ mod tests {
         assert!(h("Shift+F5").unwrap_err().contains("Ctrl, Alt or Win"));
         assert!(h("Ctrl+B").unwrap().unwrap().is_ctrl_plus(0x42));
         assert!(!h("Ctrl+Shift+B").unwrap().unwrap().is_ctrl_plus(0x42));
+    }
+
+    #[test]
+    fn quick_paste_modifiers() {
+        let m = |s| Modifiers::parse(s);
+        assert_eq!(m(""), Ok(None));
+        assert_eq!(m("Ctrl+Alt+Shift"), Ok(Some(Modifiers(MOD_CONTROL | MOD_ALT | MOD_SHIFT))));
+        assert_eq!(m(" shift + alt "), Ok(Some(Modifiers(MOD_ALT | MOD_SHIFT))));
+        assert_eq!(m("shift+control").unwrap().unwrap().to_string(), "Ctrl+Shift");
+        assert_eq!(m("Alt").unwrap().unwrap().to_string(), "Alt");
+        assert_eq!(modifiers_text(m("alt+ctrl+shift").unwrap()), "Ctrl+Alt+Shift");
+        assert_eq!(modifiers_text(None), "");
+        assert!(m("Ctrl+Alt").unwrap_err().contains("AltGr"));
+        assert!(m("alt + CTRL").unwrap_err().contains("AltGr"));
+        assert!(m("Win+Alt").unwrap_err().contains("taskbar"));
+        assert!(m("Shift").unwrap_err().contains("Ctrl or Alt"));
+        for bad in ["Ctrl+1", "Ctrl+Ctrl", "Ctrl+", "Hyper"] {
+            assert!(m(bad).is_err(), "{bad}");
+        }
+        let h = m("Alt+Shift").unwrap().unwrap().with(0x33);
+        assert_eq!(h.to_string(), "Alt+Shift+3");
     }
 
     #[test]

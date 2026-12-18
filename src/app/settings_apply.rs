@@ -60,7 +60,35 @@ impl App {
                 }
             }
         }
+        failed.extend(self.register_quick_paste(hwnd));
         failed.into_iter().next()
+    }
+
+    /// Registers quick paste's 18 keys (the modifiers with 1 to 9 and numpad
+    /// 1 to 9), or only removes them while disabled, so that the keys reach
+    /// programs then. Returns a note naming a key another program has.
+    pub(super) fn register_quick_paste(&mut self, hwnd: HWND) -> Option<String> {
+        for id in HK_QUICK_ALL {
+            unsafe {
+                let _ = UnregisterHotKey(Some(hwnd), id);
+            }
+        }
+        let m = self.settings.quick_paste.filter(|_| self.enabled)?;
+        let mut failed = None;
+        for n in 1..=9u32 {
+            for (id, vk) in [(HK_QUICK + n as i32, 0x30 + n), (HK_QUICK_NUMPAD + n as i32, VK_NUMPAD0 + n)] {
+                let mods = HOT_KEY_MODIFIERS(m.0) | MOD_NOREPEAT;
+                if let Err(e) = unsafe { RegisterHotKey(Some(hwnd), id, mods, vk) } {
+                    let key = m.with(0x30 + n).to_string();
+                    dlog!("hotkey {key} (vk {vk:#x}) for quick paste: {e}");
+                    failed.get_or_insert_with(|| strings::hotkey_failed_toast(&key, strings::HOTKEY_QUICK_PASTE));
+                }
+            }
+        }
+        if failed.is_none() {
+            dlog!("hotkeys {m}+1 to 9 for quick paste");
+        }
+        failed
     }
 
     /// Makes `new` the settings in effect. `first`: at startup, when every
@@ -199,9 +227,13 @@ impl App {
         }
         self.enabled = on;
         hook::set_enabled(on);
+        // Quick paste's keys go back to the programs while disabled.
+        let note = self.register_quick_paste(hwnd);
         self.update_tip();
         dlog!("{}", if on { "enabled" } else { "disabled" });
-        self.show_toast(hwnd, if on { strings::TOAST_ENABLED } else { strings::TOAST_DISABLED }, ERROR_TOAST_MS);
+        let text = if on { strings::TOAST_ENABLED } else { strings::TOAST_DISABLED };
+        let text = note.map_or_else(|| text.to_string(), |n| format!("{text}\n{n}"));
+        self.show_toast(hwnd, &text, ERROR_TOAST_MS);
     }
 }
 

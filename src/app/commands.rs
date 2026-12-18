@@ -230,6 +230,15 @@ impl App {
             R::MoveClip { id, to, copy } => self.move_or_copy(hwnd, id, to, copy),
             R::Delete(id) => self.delete_id(id),
             R::ToClipboard(id) => self.put_on_clipboard(hwnd, id, None)?,
+            R::Join(ch, ids) if ch < n => {
+                let mut parts = Vec::with_capacity(ids.len());
+                for id in ids {
+                    parts.push(self.clip_payload(id)?.text.unwrap_or_default());
+                }
+                self.add_text_clip(ch, &model::join_texts(&parts));
+            }
+            R::NewClip(ch, text) if ch < n => self.add_text_clip(ch, &text),
+            R::OpenInPasteMode(id) if self.find(id).is_some() => self.org_open_pm = Some(id),
             r => return Err(format!("not possible now: {r:?}")),
         }
         self.update_tip();
@@ -288,6 +297,26 @@ impl organizer_dlg::Host for OrgHost {
 
     fn payload(&mut self, id: i64) -> Result<crate::store::Payload, String> {
         with_app(|a| a.clip_payload(id)).unwrap_or_else(|| Err(strings::TOAST_BUSY.into()))
+    }
+
+    fn search_texts(&mut self) -> Vec<(i64, String)> {
+        with_app(|a| {
+            a.reader()
+                .and_then(|r| r.search_texts().map_err(|e| e.to_string()))
+                .inspect_err(|e| dlog!("organizer: {e}"))
+                .unwrap_or_default()
+        })
+        .unwrap_or_default()
+    }
+
+    fn format_sizes(&mut self, id: i64) -> Result<Vec<(String, u64)>, String> {
+        with_app(|a| {
+            a.reader()?
+                .format_sizes(id)
+                .map_err(|e| format!("cannot read the clip: {e}"))?
+                .ok_or_else(|| "the clip is no longer stored".to_string())
+        })
+        .unwrap_or_else(|| Err(strings::TOAST_BUSY.into()))
     }
 
     fn act(&mut self, r: organizer_dlg::Request) -> Result<(), String> {
@@ -485,6 +514,13 @@ pub(super) fn run_command(hwnd: HWND, cmd: Command) {
                 dlog!("organizer: {e}");
                 with_app(|a| a.show_toast(hwnd, &e, ERROR_TOAST_MS));
             }
+            // Ctrl+O: paste mode on that clip, in the window that was in front.
+            if let Some(id) = with_app(|a| a.org_open_pm.take()).flatten() {
+                if let Some(target) = foreground::last_other() {
+                    foreground::give_back(target);
+                }
+                with_app(|a| a.open_pm_on(hwnd, id));
+            }
         }
         Command::Exit => unsafe {
             let _ = DestroyWindow(hwnd);
@@ -616,5 +652,78 @@ pub(super) fn show_update(hwnd: HWND) {
     .flatten();
     if let Some((hinst, outcome)) = ready {
         update::show(hinst, &outcome);
+    }
+}
+
+impl App {
+    /// A command from the command line (`remote`); returns its exit code.
+    pub(super) fn remote(&mut self, hwnd: HWND, cmd: remote::Command) -> i32 {
+        use remote::{Channel as Ch, Command as Cmd};
+        let busy = self.pm.is_active() || self.search.is_some() || self.prompt.is_some();
+        let channel = |a: &App, c: Ch| match c {
+            Ch::Active => Some(a.active),
+            Ch::Id(n) => (n < a.count()).then_some(n),
+        };
+        match cmd {
+            Cmd::Paste { channel: c, n } => {
+                if busy || !self.enabled || self.locked {
+                    return remote::NOT_NOW;
+                }
+                let Some(ch) = channel(self, c) else { return remote::NOT_FOUND };
+                let Some(clip) = self.channels[ch as usize].clips.get(n as usize - 1) else {
+                    return remote::NOT_FOUND;
+                };
+                let (id, kind) = (clip.id, clip.kind);
+                let ctrl_down = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } < 0;
+                match self.put_on_clipboard(hwnd, id, pastemode::quick_format(self.settings.default_format, kind)) {
+                    Ok(()) => {
+                        self.send_paste(hwnd, ctrl_down);
+                        remote::OK
+                    }
+                    Err(e) => {
+                        dlog!("command line: paste: {e}");
+                        remote::FAILED
+                    }
+                }
+            }
+            Cmd::Add(text) => {
+                let text = text.unwrap_or_default();
+                if !self.enabled {
+                    return remote::NOT_NOW;
+                }
+                if text.is_empty() {
+                    return remote::BAD_ARGS;
+                }
+                self.add_text_clip(self.active, &text);
+                remote::OK
+            }
+            Cmd::SwitchTo(n) => {
+                if busy {
+                    return remote::NOT_NOW;
+                }
+                if n > self.count() {
+                    return remote::NOT_FOUND;
+                }
+                self.action_channel(hwnd, n);
+                remote::OK
+            }
+            Cmd::Clear { channel: c, fixed_too } => {
+                if busy {
+                    return remote::NOT_NOW;
+                }
+                let Some(ch) = channel(self, c) else { return remote::NOT_FOUND };
+                self.clear_channel(hwnd, ch, fixed_too);
+                remote::OK
+            }
+        }
+    }
+
+    /// Stores `text` as a new clip of `channel`, as `--add`, the Organizer's
+    /// New clip and Join do: the checks of a copy apply (never_record, a
+    /// duplicate), but it isn't added to the history, since nothing was copied.
+    pub(super) fn add_text_clip(&mut self, channel: u32, text: &str) {
+        let clip = capture::text_clip(text, worker::now_utc_ms());
+        dlog!("a text of {} characters stored in channel {channel}", text.chars().count());
+        self.worker.store(Box::new(clip), channel, 0, false);
     }
 }

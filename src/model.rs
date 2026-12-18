@@ -266,9 +266,34 @@ pub fn sort_by_ids(clips: &mut [ClipMeta], ids: &[i64]) {
     clips.sort_by_cached_key(|c| rank(c.id));
 }
 
+/// Joins texts one per line, in the order given (oldest first, the order
+/// they were copied). One line break at the end of a part is dropped, so a
+/// copied line doesn't leave a blank line after it.
+pub fn join_texts<S: AsRef<str>>(parts: &[S]) -> String {
+    let trimmed: Vec<&str> = parts
+        .iter()
+        .map(|p| {
+            let p = p.as_ref();
+            p.strip_suffix("\r\n").or_else(|| p.strip_suffix('\n')).unwrap_or(p)
+        })
+        .collect();
+    trimmed.join("\r\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joins_one_per_line() {
+        assert_eq!(join_texts(&["A", "B", "C"]), "A\r\nB\r\nC");
+        assert_eq!(join_texts(&["A\r\n", "B\n", "C\r\n"]), "A\r\nB\r\nC");
+        // Only one line break is dropped: a blank line meant on purpose stays.
+        assert_eq!(join_texts(&["A\n\n", "B"]), "A\n\r\nB");
+        assert_eq!(join_texts(&["", "B"]), "\r\nB");
+        assert_eq!(join_texts(&["only\n"]), "only");
+        assert_eq!(join_texts::<&str>(&[]), "");
+    }
 
     /// Items are letters; upper case means fixed.
     fn fixed(c: &char) -> bool {

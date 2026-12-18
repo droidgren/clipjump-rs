@@ -153,17 +153,18 @@ pub(crate) fn local_time(ms: i64) -> String {
     format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
 }
 
-/// Points stdout at the parent's console unless it is already redirected.
-/// Also for `--version`.
+/// Points stdout and stderr at the parent's console, each unless it is
+/// already redirected. Also for `--version` and the commands to the running
+/// copy.
 pub(crate) fn attach_console() {
+    let usable = |which| unsafe {
+        GetStdHandle(which).is_ok_and(|h| !h.is_invalid() && !h.0.is_null() && GetFileType(h) != FILE_TYPE_UNKNOWN)
+    };
+    let missing: Vec<_> = [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].into_iter().filter(|&w| !usable(w)).collect();
+    if missing.is_empty() {
+        return;
+    }
     unsafe {
-        if let Ok(h) = GetStdHandle(STD_OUTPUT_HANDLE)
-            && !h.is_invalid()
-            && !h.0.is_null()
-            && GetFileType(h) != FILE_TYPE_UNKNOWN
-        {
-            return;
-        }
         if AttachConsole(ATTACH_PARENT_PROCESS).is_err() {
             return;
         }
@@ -176,8 +177,9 @@ pub(crate) fn attach_console() {
             FILE_FLAGS_AND_ATTRIBUTES(0),
             None,
         ) {
-            let _ = SetStdHandle(STD_OUTPUT_HANDLE, con);
-            let _ = SetStdHandle(STD_ERROR_HANDLE, con);
+            for which in missing {
+                let _ = SetStdHandle(which, con);
+            }
         }
     }
 }

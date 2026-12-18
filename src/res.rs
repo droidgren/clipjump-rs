@@ -52,6 +52,8 @@ pub const IDC_INCOGNITO_KEY: i32 = 1038;
 /// Opens the Privacy dialog; and its summary.
 pub const IDC_PRIVACY: i32 = 1039;
 pub const IDC_PRIVACY_SUMMARY: i32 = 1040;
+pub const IDC_QUICK_PASTE: i32 = 1041;
+pub const IDC_QUICK_PASTE_CHANNEL: i32 = 1042;
 
 /// The one-line input dialog (Tags, Rename channel).
 pub const IDD_TAGS: u16 = 102;
@@ -116,6 +118,8 @@ pub const IDC_ORG_UP: i32 = 1711;
 pub const IDC_ORG_DOWN: i32 = 1712;
 pub const IDC_ORG_COPY: i32 = 1713;
 pub const IDC_ORG_DELETE: i32 = 1714;
+pub const IDC_ORG_FIND: i32 = 1715;
+pub const IDC_ORG_FIND_LABEL: i32 = 1716;
 
 /// The formats Z steps through in paste mode.
 pub const IDD_CYCLE: u16 = 109;
@@ -144,6 +148,8 @@ pub const IDC_LIM_NOTE: i32 = 1904;
 
 /// The Privacy dialog (from Settings).
 pub const IDD_PRIVACY: u16 = 111;
+/// Several lines of text (New clip); the same control ids as `IDD_TAGS`.
+pub const IDD_TEXT: u16 = 112;
 pub const IDC_PRV_KEEP_SESSION: i32 = 2001;
 pub const IDC_PRV_PATTERNS: i32 = 2002;
 pub const IDC_PRV_CARDS: i32 = 2003;

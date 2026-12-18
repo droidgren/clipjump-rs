@@ -358,6 +358,31 @@ impl Store {
         Ok(Some(Payload { text, formats }))
     }
 
+    /// What a clip holds, for its properties (the Organizer's Alt+Enter): the
+    /// text as `CF_13` (UTF-16 bytes with the NUL), then each stored format's
+    /// name and size, in the order they were stored. None if it is gone.
+    pub fn format_sizes(&self, id: i64) -> Result<Option<Vec<(String, u64)>>> {
+        let mut s = self.db.prepare("SELECT text FROM clip WHERE id = ?1")?;
+        s.bind_i64(1, id)?;
+        if !s.step()? {
+            return Ok(None);
+        }
+        let mut out = Vec::new();
+        if let Some(t) = s.col_text(0) {
+            out.push((
+                crate::capture::format_name(crate::capture::CF_UNICODETEXT),
+                (t.encode_utf16().count() as u64 + 1) * 2,
+            ));
+        }
+        drop(s);
+        let mut s = self.db.prepare("SELECT name, length(data) FROM clip_format WHERE clip_id = ?1 ORDER BY rowid")?;
+        s.bind_i64(1, id)?;
+        while s.step()? {
+            out.push((s.col_text(0).unwrap_or_default(), s.col_i64(1).max(0) as u64));
+        }
+        Ok(Some(out))
+    }
+
     /// The picture an image clip's preview shows: its thumbnail, or for an
     /// image small enough to have none, the stored PNG itself.
     pub fn thumb(&self, id: i64) -> Result<Option<Vec<u8>>> {
@@ -1464,6 +1489,19 @@ mod tests {
         let mut texts = s.search_texts().unwrap();
         texts.sort();
         assert_eq!(texts, [(a, "alpha\nwork".to_string()), (b, "1 item\nx.txt".to_string())]);
+    }
+
+    #[test]
+    fn format_sizes_list_the_text_and_each_format() {
+        let t = TempDir::new("formats");
+        let s = Store::open(&t.db()).unwrap();
+        let rich = NewClip { formats: vec![("HTML Format".into(), vec![0; 300])], ..clip("abc", 1) };
+        let a = s.add(0, &rich).unwrap().id;
+        assert_eq!(s.format_sizes(a).unwrap(), Some(vec![("CF_13".to_string(), 8), ("HTML Format".to_string(), 300)]));
+        let files = NewClip { kind: Kind::Files, text: None, preview: "x".into(), ..clip("f", 2) };
+        let b = s.add(0, &files).unwrap().id;
+        assert_eq!(s.format_sizes(b).unwrap(), Some(vec![("CF_16".to_string(), 4)]));
+        assert_eq!(s.format_sizes(999).unwrap(), None);
     }
 
     #[test]

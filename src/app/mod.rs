@@ -58,7 +58,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
-use windows::Win32::System::DataExchange::{AddClipboardFormatListener, RemoveClipboardFormatListener};
+use windows::Win32::System::DataExchange::{AddClipboardFormatListener, COPYDATASTRUCT, RemoveClipboardFormatListener};
 use windows::Win32::System::Diagnostics::Debug::Beep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::{
@@ -74,8 +74,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
     GetForegroundWindow, GetMessageW, KillTimer, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassExW,
     RegisterWindowMessageW, SetTimer, TranslateMessage, WM_APP, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_CONTEXTMENU,
-    WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
-    WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    WM_COPYDATA, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW,
+    WS_EX_TOOLWINDOW, WS_POPUP, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::{Error, PCWSTR, w};
 
@@ -98,7 +98,7 @@ use crate::tray::{Command, MenuState, Tray};
 use crate::worker::{self, Event, Target, Worker};
 use crate::{
     about, capture, caret, channel_dlg, dlog, edit, explorer, foreground, ignore_dlg, launch, organizer_dlg, paste,
-    startup, strings, tags_dlg, update,
+    remote, startup, strings, tags_dlg, update,
 };
 
 mod channels;
@@ -205,6 +205,20 @@ const HK_COPY_FOLDER_PATH: i32 = 8;
 const HK_COPY_FILE_DATA: i32 = 9;
 const HK_DISABLE: i32 = 10;
 const HK_INCOGNITO: i32 = 11;
+/// Quick paste: `HK_QUICK + n` for the modifiers with digit n, and
+/// `HK_QUICK_NUMPAD + n` with numpad n (n = 1 to 9).
+const HK_QUICK: i32 = 20;
+const HK_QUICK_NUMPAD: i32 = 30;
+const HK_QUICK_ALL: [i32; 18] = {
+    let mut ids = [0; 18];
+    let mut n = 0;
+    while n < 9 {
+        ids[n] = HK_QUICK + 1 + n as i32;
+        ids[9 + n] = HK_QUICK_NUMPAD + 1 + n as i32;
+        n += 1;
+    }
+    ids
+};
 const HK_ALL: [i32; 11] = [
     HK_ACTION_MODE,
     HK_PITSWAP,
@@ -306,6 +320,8 @@ struct App {
     /// makes isn't recorded.
     native_copy: Option<u32>,
     watchdog: Watchdog,
+    /// The Organizer's Ctrl+O: the clip to open paste mode on once it closes.
+    org_open_pm: Option<i64>,
     /// Check for updates: running, and its result if it waits to be shown.
     update_checking: bool,
     update_result: Option<update::Outcome>,
@@ -443,6 +459,10 @@ impl App {
     /// Accepts a sequence number reported for the clipboard, unless a newer
     /// one is already known (events can arrive after our own write).
     fn sync(&mut self, seq: u32, clip: Option<i64>) {
+        // 0: a clip stored without touching the clipboard (`--add`, New clip).
+        if seq == 0 {
+            return;
+        }
         if self.synced_seq == 0 || seq.wrapping_sub(self.synced_seq) as i32 >= 0 {
             self.synced_seq = seq;
             self.synced_clip = clip;
@@ -690,6 +710,7 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
                 hold_pending: false,
                 native_copy: None,
                 watchdog: Watchdog::default(),
+                org_open_pm: None,
                 update_checking: false,
                 update_result: None,
                 hook: hook.ok(),
@@ -755,6 +776,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             run_command(hwnd, Command::Organizer);
             LRESULT(0)
         }
+        WM_HOTKEY if HK_QUICK_ALL.contains(&(wparam.0 as i32)) => {
+            let n = (wparam.0 as i32 - HK_QUICK) % (HK_QUICK_NUMPAD - HK_QUICK);
+            with_app(|a| a.quick_paste(hwnd, n as u32));
+            LRESULT(0)
+        }
+        // A command from the command line (`remote`): the answer is its code.
+        WM_COPYDATA => LRESULT(on_copy_data(hwnd, lparam)),
         WM_HOTKEY if matches!(wparam.0 as i32, HK_COPY_FILE_PATH | HK_COPY_FOLDER_PATH | HK_COPY_FILE_DATA) => {
             let what = match wparam.0 as i32 {
                 HK_COPY_FILE_PATH => FromExplorer::Paths,
@@ -848,7 +876,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 // before it stops.
                 a.poll_edits(hwnd);
                 hook::clear_prompt();
-                for id in HK_ALL {
+                for id in HK_ALL.into_iter().chain(HK_QUICK_ALL) {
                     unsafe {
                         let _ = UnregisterHotKey(Some(hwnd), id);
                     }
@@ -892,6 +920,36 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
+}
+
+/// `WM_COPYDATA`: runs a command from the command line and returns
+/// `remote::REPLY_BASE` plus its exit code; 0 for data that isn't ours.
+fn on_copy_data(hwnd: HWND, lparam: LPARAM) -> isize {
+    // SAFETY: Windows hands over a valid COPYDATASTRUCT for this call only.
+    let Some(cds) = (unsafe { (lparam.0 as *const COPYDATASTRUCT).as_ref() }) else { return 0 };
+    if cds.dwData != remote::MAGIC {
+        return 0;
+    }
+    let data: &[u16] = if cds.lpData.is_null() || cds.cbData < 2 {
+        &[]
+    } else {
+        // SAFETY: cbData bytes at lpData, read only while this message is handled.
+        unsafe { std::slice::from_raw_parts(cds.lpData as *const u16, cds.cbData as usize / 2) }
+    };
+    let code = match remote::decode(data) {
+        Some(cmd) => {
+            dlog!("command line: {}", cmd.describe());
+            with_app(|a| a.remote(hwnd, cmd)).unwrap_or(remote::NOT_NOW)
+        }
+        None => {
+            dlog!("command line: data not understood");
+            remote::BAD_ARGS
+        }
+    };
+    if code != remote::OK {
+        dlog!("command line: exit code {code}");
+    }
+    remote::REPLY_BASE + code as isize
 }
 
 fn on_timer(hwnd: HWND, id: usize) {
