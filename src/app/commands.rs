@@ -375,7 +375,7 @@ pub(super) fn run_command(hwnd: HWND, cmd: Command) {
             })
             .flatten();
             if let Some((hinst, paths)) = ctx {
-                about::show(hinst, &paths);
+                about::show(hinst, &paths, hwnd);
                 with_app(|a| a.about_open = false);
             }
         }
@@ -397,6 +397,16 @@ pub(super) fn run_command(hwnd: HWND, cmd: Command) {
             if let Choice::Save(new) = settings_dlg::show(hinst, &current, clips, &history) {
                 with_app(|a| a.save_settings(hwnd, *new));
             }
+        }
+        Command::CheckUpdates => {
+            // Only now, when asked: nothing checks at startup (decision 22).
+            with_app(|a| {
+                if !a.update_checking {
+                    a.update_checking = true;
+                    update::start(hwnd, WM_APP_UPDATE);
+                }
+                a.show_toast(hwnd, strings::TOAST_CHECKING_UPDATES, TOAST_MS);
+            });
         }
         Command::OpenDataFolder => {
             if let Some(dir) = with_app(|a| a.paths.data_dir()) {
@@ -498,5 +508,25 @@ pub(super) fn history_request(hwnd: HWND, r: Request) -> Result<(), String> {
             with_app(|a| a.worker.clear_history());
             Ok(())
         }
+    }
+}
+
+/// Shows a finished update check's result, with the app state released, unless
+/// paste mode, a search, a prompt or a modal dialog is open: then a timer
+/// tries again.
+pub(super) fn show_update(hwnd: HWND) {
+    let ready = with_app(|a| {
+        if a.pm.is_active() || a.prompt.is_some() || a.search.is_some() || a.modal {
+            unsafe { SetTimer(Some(hwnd), TIMER_UPDATE_SHOW, UPDATE_SHOW_MS, None) };
+            return None;
+        }
+        unsafe {
+            let _ = KillTimer(Some(hwnd), TIMER_UPDATE_SHOW);
+        }
+        a.update_result.take().map(|o| (a.hinst, o))
+    })
+    .flatten();
+    if let Some((hinst, outcome)) = ready {
+        update::show(hinst, &outcome);
     }
 }

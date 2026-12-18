@@ -724,14 +724,63 @@ pub const ALREADY_RUNNING: &str =
 
 pub const ABOUT_TITLE: &str = "About Clipjump Rust";
 pub const ABOUT_TAGLINE: &str = "A clipboard manager for Windows.";
-/// The required attribution: the NOTICE/README sentence, with the links on their own line.
-pub const ABOUT_ATTRIBUTION: &str = "Clipjump Rust is an unofficial Rust port of Clipjump by Avi Aryan. \
-Not affiliated with or endorsed by the original author.\n\
-Clipjump: <a href=\"https://github.com/aviaryan/Clipjump\">github.com/aviaryan/Clipjump</a> \u{00B7} \
+/// Who made it (decision 22): the author, and the original's author with its
+/// links. README and NOTICE say the same.
+pub const ABOUT_ATTRIBUTION: &str = "Clipjump Rust by droidgren \u{00B7} \
+<a href=\"https://github.com/droidgren\">github.com/droidgren</a>\n\
+<a href=\"https://github.com/droidgren/clipjump-rs\">github.com/droidgren/clipjump-rs</a>\n\n\
+Originally made by Avi Aryan in AutoHotkey:\n\
+<a href=\"https://github.com/aviaryan/Clipjump\">github.com/aviaryan/Clipjump</a> \u{00B7} \
 <a href=\"http://clipjump.sourceforge.net\">clipjump.sourceforge.net</a>";
 pub const ABOUT_LICENSE: &str = "Licensed under the Apache License 2.0.";
+/// About's link to "Check for updates..." (`about::UPDATE_LINK`).
+pub const ABOUT_CHECK_UPDATES: &str = "<a href=\"clipjump-rs:check-updates\">Check for updates...</a>";
 pub const ABOUT_DETAILS_SHOW: &str = "Show details";
 pub const ABOUT_DETAILS_HIDE: &str = "Hide details";
+
+/// The commit this exe was built from (build.rs): a short hash, with
+/// "-dirty" for uncommitted changes, or "unknown".
+pub const COMMIT: &str = env!("CJRS_COMMIT");
+
+/// About's details: "Build: 0.7.0 (abc1234)".
+pub fn build_line() -> String {
+    format!("Build: {VERSION} ({COMMIT})")
+}
+
+// Check for updates (only when chosen; decision 22).
+
+pub const MENU_CHECK_UPDATES: &str = "Check for &updates...";
+pub const TOAST_CHECKING_UPDATES: &str = "Checking for updates...";
+pub const UPDATE_TITLE: &str = "Check for updates - Clipjump Rust";
+pub fn update_available(version: &str) -> String {
+    format!("Version {version} is available")
+}
+pub fn update_available_detail(current: &str) -> String {
+    format!("You have version {current}.")
+}
+pub const UPDATE_LATEST: &str = "You have the latest version";
+pub fn update_latest_detail(current: &str, latest: &str) -> String {
+    if current == latest {
+        format!("{APP_NAME} {current} is the latest release.")
+    } else {
+        format!("You have version {current}; the latest release is {latest}.")
+    }
+}
+pub const UPDATE_OPEN_PAGE: &str = "Open the release page";
+pub const UPDATE_FAILED: &str = "Could not check for updates";
+pub const UPDATE_NO_RELEASE: &str = "No release of Clipjump Rust has been published yet.";
+pub const UPDATE_RATE_LIMIT: &str =
+    "GitHub turned the request down: too many requests from this network. Try again in an hour.";
+pub fn update_http_status(status: u32) -> String {
+    format!("GitHub answered with HTTP status {status}.")
+}
+pub const UPDATE_BAD_REPLY: &str = "GitHub's reply wasn't a release of Clipjump Rust.";
+pub const UPDATE_TIMEOUT: &str = "GitHub didn't answer within 10 seconds.";
+pub const UPDATE_NO_CONNECTION: &str = "Could not connect to GitHub. Check the network connection.";
+pub const UPDATE_NOT_SECURE: &str = "Could not make a secure connection to GitHub.";
+pub fn update_error_code(code: u32) -> String {
+    format!("Could not reach GitHub (WinHTTP error {code}).")
+}
 
 pub const MODE_PORTABLE: &str = "portable (next to the exe)";
 pub const MODE_APPDATA: &str = "per-user (%APPDATA%)";
@@ -753,11 +802,12 @@ Paste mode works there when Clipjump Rust is installed for all users (see the RE
 
 pub const ERR_TITLE: &str = "Clipjump Rust - error";
 
-pub const USAGE: &str = "Usage: clipjump-rs.exe [--debug] [--data <folder>] [--list] [--exit]\n\n\
+pub const USAGE: &str = "Usage: clipjump-rs.exe [--debug] [--data <folder>] [--list] [--exit] [--version]\n\n\
 --debug          write a log file to the data folder\n\
 --data <folder>  keep settings and data in <folder>\n\
 --list           print the stored clips' details (not their contents) and exit\n\
---exit           ask the running Clipjump Rust to exit, and wait for it";
+--exit           ask the running Clipjump Rust to exit, and wait for it\n\
+--version        print the version and the commit it was built from";
 
 /// The history line of --list: "History: 12 entries, 3.4 KB".
 pub fn list_history(n: usize, size: &str) -> String {

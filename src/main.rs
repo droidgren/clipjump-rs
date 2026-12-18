@@ -1,4 +1,5 @@
-//! Clipjump Rust: an unofficial Rust port of Clipjump by Avi Aryan.
+//! Clipjump Rust by droidgren: an unofficial Rust port of Clipjump, originally
+//! made by Avi Aryan in AutoHotkey.
 //! See PLAN.md for the design.
 
 #![windows_subsystem = "windows"]
@@ -43,6 +44,7 @@ mod store;
 mod strings;
 mod tags_dlg;
 mod tray;
+mod update;
 mod wide;
 mod worker;
 
@@ -61,6 +63,14 @@ fn main() {
             std::process::exit(2);
         }
     };
+
+    // --version: "Clipjump Rust 0.7.0 (abc1234)", to the console as --list.
+    if args.version {
+        list::attach_console();
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout(), "{} {} ({})", strings::APP_NAME, strings::VERSION, strings::COMMIT);
+        std::process::exit(0);
+    }
 
     // --exit (for the setup) only talks to the running copy.
     if args.exit {

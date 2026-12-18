@@ -1,16 +1,23 @@
-//! Embeds the icon, manifest and version resource.
+//! Embeds the icon, manifest and version resource, and sets `CJRS_COMMIT`.
 //!
 //! The .rc and manifest are templates in `res/`. The version comes from
 //! Cargo.toml so it is set in one place only.
+//!
+//! `CJRS_COMMIT` (About's details, `--version`) is the commit the exe is built
+//! from: GitHub Actions' `GITHUB_SHA`, else `git rev-parse --short HEAD` with
+//! "-dirty" if tracked files have changes, else "unknown".
 
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let res = manifest_dir.join("res");
+
+    println!("cargo:rustc-env=CJRS_COMMIT={}", commit(&manifest_dir));
 
     for f in ["clipjump-rs.rc.in", "clipjump-rs.exe.manifest", "clipjump-rs.ico"] {
         println!("cargo:rerun-if-changed=res/{f}");
@@ -49,6 +56,44 @@ fn main() {
     fs::write(&rc_out, rc).unwrap();
 
     embed_resource::compile(&rc_out, embed_resource::NONE).manifest_required().unwrap();
+}
+
+/// The commit being built (see the top of this file).
+fn commit(dir: &Path) -> String {
+    println!("cargo:rerun-if-env-changed=GITHUB_SHA");
+    if let Ok(sha) = env::var("GITHUB_SHA")
+        && sha.len() >= 7
+        && sha.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return sha[..7].to_string();
+    }
+    // Rebuild when HEAD moves: a new commit or another branch.
+    let git = dir.join(".git");
+    if git.is_dir() {
+        println!("cargo:rerun-if-changed=.git/HEAD");
+        println!("cargo:rerun-if-changed=.git/packed-refs");
+        if let Ok(head) = fs::read_to_string(git.join("HEAD"))
+            && let Some(r) = head.trim().strip_prefix("ref: ")
+        {
+            println!("cargo:rerun-if-changed=.git/{r}");
+        }
+    }
+    let run = |args: &[&str]| {
+        Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    match run(&["rev-parse", "--short=7", "HEAD"]) {
+        Some(sha) if !sha.is_empty() => {
+            let dirty = run(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| !s.is_empty());
+            if dirty { format!("{sha}-dirty") } else { sha }
+        }
+        _ => "unknown".into(),
+    }
 }
 
 fn read(p: &Path) -> String {

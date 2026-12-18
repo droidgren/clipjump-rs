@@ -1,0 +1,110 @@
+# Builds a release from a pushed tag vX.Y.Z and makes a draft GitHub Release
+# with the portable zip, the setup and SHA256SUMS.txt (PLAN-M11-M14.md, M11).
+# The draft is published by hand after the manual checks. Releases are
+# unsigned for now (PLAN.md §7).
+#
+# Run by hand (workflow_dispatch) with dry_run, it builds and uploads the
+# same files as an artifact, without the tag check and without a release.
+# Run by hand on a tag without dry_run, it does what a pushed tag does.
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only build and upload the files (no tag check, no release)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  IS_RELEASE: ${{ github.ref_type == 'tag' && (github.event_name == 'push' || !inputs.dry_run) }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      release: ${{ env.IS_RELEASE }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check the tag, write the release notes
+        if: env.IS_RELEASE == 'true'
+        shell: powershell
+        run: '& .\tools\release\check.ps1 -Tag "${{ github.ref_name }}"'
+
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      # Releases build from scratch: no cache.
+
+      - name: Test
+        run: |
+          cargo test --locked
+          cargo test --locked --features bundled-sqlite
+
+      - name: NSIS
+        run: |
+          if ! command -v makensis >/dev/null && [ ! -f "/c/Program Files (x86)/NSIS/makensis.exe" ] && [ ! -f "/c/Program Files/NSIS/makensis.exe" ]; then
+            choco install nsis -y --no-progress
+          fi
+
+      - name: Build the exes and the setup
+        shell: powershell
+        run: '& .\tools\installer\build.ps1'
+
+      - name: Check imports
+        shell: powershell
+        run: '& .\tools\release\check-imports.ps1'
+
+      - name: Pack and list sizes
+        shell: powershell
+        run: '& .\tools\release\package.ps1'
+
+      - name: Add the release notes
+        if: env.IS_RELEASE == 'true'
+        run: cp target/release-notes.md target/dist-notes.md
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-files
+          path: |
+            target/dist/
+            target/dist-notes.md
+          retention-days: 14
+          if-no-files-found: warn
+
+  release:
+    needs: build
+    if: needs.build.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-files
+          path: files
+
+      - name: Make the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --verify-tag \
+            --title "Clipjump Rust ${TAG#v}" \
+            --notes-file files/dist-notes.md \
+            files/dist/*

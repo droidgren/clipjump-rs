@@ -13,6 +13,8 @@ pub struct Args {
     pub list: bool,
     /// `--exit`: ask the running copy to exit, wait for it, and exit.
     pub exit: bool,
+    /// `--version`: print the version and build, and exit.
+    pub version: bool,
 }
 
 impl Args {
@@ -27,6 +29,8 @@ impl Args {
                 out.list = true;
             } else if s == "--exit" {
                 out.exit = true;
+            } else if s == "--version" {
+                out.version = true;
             } else if s == "--data" {
                 let dir = it.next().ok_or("--data needs a folder")?;
                 out.data_dir = Some(non_empty(dir.into())?);
@@ -66,6 +70,8 @@ mod tests {
         assert_eq!(b.data_dir, Some(PathBuf::from("rel")));
         assert!(b.list && !b.debug && !b.exit);
         assert!(parse(&["--exit"]).unwrap().exit);
+        let v = parse(&["--version"]).unwrap();
+        assert!(v.version && !v.list && !v.exit);
     }
 
     #[test]

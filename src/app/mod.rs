@@ -98,7 +98,7 @@ use crate::tray::{Command, MenuState, Tray};
 use crate::worker::{self, Event, Target, Worker};
 use crate::{
     about, capture, caret, channel_dlg, dlog, edit, explorer, foreground, ignore_dlg, launch, organizer_dlg, paste,
-    startup, strings, tags_dlg,
+    startup, strings, tags_dlg, update,
 };
 
 mod channels;
@@ -128,6 +128,11 @@ const WM_APP_WORKER: u32 = WM_APP + 3;
 const WM_APP_HOOK: u32 = WM_APP + 4;
 /// Posted by the search box; wParam is a `search_box::SB_*` code.
 const WM_APP_SEARCH: u32 = WM_APP + 5;
+/// Posted by About's "Check for updates..." link; wParam is
+/// `Command::CheckUpdates` (no other command is taken this way).
+pub const WM_APP_COMMAND: u32 = WM_APP + 6;
+/// Posted by the update check's thread; lParam is its result (`update::take`).
+const WM_APP_UPDATE: u32 = WM_APP + 7;
 
 /// `NIN_SELECT | NINF_KEY`: Enter or Space on the focused tray icon.
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
@@ -175,6 +180,10 @@ const HOLD_WAIT_MS: u32 = 1500;
 /// With `win_shortcuts`, a clipboard change this soon after Ctrl+C or Ctrl+X
 /// isn't recorded.
 const NATIVE_COPY_MS: u32 = 1000;
+/// An update check's result waits while paste mode, a search or a prompt is
+/// open; this timer looks again.
+const TIMER_UPDATE_SHOW: usize = 12;
+const UPDATE_SHOW_MS: u32 = 500;
 
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static EXIT_REQUESTED: AtomicU32 = AtomicU32::new(0);
@@ -286,6 +295,9 @@ struct App {
     /// makes isn't recorded.
     native_copy: Option<u32>,
     watchdog: Watchdog,
+    /// Check for updates: running, and its result if it waits to be shown.
+    update_checking: bool,
+    update_result: Option<update::Outcome>,
     // Stopped before the worker, so no key reaches a half-closed app.
     hook: Option<Hook>,
     fg_watch: Option<foreground::Watch>,
@@ -644,6 +656,8 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
                 hold_pending: false,
                 native_copy: None,
                 watchdog: Watchdog::default(),
+                update_checking: false,
+                update_result: None,
                 hook: hook.ok(),
                 fg_watch: Some(fg_watch),
                 worker,
@@ -740,6 +754,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             on_tray(hwnd, wparam, lparam);
             LRESULT(0)
         }
+        WM_APP_COMMAND => {
+            if wparam.0 == Command::CheckUpdates as usize {
+                run_command(hwnd, Command::CheckUpdates);
+            }
+            LRESULT(0)
+        }
+        WM_APP_UPDATE => {
+            // SAFETY: posted by `update::start`, taken once here.
+            let outcome = unsafe { update::take(lparam) };
+            with_app(|a| {
+                a.update_checking = false;
+                a.update_result = Some(outcome);
+            });
+            show_update(hwnd);
+            LRESULT(0)
+        }
         WM_APP_ANOTHER_INSTANCE => {
             dlog!("another instance was started");
             with_app(|a| a.tray.ensure());
@@ -829,6 +859,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 
 fn on_timer(hwnd: HWND, id: usize) {
     match id {
+        TIMER_UPDATE_SHOW => show_update(hwnd),
         TIMER_CAPTURE => {
             unsafe {
                 let _ = KillTimer(Some(hwnd), TIMER_CAPTURE);

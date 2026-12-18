@@ -43,10 +43,11 @@ pub enum Command {
     History = 10,
     ToggleIncognito = 11,
     Organizer = 12,
+    CheckUpdates = 13,
 }
 
 impl Command {
-    const ALL: [Command; 10] = [
+    const ALL: [Command; 11] = [
         Command::About,
         Command::Exit,
         Command::Settings,
@@ -57,9 +58,10 @@ impl Command {
         Command::History,
         Command::ToggleIncognito,
         Command::Organizer,
+        Command::CheckUpdates,
     ];
 
-    fn from_id(id: u32) -> Option<Command> {
+    pub fn from_id(id: u32) -> Option<Command> {
         Command::ALL.into_iter().find(|c| *c as u32 == id)
     }
 }
@@ -196,7 +198,7 @@ impl Tray {
     /// command. Runs a modal loop: don't hold app state borrowed across it.
     pub fn show_menu(hwnd: HWND, pt: POINT, state: MenuState) -> Option<Command> {
         let check = |on: bool| if on { MF_CHECKED } else { MENU_ITEM_FLAGS(0) };
-        let items: [Option<(Command, &str, MENU_ITEM_FLAGS)>; 14] = [
+        let items: [Option<(Command, &str, MENU_ITEM_FLAGS)>; 15] = [
             Some((Command::ActionMode, strings::MENU_ACTION_MODE, MENU_ITEM_FLAGS(0))),
             Some((Command::History, strings::MENU_HISTORY, MENU_ITEM_FLAGS(0))),
             Some((Command::Organizer, strings::MENU_ORGANIZER, MENU_ITEM_FLAGS(0))),
@@ -208,6 +210,7 @@ impl Tray {
             Some((Command::ToggleIncognito, strings::MENU_INCOGNITO, check(state.incognito))),
             Some((Command::ToggleEnabled, strings::MENU_DISABLE, check(!state.enabled))),
             None,
+            Some((Command::CheckUpdates, strings::MENU_CHECK_UPDATES, MENU_ITEM_FLAGS(0))),
             Some((Command::About, strings::MENU_ABOUT, MENU_ITEM_FLAGS(0))),
             None,
             Some((Command::Exit, strings::MENU_EXIT, MENU_ITEM_FLAGS(0))),

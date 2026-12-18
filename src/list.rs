@@ -134,7 +134,8 @@ pub(crate) fn local_time(ms: i64) -> String {
 }
 
 /// Points stdout at the parent's console unless it is already redirected.
-fn attach_console() {
+/// Also for `--version`.
+pub(crate) fn attach_console() {
     unsafe {
         if let Ok(h) = GetStdHandle(STD_OUTPUT_HANDLE)
             && !h.is_invalid()

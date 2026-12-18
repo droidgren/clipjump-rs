@@ -1,0 +1,6 @@
+# The toolchain CI, releases and local builds use (PLAN.md §10, decision 22).
+# Raise it on purpose, together with the README's Size measurements.
+[toolchain]
+channel = "1.100"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

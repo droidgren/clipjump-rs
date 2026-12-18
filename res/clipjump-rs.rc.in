@@ -18,15 +18,15 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName", "clipjump-rs contributors"
+            VALUE "CompanyName", "droidgren"
             VALUE "FileDescription", "Clipjump Rust clipboard manager@VARIANT@"
             VALUE "FileVersion", "@VERSION@"
             VALUE "InternalName", "clipjump-rs"
-            VALUE "LegalCopyright", "Copyright 2026 clipjump-rs contributors. Licensed under the Apache License 2.0."
+            VALUE "LegalCopyright", "Copyright 2026 droidgren. Licensed under the Apache License 2.0."
             VALUE "OriginalFilename", "clipjump-rs.exe"
             VALUE "ProductName", "Clipjump Rust"
             VALUE "ProductVersion", "@VERSION@"
-            VALUE "Comments", "Unofficial Rust port of Clipjump by Avi Aryan. Not affiliated with or endorsed by the original author."
+            VALUE "Comments", "Rust port of Clipjump, originally made by Avi Aryan in AutoHotkey."
         END
     END
     BLOCK "VarFileInfo"

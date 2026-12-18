@@ -1,0 +1,81 @@
+# Checks every push to main and every pull request (PLAN-M11-M14.md, M11):
+# format, lints, tests, the setup build, imports and sizes. No secrets are
+# used, so pull requests from forks run with a read-only token.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
+  pull_request:
+    paths-ignore: ['**.md', 'docs/**']
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --features bundled-sqlite -- -D warnings
+          cargo clippy --locked --all-targets --features uiaccess -- -D warnings
+
+      # The #[ignore] clipboard tests stay manual: a hosted runner's clipboard
+      # isn't reliable.
+      - name: Test
+        run: |
+          cargo test --locked
+          cargo test --locked --features bundled-sqlite
+
+      - name: NSIS
+        run: |
+          if ! command -v makensis >/dev/null && [ ! -f "/c/Program Files (x86)/NSIS/makensis.exe" ] && [ ! -f "/c/Program Files/NSIS/makensis.exe" ]; then
+            choco install nsis -y --no-progress
+          fi
+
+      - name: Build the exes and the setup
+        shell: powershell
+        run: '& .\tools\installer\build.ps1'
+
+      - name: Check imports
+        shell: powershell
+        run: '& .\tools\release\check-imports.ps1'
+
+      - name: Pack and list sizes
+        shell: powershell
+        run: '& .\tools\release\package.ps1'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clipjump-rs-${{ github.sha }}
+          path: |
+            target/dist/
+            target/release/clipjump-rs.exe
+          retention-days: 14
+          if-no-files-found: error

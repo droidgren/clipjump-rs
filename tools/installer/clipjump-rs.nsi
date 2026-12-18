@@ -74,8 +74,9 @@ VIAddVersionKey "ProductName" "${APP}"
 VIAddVersionKey "FileDescription" "${APP} setup"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
-VIAddVersionKey "LegalCopyright" "Apache License 2.0"
-VIAddVersionKey "Comments" "An unofficial Rust port of Clipjump by Avi Aryan."
+VIAddVersionKey "CompanyName" "droidgren"
+VIAddVersionKey "LegalCopyright" "Copyright 2026 droidgren. Licensed under the Apache License 2.0."
+VIAddVersionKey "Comments" "Rust port of Clipjump, originally made by Avi Aryan in AutoHotkey."
 
 !include MUI2.nsh
 !include nsDialogs.nsh
@@ -277,7 +278,9 @@ FunctionEnd
   WriteRegStr ${ROOT} "${UNINST_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr ${ROOT} "${UNINST_KEY}" "UninstallString" '"$INSTDIR\${UNINSTALLER}"'
   WriteRegStr ${ROOT} "${UNINST_KEY}" "QuietUninstallString" '"$INSTDIR\${UNINSTALLER}" /S'
-  WriteRegStr ${ROOT} "${UNINST_KEY}" "Comments" "An unofficial Rust port of Clipjump by Avi Aryan"
+  WriteRegStr ${ROOT} "${UNINST_KEY}" "Publisher" "droidgren"
+  WriteRegStr ${ROOT} "${UNINST_KEY}" "URLInfoAbout" "https://github.com/droidgren/clipjump-rs"
+  WriteRegStr ${ROOT} "${UNINST_KEY}" "Comments" "Rust port of Clipjump, originally made by Avi Aryan in AutoHotkey"
   WriteRegDWORD ${ROOT} "${UNINST_KEY}" "NoModify" 1
   WriteRegDWORD ${ROOT} "${UNINST_KEY}" "NoRepair" 1
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
