@@ -410,6 +410,7 @@ mod tests {
             own_seq: own_seq(),
             our_pid: 1,
             last_seq: 0,
+            skip_private: true,
             ignore_exes: default_ignore(),
             ignore_classes: &[],
             sensitive_exes: &[],
@@ -607,10 +608,15 @@ mod tests {
         assert!(has_format(m.exclude));
         let (r, _) = read(&Ctx { own_seq: 0, ..ctx() }, 0).unwrap();
         assert!(matches!(r, Read::Skipped(Skip::Excluded)));
+        // skip_private off: recorded.
+        let (r, _) = read(&Ctx { own_seq: 0, skip_private: false, ..ctx() }, 0).unwrap();
+        assert!(matches!(r, Read::Clip(c) if c.text.as_deref() == Some("clipjump-rs secret")));
 
         write(None, &[(CF_UNICODETEXT, &secret), (m.can_include, &0u32.to_le_bytes())]).unwrap();
         let (r, _) = read(&Ctx { own_seq: 0, ..ctx() }, 0).unwrap();
         assert!(matches!(r, Read::Skipped(Skip::Excluded)));
+        let (r, _) = read(&Ctx { own_seq: 0, skip_private: false, ..ctx() }, 0).unwrap();
+        assert!(matches!(r, Read::Clip(_)));
 
         write(None, &[(CF_UNICODETEXT, &secret), (m.can_include, &1u32.to_le_bytes())]).unwrap();
         let (r, _) = read(&Ctx { own_seq: 0, ..ctx() }, 0).unwrap();

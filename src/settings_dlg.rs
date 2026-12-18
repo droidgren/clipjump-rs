@@ -463,6 +463,7 @@ mod tests {
             max_clips: 40,
             max_age_days: 9,
             keep_session: false,
+            skip_private: false,
             never_record: vec!["^x".into()],
             skip_card_numbers: true,
             sensitive_apps: vec!["KeePassXC.exe".into()],

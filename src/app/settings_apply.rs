@@ -104,6 +104,7 @@ impl App {
         let config = |s: &Settings| worker::Config {
             limits: model::Limits { max_clips: s.max_clips, max_age_days: s.max_age_days },
             store_duplicates: s.store_duplicates,
+            skip_private: s.skip_private,
             ignore_apps: s.ignore_apps.clone(),
             ignore_classes: s.ignore_classes.clone(),
             never_record: s.never_record.clone(),
@@ -137,7 +138,7 @@ impl App {
         }
         let s = &self.settings;
         dlog!(
-            "settings: trigger {}, max_clips {}, max_age_days {}, keep_session {}, duplicates {}, toast {}, beep {}, \
+            "settings: trigger {}, max_clips {}, max_age_days {}, keep_session {}, skip private {}, duplicates {}, toast {}, beep {}, \
              ignore {} / {}, win shortcuts {}, never_record {} patterns, cards {}, sensitive {} ({} min), preserve {}, \
              anchor {}, delay {} ms, format {} (revert {}, Z: {}), hotkeys {}, history {} days (images {}, close after \
              paste {}), run at login {}, editors {} / {}, theme {} (dark {}), preview font {} pt, {} lines, footer {}",
@@ -145,6 +146,7 @@ impl App {
             s.max_clips,
             s.max_age_days,
             s.keep_session,
+            s.skip_private,
             s.store_duplicates,
             s.copy_toast,
             s.copy_beep,

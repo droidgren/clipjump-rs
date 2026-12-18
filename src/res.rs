@@ -156,6 +156,7 @@ pub const IDC_PRV_PATTERNS: i32 = 2002;
 pub const IDC_PRV_CARDS: i32 = 2003;
 pub const IDC_PRV_SENSITIVE: i32 = 2004;
 pub const IDC_PRV_MINUTES: i32 = 2005;
+pub const IDC_PRV_PRIVATE: i32 = 2006;
 
 /// The Appearance dialog (from Settings).
 pub const IDD_APPEARANCE: u16 = 113;

@@ -815,3 +815,7 @@ A scripted run in Windows Sandbox (2026-12-18, the released 0.10.0) covered what
   **Expected:** Every check passes, the new "fresh computer" ones too: the first install for all users on a computer works, leaves no key in `LocalMachine\My` and one trusted root. With the 0.10.0 setup those checks fail (exit code 2, a key left). (Checked 2026-12-18.)
 - [x] **2.** Tray menu, then T, then C; tray menu, then F.\
   **Expected:** T opens Maintenance and C compacts; F opens the data folder. Each item has its own underlined letter. (Sandbox, 2026-12-18; `cargo test` also checks the letters are unique.)
+- [ ] **3.** Settings > Privacy...: "Never record a copy its program marks as private" is checked. Copy a password from KeePass (or KeePassXC).\
+  **Expected:** No note, no new clip; the log says `skipped (Excluded)`.
+- [ ] **4.** Uncheck it, OK, OK; copy the password again. Then check it again and delete the clip.\
+  **Expected:** The Settings dialog's privacy line says "Copies marked private recorded." The password is recorded and shown like any clip; `clipjump-rs.toml` has `skip_private = false`, and the log's settings line says `skip private false`. (Sandbox, 2026-12-18, without KeePass: text copied from PowerShell with each of the three markers was skipped by default, recorded after `skip_private = false` was saved in the file, and skipped again after `true`; the Settings dialog's line and the Privacy dialog's checkbox followed the file.)

@@ -20,11 +20,13 @@ use crate::model::{self, ClipMeta, DEFAULT_CHANNEL, Hash, Kind, Limits, NewClip}
 use crate::store::Store;
 
 /// The settings the worker uses (the `[capture]` section).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     /// Channel 0's limits (`max_clips`, `max_age_days`); 0 = none.
     pub limits: Limits,
     pub store_duplicates: bool,
+    /// Copies their program marks as private aren't recorded.
+    pub skip_private: bool,
     pub ignore_apps: Vec<String>,
     pub ignore_classes: Vec<String>,
     /// Text copies matching one of these regexes aren't recorded; they were
@@ -38,6 +40,25 @@ pub struct Config {
     /// Days history entries are kept; 0 = none (`[history]`).
     pub keep_days: u32,
     pub store_images: bool,
+}
+
+impl Default for Config {
+    /// Until the settings arrive: copies marked private are skipped.
+    fn default() -> Config {
+        Config {
+            limits: Limits::default(),
+            store_duplicates: false,
+            skip_private: true,
+            ignore_apps: Vec::new(),
+            ignore_classes: Vec::new(),
+            never_record: Vec::new(),
+            skip_card_numbers: false,
+            sensitive_apps: Vec::new(),
+            sensitive_minutes: 0,
+            keep_days: 0,
+            store_images: false,
+        }
+    }
 }
 
 /// Where a copy goes, and how.
@@ -799,6 +820,7 @@ fn capture(
         own_seq: if own { 0 } else { clipboard::own_seq() },
         our_pid: if own { 0 } else { our_pid },
         last_seq: *last_seq,
+        skip_private: config.skip_private,
         ignore_exes: &config.ignore_apps,
         ignore_classes: &config.ignore_classes,
         sensitive_exes: &config.sensitive_apps,

@@ -1002,10 +1002,19 @@ pub const THEME_SYSTEM: &str = "Like Windows' apps";
 pub const THEME_LIGHT: &str = "Light";
 pub const THEME_DARK: &str = "Dark";
 /// The Settings dialog's line about the privacy settings.
-pub fn privacy_summary(keep_session: bool, patterns: usize, cards: bool, sensitive: usize) -> String {
+pub fn privacy_summary(
+    keep_session: bool,
+    skip_private: bool,
+    patterns: usize,
+    cards: bool,
+    sensitive: usize,
+) -> String {
     let mut parts = Vec::new();
     if !keep_session {
         parts.push("channel 0 starts empty".to_string());
+    }
+    if !skip_private {
+        parts.push("copies marked private recorded".to_string());
     }
     match patterns {
         0 => {}
@@ -1021,7 +1030,7 @@ pub fn privacy_summary(keep_session: bool, patterns: usize, cards: bool, sensiti
         n => parts.push(format!("{n} sensitive programs")),
     }
     if parts.is_empty() {
-        return "Clips are kept across restarts; every copy is recorded.".into();
+        return "Clips are kept across restarts; copies marked private are skipped.".into();
     }
     let mut first = parts.remove(0);
     if let Some(c) = first.get(..1) {
@@ -1335,12 +1344,16 @@ mod tests {
 
     #[test]
     fn m12_strings() {
-        assert_eq!(privacy_summary(true, 0, false, 0), "Clips are kept across restarts; every copy is recorded.");
         assert_eq!(
-            privacy_summary(false, 2, true, 1),
+            privacy_summary(true, true, 0, false, 0),
+            "Clips are kept across restarts; copies marked private are skipped."
+        );
+        assert_eq!(
+            privacy_summary(false, true, 2, true, 1),
             "Channel 0 starts empty; 2 patterns never recorded; card numbers skipped; 1 sensitive program."
         );
-        assert_eq!(privacy_summary(true, 1, false, 0), "1 pattern never recorded.");
+        assert_eq!(privacy_summary(true, true, 1, false, 0), "1 pattern never recorded.");
+        assert_eq!(privacy_summary(true, false, 0, false, 0), "Copies marked private recorded.");
         assert_eq!(
             confirm_delete_all(3, 1, 0),
             "Delete all 3 clips in the channel?\n\nThe channels stay. This can't be undone."
