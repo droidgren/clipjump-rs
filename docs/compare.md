@@ -149,7 +149,7 @@ Run only one of the two programs at a time; both react to Ctrl+V.
 
 These differ by design (PLAN.md decisions 14–19); they don't count as a mismatch.
 
-- **Wording and look:** the preview, the notes and the windows have their own text and layout.
+- **Wording and look:** the preview, the notes and the windows have their own text and layout. Since M14 the preview is light or dark as Windows' apps are (`theme`), and has a last line with the program and how long ago (`preview_footer`).
 - **Format names:** the original's "NoFormatting" is "Trim formatting" here.
 - **Regex replace** has separate Search for and Replace with fields, where the original reads both from one two-line field.
 - **A formatted paste is plain text.** With no format, the clip is pasted with its formatting, as in the original.

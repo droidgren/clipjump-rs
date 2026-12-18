@@ -771,3 +771,32 @@ Use a scratch data folder (`--data`) and `--debug`, so your own clips are safe. 
   **Expected:** It is reported as a paste-mode key, and Ctrl+V stays the trigger.
 - [ ] **17.** Tray menu > About.\
   **Expected:** "Clipjump Rust 0.9.0".
+
+## M14: polish and accessibility
+
+Use a scratch data folder (`--data`) and `--debug`, so your own clips are safe. Step 9's restart and the swap at start (a staged `clipjump-rs.db.restore`, `--after` waiting for another process, the old database kept) ran against a debug copy on 2026-12-18.
+
+- [x] **1.** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (also with `--features bundled-sqlite` and `--features uiaccess`), `cargo test` (also with `--features bundled-sqlite`), and `tools\release\check-imports.ps1` on the release exe.\
+  **Expected:** No output from fmt, no warnings, every test passes, the imports are OK (now with `dwmapi.dll` and `uxtheme.dll`). (Checked 2026-12-18.)
+- [ ] **2.** Windows in light mode (Settings > Personalization > Colors > "Choose your app mode": Light), `theme = "system"`. Copy some text, then hold Ctrl and tap V; X; release. Then F in paste mode.\
+  **Expected:** The note, the preview (every header color readable: blue, amber for Cancel, red for Delete), the question and the search box are light. The preview's last line says "Copied in <program>, <time> ago".
+- [ ] **3.** Switch Windows to Dark while Clipjump Rust runs, with the Channel Organizer open. Paste mode again.\
+  **Expected:** The preview is dark at once; the Organizer's title bar and clip list turn dark without reopening it. The search box is dark with light text.
+- [ ] **4.** Settings > Appearance...: Light, then Dark, with Windows dark and light. Open the History window, the Organizer, the ignore list and Settings in each.\
+  **Expected:** The choice wins over Windows'. In dark, each window has a dark title bar and its lists are dark with light text and readable selection; the rest of the window stays light. Message boxes and About stay light.
+- [ ] **5.** Appearance: text size 16, lines 3, footer off; OK, OK. Paste mode on a long clip. Then size 5 and lines 0.\
+  **Expected:** The preview's text is larger, shows 3 lines and "…", and has no footer line. 5 and 0 are refused with the allowed ranges and the field is selected. The settings file gets an `[appearance]` section.
+- [ ] **6.** Narrator on (Ctrl+Win+Enter), Notepad in front. Copy something, then hold Ctrl, V, V, release. Repeat with NVDA if installed.\
+  **Expected:** The note and each preview are read ("Channel 0, 1 of 3. <text>. Copied in …"); quick V presses read only the newest. The focus stays in Notepad. The `--debug` log says "UI Automation loaded" only with a screen reader running.
+- [ ] **7.** Tray > Maintenance > Compact database, with and without the History window open.\
+  **Expected:** "Compacting the database..." then "Database compacted: X → Y"; About > "Show details" gives the database's size, which matches.
+- [ ] **8.** Maintenance > Back up...: the offered name is `clipjump-rs-backup-<today>.db` in Documents; save. Back up again to the same file (it asks to replace it).\
+  **Expected:** A note says where and how large. The file opens with `clipjump-rs.exe --list --data <a folder with it as data\clipjump-rs.db>`.
+- [ ] **9.** Delete a few clips, then Maintenance > Restore... with the backup. Cancel at the question once, then Yes. Also try a text file renamed to `.db`, and the database in use.\
+  **Expected:** The question gives the counts and file name; No changes nothing. Yes: Clipjump Rust restarts, a note says it was restored, the deleted clips are back, and `data\clipjump-rs.db.before-restore` is there. The text file and the database in use are refused with the reason.
+- [ ] **10.** Installed for all users (UI access): Maintenance > Restore... with a backup.\
+  **Expected:** It restarts through File Explorer and paste mode still works in an administrator Notepad.
+- [ ] **11.** Settings at 100 % and 150 % scaling: the Appearance... button, and the Appearance dialog.\
+  **Expected:** Nothing overlaps or is cut, and Tab goes through the fields in order.
+- [ ] **12.** Tray menu > About.\
+  **Expected:** "Clipjump Rust 0.10.0".

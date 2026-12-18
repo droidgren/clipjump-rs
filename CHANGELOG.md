@@ -1,8 +1,28 @@
 # Changelog
 
-All notable changes to Clipjump Rust are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version 0.1.0 is the first; it covers milestones M0–M4. Version 0.2.0 adds M5, 0.3.0 adds M6, 0.4.0 adds M7, 0.5.0 adds M8, and 0.6.0 adds M9 and M10, 0.7.0 adds M11, 0.8.0 adds M12, 0.9.0 adds M13 (see [PLAN.md](PLAN.md) §9).
+All notable changes to Clipjump Rust are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version 0.1.0 is the first; it covers milestones M0–M4. Version 0.2.0 adds M5, 0.3.0 adds M6, 0.4.0 adds M7, 0.5.0 adds M8, and 0.6.0 adds M9 and M10, 0.7.0 adds M11, 0.8.0 adds M12, 0.9.0 adds M13, 0.10.0 adds M14 (see [PLAN.md](PLAN.md) §9).
 
 ## [Unreleased]
+
+## [0.10.0] - 2026-12-18
+
+Polish and accessibility: dark mode, screen readers hear the preview, settings for the preview, and backing up, restoring and compacting the database. Built in milestone M14. The database stays as 0.8.0 left it; the settings file gets an `[appearance]` section when the Settings dialog saves.
+
+### M14: polish and accessibility (2026-12-18)
+
+#### Added
+- **Dark mode:** `[appearance] theme` is `"system"` (the default: Windows' light or dark setting for apps, followed as it changes), `"light"` or `"dark"`. The preview, the notes by the mouse, paste mode's questions and the search box have a light and a dark palette; dialogs get dark title bars and dark lists in dark mode. Their other parts, menus, message boxes and About stay light.
+- **Screen readers** (Narrator, NVDA, JAWS) are told what the preview and the notes show, with a UI Automation notification, while the focus stays in the program you paste into. Windows' UI Automation library is loaded only when a screen reader is running.
+- **Preview settings:** `preview_font_size` (0 = Windows' size, or 6–36 points), `preview_lines` (12, up to 40) and `preview_footer` (on: a last line with the program the clip was copied in and how long ago, also under search matches).
+- **Settings > Appearance...**, a dialog for the four `[appearance]` settings.
+- **Tray > Maintenance:** **Compact database** (`VACUUM`, with the size before and after), **Back up...** (a copy of the database, made while it runs, with `VACUUM INTO`) and **Restore...** (checks the file, says what it holds, asks, then restarts with it and keeps the old database as `clipjump-rs.db.before-restore`). Back up and Restore need SQLite 3.27 or later.
+- About > "Show details" gives the database's size.
+- `--after <pid>`: wait for that process to end before starting (Restore's restart).
+
+#### Changed
+- **The preview is light** on a light Windows, as `theme = "system"` follows Windows; `theme = "dark"` keeps the colors it had.
+- The exe imports `dwmapi.dll` and `uxtheme.dll` too (Windows' own), for dark title bars and lists.
+- The exe grew by 38 KB, to 1,073.0 KB.
 
 ## [0.9.0] - 2026-12-18
 
