@@ -4,6 +4,17 @@ All notable changes to Clipjump Rust are listed here, newest first. The format f
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-18
+
+Fixes found by running M14's manual checks in Windows Sandbox. The database and the settings file stay as 0.10.0 left them.
+
+### Fixed
+- **Installing for all users failed the first time on a computer** ("could not be signed on this computer", exit code 2), and worked when run again. On a computer where nothing had used the computer's certificate store before, the setup's signing step couldn't find the certificate it had just made, so it couldn't delete its key. That failed run also left the key behind, unused and not trusted, until the next run of the setup. The setup now finds and deletes the certificate and its key through Windows' certificate store directly, and checks that they are gone. Every setup since 0.6.0 had this.
+- **Tray menu keys:** each item has its own underlined letter, so pressing it chooses the item. Maintenance is now T (it shared M with Action Mode), Open data folder F (it shared D with Disable) and Run at startup R (it shared S with Settings).
+
+### Changed
+- The installer check in Windows Sandbox (`tools\sandbox\test-installer.ps1`) installs for all users on the fresh computer first, the case it missed.
+
 ## [0.10.0] - 2026-12-18
 
 Polish and accessibility: dark mode, screen readers hear the preview, settings for the preview, and backing up, restoring and compacting the database. Built in milestone M14. The database stays as 0.8.0 left it; the settings file gets an `[appearance]` section when the Settings dialog saves.

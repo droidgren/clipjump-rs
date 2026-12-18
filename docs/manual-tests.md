@@ -778,25 +778,40 @@ Use a scratch data folder (`--data`) and `--debug`, so your own clips are safe. 
 
 - [x] **1.** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (also with `--features bundled-sqlite` and `--features uiaccess`), `cargo test` (also with `--features bundled-sqlite`), and `tools\release\check-imports.ps1` on the release exe.\
   **Expected:** No output from fmt, no warnings, every test passes, the imports are OK (now with `dwmapi.dll` and `uxtheme.dll`). (Checked 2026-12-18.)
+A scripted run in Windows Sandbox (2026-12-18, the released 0.10.0) covered what can be driven without a real keyboard: paste mode can't (the hook ignores injected keys), and the Sandbox runs everything as administrator, so the installed copy never has UI access there. Notes on steps 2–6 and 11 say what it covered; steps 7–9 and 12 passed in full. It found the setup's signing bug and the shared tray menu keys fixed in 0.10.1 (below).
+
 - [ ] **2.** Windows in light mode (Settings > Personalization > Colors > "Choose your app mode": Light), `theme = "system"`. Copy some text, then hold Ctrl and tap V; X; release. Then F in paste mode.\
-  **Expected:** The note, the preview (every header color readable: blue, amber for Cancel, red for Delete), the question and the search box are light. The preview's last line says "Copied in <program>, <time> ago".
+  **Expected:** The note, the preview (every header color readable: blue, amber for Cancel, red for Delete), the question and the search box are light. The preview's last line says "Copied in <program>, <time> ago".\
+  (Sandbox: the note, Action Mode and the Hold clip preview are light; Hold showed 12 lines and "…". Paste mode is still to be checked.)
 - [ ] **3.** Switch Windows to Dark while Clipjump Rust runs, with the Channel Organizer open. Paste mode again.\
-  **Expected:** The preview is dark at once; the Organizer's title bar and clip list turn dark without reopening it. The search box is dark with light text.
+  **Expected:** The preview is dark at once; the Organizer's title bar and clip list turn dark without reopening it. The search box is dark with light text.\
+  (Sandbox: the Organizer's title bar and clip list turned dark at once, and so did the note and Action Mode. The Organizer's Channels list, a list box, stays light. Paste mode and the search box are still to be checked.)
 - [ ] **4.** Settings > Appearance...: Light, then Dark, with Windows dark and light. Open the History window, the Organizer, the ignore list and Settings in each.\
-  **Expected:** The choice wins over Windows'. In dark, each window has a dark title bar and its lists are dark with light text and readable selection; the rest of the window stays light. Message boxes and About stay light.
+  **Expected:** The choice wins over Windows'. In dark, each window has a dark title bar and its lists are dark with light text and readable selection; the rest of the window stays light. Message boxes and About stay light.\
+  (Sandbox: as expected for History, the Organizer, the ignore list, Settings, a message box and About, both ways round.)
 - [ ] **5.** Appearance: text size 16, lines 3, footer off; OK, OK. Paste mode on a long clip. Then size 5 and lines 0.\
-  **Expected:** The preview's text is larger, shows 3 lines and "…", and has no footer line. 5 and 0 are refused with the allowed ranges and the field is selected. The settings file gets an `[appearance]` section.
+  **Expected:** The preview's text is larger, shows 3 lines and "…", and has no footer line. 5 and 0 are refused with the allowed ranges and the field is selected. The settings file gets an `[appearance]` section.\
+  (Sandbox: 5 and 0 refused with the ranges, the field focused, the settings file has the three values, and the Hold clip preview is larger with 3 lines and "…". Paste mode's footer is still to be checked.)
 - [ ] **6.** Narrator on (Ctrl+Win+Enter), Notepad in front. Copy something, then hold Ctrl, V, V, release. Repeat with NVDA if installed.\
-  **Expected:** The note and each preview are read ("Channel 0, 1 of 3. <text>. Copied in …"); quick V presses read only the newest. The focus stays in Notepad. The `--debug` log says "UI Automation loaded" only with a screen reader running.
-- [ ] **7.** Tray > Maintenance > Compact database, with and without the History window open.\
-  **Expected:** "Compacting the database..." then "Database compacted: X → Y"; About > "Show details" gives the database's size, which matches.
-- [ ] **8.** Maintenance > Back up...: the offered name is `clipjump-rs-backup-<today>.db` in Documents; save. Back up again to the same file (it asks to replace it).\
-  **Expected:** A note says where and how large. The file opens with `clipjump-rs.exe --list --data <a folder with it as data\clipjump-rs.db>`.
-- [ ] **9.** Delete a few clips, then Maintenance > Restore... with the backup. Cancel at the question once, then Yes. Also try a text file renamed to `.db`, and the database in use.\
-  **Expected:** The question gives the counts and file name; No changes nothing. Yes: Clipjump Rust restarts, a note says it was restored, the deleted clips are back, and `data\clipjump-rs.db.before-restore` is there. The text file and the database in use are refused with the reason.
+  **Expected:** The note and each preview are read ("Channel 0, 1 of 3. <text>. Copied in …"); quick V presses read only the newest. The focus stays in Notepad. The `--debug` log says "UI Automation loaded" only with a screen reader running.\
+  (Sandbox, with Windows' screen-reader flag and a UI Automation listener instead of Narrator: the log line appears only with the flag; the notes, Action Mode and Hold clip were announced and the focus stayed put. The first announcement after starting was not heard. Narrator, NVDA and paste mode are still to be checked.)
+- [x] **7.** Tray > Maintenance > Compact database, with and without the History window open.\
+  **Expected:** "Compacting the database..." then "Database compacted: X → Y"; About > "Show details" gives the database's size, which matches. (Sandbox: 840.0 KB → 36.0 KB, and About said 36.0 KB.)
+- [x] **8.** Maintenance > Back up...: the offered name is `clipjump-rs-backup-<today>.db` in Documents; save. Back up again to the same file (it asks to replace it).\
+  **Expected:** A note says where and how large. The file opens with `clipjump-rs.exe --list --data <a folder with it as data\clipjump-rs.db>`. (Sandbox.)
+- [x] **9.** Delete a few clips, then Maintenance > Restore... with the backup. Cancel at the question once, then Yes. Also try a text file renamed to `.db`, and the database in use.\
+  **Expected:** The question gives the counts and file name; No changes nothing. Yes: Clipjump Rust restarts, a note says it was restored, the deleted clips are back, and `data\clipjump-rs.db.before-restore` is there. The text file and the database in use are refused with the reason. (Sandbox.)
 - [ ] **10.** Installed for all users (UI access): Maintenance > Restore... with a backup.\
   **Expected:** It restarts through File Explorer and paste mode still works in an administrator Notepad.
 - [ ] **11.** Settings at 100 % and 150 % scaling: the Appearance... button, and the Appearance dialog.\
-  **Expected:** Nothing overlaps or is cut, and Tab goes through the fields in order.
-- [ ] **12.** Tray menu > About.\
-  **Expected:** "Clipjump Rust 0.10.0".
+  **Expected:** Nothing overlaps or is cut, and Tab goes through the fields in order.\
+  (Sandbox, 100 % only: nothing overlaps; Tab goes Colors, text size, lines, footer, OK, Cancel.)
+- [x] **12.** Tray menu > About.\
+  **Expected:** "Clipjump Rust 0.10.0". (Sandbox.)
+
+## 0.10.1: fixes
+
+- [x] **1.** `tools\sandbox\test-installer.ps1` with the 0.10.1 setup.\
+  **Expected:** Every check passes, the new "fresh computer" ones too: the first install for all users on a computer works, leaves no key in `LocalMachine\My` and one trusted root. With the 0.10.0 setup those checks fail (exit code 2, a key left). (Checked 2026-12-18.)
+- [x] **2.** Tray menu, then T, then C; tray menu, then F.\
+  **Expected:** T opens Maintenance and C compacts; F opens the data folder. Each item has its own underlined letter. (Sandbox, 2026-12-18; `cargo test` also checks the letters are unique.)
