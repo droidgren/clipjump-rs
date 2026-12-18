@@ -254,9 +254,11 @@ impl App {
         let n = self.clips().len();
         let channel_name = self.ch().name.clone();
         let format_name = v.format.map(Format::name);
+        let lines = self.settings.preview_lines as usize;
         let mut image = None;
         let mut details = None;
         let mut note = None;
+        let mut footer = None;
         let (header, body) = match v.entry {
             None => {
                 let mut body = strings::PM_EMPTY.to_string();
@@ -295,13 +297,19 @@ impl App {
                     Some(Format::Common) => strings::PM_FORMAT_CHOOSE,
                     _ => strings::PM_JOINED,
                 });
-                (strings::pm_header_joined(&channel_name, i + 1, to + 1, n), strings::preview_body(&shown, more))
+                (strings::pm_header_joined(&channel_name, i + 1, to + 1, n), strings::preview_body(&shown, more, lines))
             }
             Some(Entry::Clip(i)) => {
                 let (id, kind, preview, fixed, tags, expires) = match self.clips().get(i) {
                     Some(c) => (c.id, c.kind, c.preview.clone(), c.fixed, c.tags.clone(), c.expires_utc),
                     None => (0, Kind::Text, String::new(), false, String::new(), None),
                 };
+                if self.settings.preview_footer
+                    && let Some(c) = self.clips().get(i)
+                {
+                    let age = worker::now_utc_ms() - c.created_utc;
+                    footer = Some(strings::pm_footer(c.source_exe.as_deref(), age));
+                }
                 // A copy from a sensitive program: when it goes (a fixed one stays).
                 let left = expires.filter(|_| !fixed).map(|t| ((t - worker::now_utc_ms()).max(0) + 59_999) / 60_000);
                 details = strings::pm_details(fixed, &tags, format_name, left);
@@ -324,7 +332,7 @@ impl App {
                             Some(f) if kind == Kind::Text && f.previewable() => f.apply(&preview, "", ""),
                             _ => preview,
                         };
-                        strings::preview_body(&shown, more)
+                        strings::preview_body(&shown, more, lines)
                     }
                 };
                 (strings::pm_header(&channel_name, i + 1, n), body)
@@ -357,6 +365,7 @@ impl App {
                 if v.multi {
                     items.push(dim(strings::PM_MULTI));
                 }
+                items.extend(footer.as_deref().map(dim));
             }
             action => {
                 let all_hint;

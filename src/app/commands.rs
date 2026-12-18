@@ -504,6 +504,15 @@ pub(super) fn run_command(hwnd: HWND, cmd: Command) {
         }
         Command::ClearHistory => clear_history(hwnd),
         Command::DeleteAllClips => delete_all_clips(hwnd),
+        Command::Compact => {
+            with_app(|a| {
+                a.compact_before = upkeep::size_on_disk(&a.paths.db_file());
+                a.worker.compact();
+                a.show_toast(hwnd, strings::TOAST_COMPACTING, TOAST_MS);
+            });
+        }
+        Command::Backup => backup(hwnd),
+        Command::Restore => restore(hwnd),
         Command::Organizer => {
             if organizer_dlg::focus_if_open() {
                 return;
@@ -582,6 +591,105 @@ fn delete_all_clips(hwnd: HWND) {
         dlog!("all {} clips deleted (tray menu)", ids.len());
         a.show_toast(hwnd, &strings::all_clips_deleted_toast(ids.len()), TOAST_MS * 3);
     });
+}
+
+/// A message box in front of everything, for Maintenance.
+fn notice(hwnd: HWND, text: &str, warning: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
+    };
+    let icon = if warning { MB_ICONWARNING } else { MB_ICONINFORMATION };
+    crate::dlg::message(hwnd, text, strings::CLEAR_TITLE, MB_OK | icon | MB_SETFOREGROUND | MB_TOPMOST);
+}
+
+/// Whether two paths name the same file (case and `..` aside).
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let norm = |p: &std::path::Path| {
+        std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().to_lowercase()
+    };
+    norm(a) == norm(b)
+}
+
+/// Maintenance > "Back up...": asks where, then the worker copies the
+/// database there (`VACUUM INTO`).
+fn backup(hwnd: HWND) {
+    if !upkeep::can_backup() {
+        notice(hwnd, &strings::backup_needs(&store::sqlite::version().unwrap_or_default()), true);
+        return;
+    }
+    let folder = documents_folder().ok();
+    let today = crate::list::local_time(worker::now_utc_ms());
+    let name = strings::backup_name(today.get(..10).unwrap_or("today"));
+    // A modal loop: the app state stays released.
+    let Some(to) = file_dlg::save(None, folder.as_deref(), &name) else { return };
+    with_app(|a| {
+        if same_file(&to, &a.paths.db_file()) {
+            a.show_toast(hwnd, &strings::backup_failed("that is the database itself"), ERROR_TOAST_MS);
+            return;
+        }
+        a.worker.backup(to);
+    });
+}
+
+/// Maintenance > "Restore...": a backup is checked, then, after asking, put
+/// next to the database for the next start, and Clipjump Rust restarts.
+fn restore(hwnd: HWND) {
+    if !upkeep::can_backup() {
+        notice(hwnd, &strings::backup_needs(&store::sqlite::version().unwrap_or_default()), true);
+        return;
+    }
+    let Some(db) = with_app(|a| a.paths.db_file()) else { return };
+    let folder = documents_folder().ok();
+    let Some(from) = file_dlg::open(None, folder.as_deref()) else { return };
+    let name = from.file_name().map_or_else(|| from.display().to_string(), |n| n.to_string_lossy().into_owned());
+    if same_file(&from, &db) {
+        notice(hwnd, &strings::restore_refused(&name, "it is the database in use"), true);
+        return;
+    }
+    let info = match upkeep::inspect(&from) {
+        Ok(i) => i,
+        Err(e) => {
+            dlog!("restore: {e}");
+            notice(hwnd, &strings::restore_refused(&name, &e.to_string()), true);
+            return;
+        }
+    };
+    if !ask_yes(hwnd, &strings::confirm_restore(&name, info)) {
+        return;
+    }
+    if let Err(e) = upkeep::stage_restore(&from, &db) {
+        dlog!("restore: {e}");
+        notice(hwnd, &strings::restore_failed(&e.to_string()), true);
+        return;
+    }
+    dlog!("restore: {} clips staged; restarting", info.clips);
+    restart(hwnd);
+}
+
+/// Starts a new copy, which waits for this one to end (`--after`), and
+/// exits. With UI access the new copy is started through File Explorer
+/// (`launch`), as Windows wants for that exe.
+fn restart(hwnd: HWND) {
+    let Some((root, data)) = with_app(|a| (a.paths.root.clone(), a.paths.mode == Mode::Override)) else { return };
+    let started = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| {
+        let mut params = format!("--after {}", std::process::id());
+        if crate::logger::enabled() {
+            params.push_str(" --debug");
+        }
+        if data {
+            params.push_str(&format!(" --data \"{}\"", root.display()));
+        }
+        launch::open(&exe.to_string_lossy(), Some(&params))
+    });
+    match started {
+        Ok(()) => unsafe {
+            let _ = DestroyWindow(hwnd);
+        },
+        Err(e) => {
+            dlog!("restart: {e}");
+            notice(hwnd, &strings::restart_failed(&e), true);
+        }
+    }
 }
 
 /// A Yes/No question (No is the default) in front of everything.

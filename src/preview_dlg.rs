@@ -281,6 +281,7 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         if msg == WM_INITDIALOG {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, lparam.0);
             let ctx = &mut *(lparam.0 as *mut Ctx);
+            crate::theme::apply_dialog(hwnd);
             init(hwnd, ctx);
             dlg::to_front(hwnd);
             let focus = if ctx.text.is_some() { IDC_PV_TEXT } else { IDC_PV_COPY };

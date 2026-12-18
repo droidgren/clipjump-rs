@@ -19,7 +19,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetIconInfo, GetSystemMetrics, HICON,
-    ICONINFO, MENU_ITEM_FLAGS, MF_CHECKED, MF_SEPARATOR, MF_STRING, PostMessageW, SM_MENUDROPALIGNMENT,
+    ICONINFO, MENU_ITEM_FLAGS, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, PostMessageW, SM_MENUDROPALIGNMENT,
     SetForegroundWindow, SetMenuDefaultItem, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON,
     TrackPopupMenuEx, WM_NULL,
 };
@@ -46,10 +46,14 @@ pub enum Command {
     CheckUpdates = 13,
     ClearHistory = 14,
     DeleteAllClips = 15,
+    /// Maintenance: `VACUUM`.
+    Compact = 16,
+    Backup = 17,
+    Restore = 18,
 }
 
 impl Command {
-    const ALL: [Command; 13] = [
+    const ALL: [Command; 16] = [
         Command::About,
         Command::Exit,
         Command::Settings,
@@ -63,6 +67,9 @@ impl Command {
         Command::CheckUpdates,
         Command::ClearHistory,
         Command::DeleteAllClips,
+        Command::Compact,
+        Command::Backup,
+        Command::Restore,
     ];
 
     pub fn from_id(id: u32) -> Option<Command> {
@@ -243,6 +250,22 @@ impl Tray {
                     Some((cmd, text, flags)) => {
                         let text = to_wide(&text);
                         let _ = AppendMenuW(menu, MF_STRING | flags, cmd as usize, PCWSTR(text.as_ptr()));
+                        // Maintenance follows Delete all clips, as a submenu.
+                        if cmd == Command::DeleteAllClips
+                            && let Ok(sub) = CreatePopupMenu()
+                        {
+                            for (c, t) in [
+                                (Command::Compact, strings::MENU_COMPACT),
+                                (Command::Backup, strings::MENU_BACKUP),
+                                (Command::Restore, strings::MENU_RESTORE),
+                            ] {
+                                let t = to_wide(t);
+                                let _ = AppendMenuW(sub, MF_STRING, c as usize, PCWSTR(t.as_ptr()));
+                            }
+                            let t = to_wide(strings::MENU_MAINTENANCE);
+                            // The menu owns the submenu: DestroyMenu frees both.
+                            let _ = AppendMenuW(menu, MF_STRING | MF_POPUP, sub.0 as usize, PCWSTR(t.as_ptr()));
+                        }
                     }
                     None => {
                         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());

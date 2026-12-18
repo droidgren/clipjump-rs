@@ -20,26 +20,50 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI, SystemParam
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowRect, HWND_TOPMOST, IsWindowVisible, NONCLIENTMETRICSW,
     RegisterClassExW, SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WM_GETOBJECT, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
-use crate::dlog;
 use crate::imaging::{self, Pixels};
+use crate::theme::{self, Palette};
+use crate::{a11y, dlog};
 
 const CLASS_NAME: PCWSTR = w!("clipjump-rs.popup");
 
-/// Colors as 0xRRGGBB. A dark scheme reads well on light and dark desktops.
-const BG: u32 = 0x2B2B2B;
-const BORDER: u32 = 0x4A4A4A;
-pub const FG: u32 = 0xF3F3F3;
+/// A text color, taken from the light or dark palette (`theme`) when drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Fg,
+    Accent,
+    Cancel,
+    Delete,
+    Dim,
+}
+
+impl Tone {
+    fn rgb(self, p: &Palette) -> u32 {
+        match self {
+            Tone::Fg => p.fg,
+            Tone::Accent => p.accent,
+            Tone::Cancel => p.cancel,
+            Tone::Delete => p.delete,
+            Tone::Dim => p.dim,
+        }
+    }
+}
+
+pub const FG: Tone = Tone::Fg;
 /// Header colors for the paste-mode preview.
-pub const ACCENT: u32 = 0x8CC8FF;
-pub const ACCENT_CANCEL: u32 = 0xF2C46D;
-pub const ACCENT_DELETE: u32 = 0xFF8A80;
+pub const ACCENT: Tone = Tone::Accent;
+pub const ACCENT_CANCEL: Tone = Tone::Cancel;
+pub const ACCENT_DELETE: Tone = Tone::Delete;
 /// Secondary text, such as hints.
-pub const DIM: u32 = 0xB4B4B4;
+pub const DIM: Tone = Tone::Dim;
+
+/// The smallest and largest `preview_font_size`, in points.
+pub const MIN_FONT_PT: u32 = 6;
+pub const MAX_FONT_PT: u32 = 36;
 
 /// Sizes in pixels at 96 DPI.
 const PAD_X: i32 = 12;
@@ -82,7 +106,7 @@ impl Anchor {
 #[derive(Debug, Clone, Copy)]
 pub struct Block<'a> {
     pub text: &'a str,
-    pub color: u32,
+    pub color: Tone,
     pub bold: bool,
 }
 
@@ -100,9 +124,10 @@ pub enum Item<'a> {
     Image(&'a Pixels),
 }
 
-/// The message font at one DPI, regular and semibold.
+/// The message font at one DPI and size, regular and semibold.
 struct Fonts {
     dpi: u32,
+    pt: u32,
     regular: HFONT,
     bold: HFONT,
 }
@@ -119,6 +144,8 @@ impl Drop for Fonts {
 pub struct Popup {
     hwnd: HWND,
     fonts: Option<Fonts>,
+    /// The text size in points; 0 = Windows' message font size.
+    font_pt: u32,
 }
 
 impl Popup {
@@ -147,7 +174,7 @@ impl Popup {
                 Some(hinst),
                 None,
             )?;
-            Ok(Popup { hwnd, fonts: None })
+            Ok(Popup { hwnd, fonts: None, font_pt: 0 })
         }
     }
 
@@ -161,7 +188,21 @@ impl Popup {
     pub fn show(&mut self, items: &[Item], anchor: Anchor) {
         if let Err(e) = self.render(items, anchor) {
             dlog!("popup: {e}");
+            return;
         }
+        let text: Vec<&str> = items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text(b) => Some(b.text),
+                Item::Image(_) => None,
+            })
+            .collect();
+        a11y::announce(self.hwnd, &text.join("\n"));
+    }
+
+    /// The text size in points from now on; 0 = Windows' message font size.
+    pub fn set_font_size(&mut self, pt: u32) {
+        self.font_pt = if pt == 0 { 0 } else { pt.clamp(MIN_FONT_PT, MAX_FONT_PT) };
     }
 
     pub fn hide(&self) {
@@ -177,8 +218,10 @@ impl Popup {
     }
 
     fn fonts_for(&mut self, dpi: u32) -> (HFONT, HFONT) {
+        let pt = self.font_pt;
         if let Some(f) = &self.fonts
             && f.dpi == dpi
+            && f.pt == pt
         {
             return (f.regular, f.bold);
         }
@@ -191,11 +234,15 @@ impl Popup {
                 0,
                 dpi,
             );
-            let regular = CreateFontIndirectW(&ncm.lfMessageFont);
             let mut lf = ncm.lfMessageFont;
+            if pt != 0 {
+                lf.lfHeight = -(((pt * dpi + 36) / 72) as i32);
+                lf.lfWidth = 0;
+            }
+            let regular = CreateFontIndirectW(&lf);
             lf.lfWeight = FW_SEMIBOLD.0 as i32;
             let bold = CreateFontIndirectW(&lf);
-            Fonts { dpi, regular, bold }
+            Fonts { dpi, pt, regular, bold }
         };
         let r = (fonts.regular, fonts.bold);
         self.fonts = Some(fonts); // drops the old ones
@@ -215,6 +262,7 @@ impl Popup {
             let px = |v: i32| (v * dpi as i32 + 48) / 96;
 
             let (regular, bold) = self.fonts_for(dpi);
+            let pal = theme::palette();
             let screen = GetDC(None);
             let mem = CreateCompatibleDC(Some(screen));
             let old_font = SelectObject(mem, regular.into());
@@ -270,7 +318,7 @@ impl Popup {
                 Ok(bmp) if !bits.is_null() => {
                     let old_bmp = SelectObject(mem, bmp.into());
                     let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize);
-                    pixels.fill(0xFF00_0000 | BG);
+                    pixels.fill(0xFF00_0000 | pal.bg);
                     SetBkMode(mem, TRANSPARENT);
                     let mut top = px(PAD_Y);
                     let bottom = h - px(PAD_Y);
@@ -282,7 +330,7 @@ impl Popup {
                         match part {
                             Part::Text(b, t, _) => {
                                 SelectObject(mem, if b.bold { bold } else { regular }.into());
-                                SetTextColor(mem, colorref(b.color));
+                                SetTextColor(mem, theme::colorref(b.color.rgb(pal)));
                                 let mut dr = RECT {
                                     left: px(PAD_X),
                                     top,
@@ -300,7 +348,7 @@ impl Popup {
                         top += bh + px(GAP);
                     }
                     let _ = GdiFlush();
-                    shape(pixels, w, h, px(RADIUS) as f32, px(1).max(1) as f32);
+                    shape(pixels, w, h, px(RADIUS) as f32, px(1).max(1) as f32, pal.border);
 
                     let blend = BLENDFUNCTION {
                         BlendOp: AC_SRC_OVER as u8,
@@ -344,6 +392,7 @@ impl Popup {
 
 impl Drop for Popup {
     fn drop(&mut self) {
+        a11y::forget(self.hwnd);
         unsafe {
             let _ = DestroyWindow(self.hwnd);
         }
@@ -352,6 +401,11 @@ impl Drop for Popup {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if msg == WM_GETOBJECT
+        && let Some(r) = a11y::on_get_object(hwnd, wparam, lparam)
+    {
+        return r;
+    }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
@@ -400,11 +454,6 @@ fn over(dst: u32, src_bgr: [u8; 3], a: u8) -> u32 {
     ch(0, src_bgr[0]) | ch(8, src_bgr[1]) | ch(16, src_bgr[2])
 }
 
-fn colorref(rgb: u32) -> COLORREF {
-    // COLORREF is 0x00BBGGRR.
-    COLORREF(((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF))
-}
-
 /// The popup's top-left corner, clamped into the work area. By the mouse it
 /// goes below and right, flipped above or left where it would leave the work
 /// area; by the caret it goes below, or above where there is no room.
@@ -441,7 +490,7 @@ fn coverage(px: f32, py: f32, (x0, y0, x1, y1): (f32, f32, f32, f32), r: f32) ->
 /// Gives the drawn pixels their final shape: a `border`-wide outline and
 /// antialiased rounded corners, as premultiplied alpha. GDI leaves alpha
 /// undefined where it drew text, so the alpha is set here for every pixel.
-fn shape(pixels: &mut [u32], w: i32, h: i32, radius: f32, border: f32) {
+fn shape(pixels: &mut [u32], w: i32, h: i32, radius: f32, border: f32, border_rgb: u32) {
     let (wf, hf) = (w as f32, h as f32);
     for y in 0..h {
         for x in 0..w {
@@ -453,7 +502,7 @@ fn shape(pixels: &mut [u32], w: i32, h: i32, radius: f32, border: f32) {
                 continue;
             }
             let inner = coverage(px, py, (border, border, wf - border, hf - border), radius - border);
-            let c = mix(BORDER, pixels[i] & 0xFF_FFFF, inner);
+            let c = mix(border_rgb, pixels[i] & 0xFF_FFFF, inner);
             pixels[i] = premultiply(c, outer);
         }
     }
@@ -519,12 +568,13 @@ mod tests {
     #[test]
     fn shape_sets_alpha_everywhere_inside() {
         let (w, h) = (40, 20);
-        let mut p = vec![0xFF00_0000 | BG; (w * h) as usize];
-        p[(10 * w + 20) as usize] = FG; // a "text" pixel with alpha 0, as GDI leaves it
-        shape(&mut p, w, h, 6.0, 1.0);
-        assert_eq!(p[(10 * w + 20) as usize], 0xFF00_0000 | FG);
-        assert_eq!(p[(10 * w + 10) as usize], 0xFF00_0000 | BG);
-        assert_eq!(p[(10 * w) as usize], 0xFF00_0000 | BORDER); // left border
+        let d = theme::DARK;
+        let mut p = vec![0xFF00_0000 | d.bg; (w * h) as usize];
+        p[(10 * w + 20) as usize] = d.fg; // a "text" pixel with alpha 0, as GDI leaves it
+        shape(&mut p, w, h, 6.0, 1.0, d.border);
+        assert_eq!(p[(10 * w + 20) as usize], 0xFF00_0000 | d.fg);
+        assert_eq!(p[(10 * w + 10) as usize], 0xFF00_0000 | d.bg);
+        assert_eq!(p[(10 * w) as usize], 0xFF00_0000 | d.border); // left border
         assert_eq!(p[0], 0); // corner
     }
 
@@ -541,7 +591,7 @@ mod tests {
 
     #[test]
     fn color_helpers() {
-        assert_eq!(colorref(0x112233), COLORREF(0x332211));
+        assert_eq!(Tone::Delete.rgb(&theme::LIGHT), theme::LIGHT.delete);
         assert_eq!(mix(0x000000, 0xFFFFFF, 1.0), 0xFFFFFF);
         assert_eq!(mix(0x000000, 0xFFFFFF, 0.0), 0x000000);
         assert_eq!(premultiply(0xFF8000, 0.5), 0x8080_4000);

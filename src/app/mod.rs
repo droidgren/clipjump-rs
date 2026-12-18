@@ -74,8 +74,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
     GetForegroundWindow, GetMessageW, KillTimer, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassExW,
     RegisterWindowMessageW, SetTimer, TranslateMessage, WM_APP, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_CONTEXTMENU,
-    WM_COPYDATA, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW,
-    WS_EX_TOOLWINDOW, WS_POPUP, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    WM_COPYDATA, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE,
+    WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::{Error, PCWSTR, w};
 
@@ -93,12 +93,12 @@ use crate::popup::{self, Anchor, Block, Item, Popup};
 use crate::search_box::{self, SearchBox};
 use crate::settings::{self, Settings, Stamp};
 use crate::settings_dlg::{self, Choice};
-use crate::store::Store;
+use crate::store::{self, Store, upkeep};
 use crate::tray::{Command, MenuState, Tray};
 use crate::worker::{self, Event, Target, Worker};
 use crate::{
-    about, capture, caret, channel_dlg, dlog, edit, explorer, foreground, ignore_dlg, launch, organizer_dlg, paste,
-    remote, startup, strings, tags_dlg, update,
+    about, capture, caret, channel_dlg, dlog, edit, explorer, file_dlg, foreground, ignore_dlg, launch, organizer_dlg,
+    paste, remote, startup, strings, tags_dlg, update,
 };
 
 mod channels;
@@ -325,6 +325,8 @@ struct App {
     /// Check for updates: running, and its result if it waits to be shown.
     update_checking: bool,
     update_result: Option<update::Outcome>,
+    /// The database's size when Compact was asked for.
+    compact_before: u64,
     // Stopped before the worker, so no key reaches a half-closed app.
     hook: Option<Hook>,
     fg_watch: Option<foreground::Watch>,
@@ -562,7 +564,8 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 
 /// Creates the window and tray icon, starts capturing into `store`, and runs
 /// the message loop until Exit.
-pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
+/// `note`: shown as a toast once running (a restore that finished or not).
+pub fn run(paths: Paths, store: Store, note: Option<String>) -> Result<i32, String> {
     let (settings, settings_stamp, settings_note) = load_settings(&paths);
     if !settings.keep_session {
         // The original's Keep_Session=0: a new session starts with only the
@@ -713,6 +716,7 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
                 org_open_pm: None,
                 update_checking: false,
                 update_result: None,
+                compact_before: 0,
                 hook: hook.ok(),
                 fg_watch: Some(fg_watch),
                 worker,
@@ -722,6 +726,7 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
             // The worker gets its settings before anything is captured.
             let mut notes = a.apply_settings(hwnd, settings, true);
             notes.splice(0..0, settings_note);
+            notes.splice(0..0, note);
             notes.extend(hook_error.map(|e| format!("{e}\nPaste mode is off.")));
             if !notes.is_empty() {
                 a.show_toast(hwnd, &notes.join("\n"), ERROR_TOAST_MS);
@@ -783,6 +788,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         // A command from the command line (`remote`): the answer is its code.
         WM_COPYDATA => LRESULT(on_copy_data(hwnd, lparam)),
+        // Windows' light or dark apps setting changed: "system" follows it.
+        WM_SETTINGCHANGE if crate::theme::is_color_change(lparam) => {
+            if crate::theme::refresh() {
+                dlog!("Windows' app mode changed: dark {}", crate::theme::is_dark());
+                crate::theme::apply_open_dialogs();
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_HOTKEY if matches!(wparam.0 as i32, HK_COPY_FILE_PATH | HK_COPY_FOLDER_PATH | HK_COPY_FILE_DATA) => {
             let what = match wparam.0 as i32 {
                 HK_COPY_FILE_PATH => FromExplorer::Paths,
@@ -1112,6 +1125,16 @@ fn on_worker(hwnd: HWND) {
                 }
                 Event::HistoryAdded => history_dlg::notify(false),
                 Event::HistoryRemoved => history_dlg::notify(true),
+                Event::Compacted(Ok(())) => {
+                    let after = upkeep::size_on_disk(&a.paths.db_file());
+                    a.show_toast(hwnd, &strings::compacted_toast(a.compact_before, after), TOAST_MS * 3);
+                }
+                Event::Compacted(Err(e)) => a.show_toast(hwnd, &strings::compact_failed_toast(&e), ERROR_TOAST_MS),
+                Event::BackedUp(path, Ok(())) => {
+                    let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+                    a.show_toast(hwnd, &strings::backed_up_toast(&path.display().to_string(), size), ERROR_TOAST_MS);
+                }
+                Event::BackedUp(_, Err(e)) => a.show_toast(hwnd, &strings::backup_failed(&e), ERROR_TOAST_MS),
                 Event::Failed(e) => a.show_toast(hwnd, &strings::save_failed_toast(&e), ERROR_TOAST_MS),
                 Event::Held { clip, seq } => {
                     dlog!("hold: capture seq {seq} held");

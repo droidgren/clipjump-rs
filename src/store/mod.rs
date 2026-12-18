@@ -5,6 +5,7 @@
 //! while the app writes).
 
 pub mod sqlite;
+pub mod upkeep;
 
 use std::path::Path;
 

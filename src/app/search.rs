@@ -107,10 +107,15 @@ impl App {
         let clip = s.current().and_then(|(ch, i)| {
             let c = self.channels.get(ch as usize)?;
             let m = c.clips.get(i)?;
-            Some((ch, i, c.clips.len(), m.id, m.kind, m.preview.clone(), m.fixed, m.tags.clone()))
+            let footer = self
+                .settings
+                .preview_footer
+                .then(|| strings::pm_footer(m.source_exe.as_deref(), crate::worker::now_utc_ms() - m.created_utc));
+            Some((ch, i, c.clips.len(), m.id, m.kind, m.preview.clone(), m.fixed, m.tags.clone(), footer))
         });
         let anchor = self.pm_anchor;
         let format_name = self.pm.format().map(Format::name);
+        let footer = clip.as_ref().and_then(|c| c.8.clone());
         let (title, color, details, body, image) = match clip.clone() {
             None if searching => (
                 strings::SEARCH_NO_MATCH.to_string(),
@@ -120,7 +125,7 @@ impl App {
                 None,
             ),
             None => (strings::SEARCH_CUE.to_string(), popup::ACCENT, None, strings::SEARCH_START.to_string(), None),
-            Some((ch, i, n, id, kind, preview, fixed, tags)) => {
+            Some((ch, i, n, id, kind, preview, fixed, tags, _)) => {
                 let format = format_name.filter(|_| kind == Kind::Text);
                 let details = match (counter, strings::pm_details(fixed, &tags, format, None)) {
                     (Some(c), Some(d)) => Some(format!("{c} \u{00B7} {d}")),
@@ -130,7 +135,7 @@ impl App {
                     (preview, Some(id))
                 } else {
                     let more = preview.chars().count() >= capture::PREVIEW_CHARS;
-                    (strings::preview_body(&preview, more), None)
+                    (strings::preview_body(&preview, more, self.settings.preview_lines as usize), None)
                 };
                 (strings::pm_header(self.name(ch), i + 1, n), popup::ACCENT, details, body, image)
             }
@@ -150,6 +155,7 @@ impl App {
         items.extend(picture);
         let body_color = if image.is_some() { popup::DIM } else { popup::FG };
         items.push(Item::Text(Block { text: &body, color: body_color, bold: false }));
+        items.extend(footer.as_deref().map(dim));
         if clip.is_some() && !searching {
             items.push(dim(strings::SEARCH_START));
         }

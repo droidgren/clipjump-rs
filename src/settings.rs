@@ -18,7 +18,8 @@ use toml_edit::{Array, Document, DocumentMut, Item, Table, Value};
 
 use crate::formats::{self, Format};
 use crate::hotkey::{self, Hotkey, Modifiers, Trigger};
-use crate::pastemode;
+use crate::theme::Theme;
+use crate::{pastemode, popup};
 
 /// Where the paste-mode preview appears.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +128,14 @@ pub struct Settings {
     pub image_editor: String,
     // [startup]
     pub run_at_login: bool,
+    // [appearance]
+    pub theme: Theme,
+    /// The preview's text size in points; 0 = Windows' message font size.
+    pub preview_font_size: u32,
+    /// The most lines of a clip the preview shows.
+    pub preview_lines: u32,
+    /// A line under the preview with the program and how long ago.
+    pub preview_footer: bool,
 }
 
 impl Default for Settings {
@@ -179,6 +188,10 @@ impl Default for Settings {
             text_editor: "notepad.exe".into(),
             image_editor: "mspaint.exe".into(),
             run_at_login: false,
+            theme: Theme::System,
+            preview_font_size: 0,
+            preview_lines: 12,
+            preview_footer: true,
         }
     }
 }
@@ -212,6 +225,8 @@ pub const MAX_KEEP_DAYS: u32 = 36_500;
 pub const MAX_SENSITIVE_MINUTES: u32 = 1440;
 /// The highest channel number `quick_paste_channel` takes.
 pub const MAX_CHANNEL: u32 = 999;
+/// The most lines `preview_lines` takes.
+pub const MAX_PREVIEW_LINES: u32 = 40;
 /// The longest `never_record` pattern, in characters.
 pub const MAX_PATTERN_CHARS: usize = 1000;
 
@@ -343,6 +358,16 @@ image_editor = "mspaint.exe"
 [startup]
 # Start Clipjump Rust when you log on to Windows.
 run_at_login = false
+
+[appearance]
+# "system" (follow Windows' light or dark apps setting), "light" or "dark".
+theme = "system"
+# The preview's text size in points (6 to 36); 0 = Windows' text size.
+preview_font_size = 0
+# The most lines of a clip the preview shows (1 to 40).
+preview_lines = 12
+# A line under the preview: the program a clip was copied in, and when.
+preview_footer = true
 "#;
 
 /// Something wrong in the file, with its line when known.
@@ -384,7 +409,7 @@ struct Field {
     write: fn(&Settings) -> Value,
 }
 
-const SECTIONS: [&str; 6] = ["capture", "paste_mode", "hotkeys", "history", "edit", "startup"];
+const SECTIONS: [&str; 7] = ["capture", "paste_mode", "hotkeys", "history", "edit", "startup", "appearance"];
 
 const FIELDS: &[Field] = &[
     Field {
@@ -691,6 +716,43 @@ const FIELDS: &[Field] = &[
         key: "run_at_login",
         read: |s, i| boolean(i).map(|v| s.run_at_login = v),
         write: |s| Value::from(s.run_at_login),
+    },
+    Field {
+        section: "appearance",
+        key: "theme",
+        read: |s, i| {
+            let name = string(i)?;
+            s.theme = Theme::ALL
+                .into_iter()
+                .find(|t| t.name().eq_ignore_ascii_case(name.trim()))
+                .ok_or("must be \"system\", \"light\" or \"dark\"")?;
+            Ok(())
+        },
+        write: |s| Value::from(s.theme.name()),
+    },
+    Field {
+        section: "appearance",
+        key: "preview_font_size",
+        read: |s, i| {
+            let (lo, hi) = (popup::MIN_FONT_PT as i64, popup::MAX_FONT_PT as i64);
+            i.as_integer()
+                .filter(|v| *v == 0 || (lo..=hi).contains(v))
+                .map(|v| s.preview_font_size = v as u32)
+                .ok_or_else(|| format!("must be 0 (Windows' size) or a size in points from {lo} to {hi}"))
+        },
+        write: |s| Value::from(s.preview_font_size as i64),
+    },
+    Field {
+        section: "appearance",
+        key: "preview_lines",
+        read: |s, i| int(i, 1, MAX_PREVIEW_LINES as i64).map(|v| s.preview_lines = v as u32),
+        write: |s| Value::from(s.preview_lines as i64),
+    },
+    Field {
+        section: "appearance",
+        key: "preview_footer",
+        read: |s, i| boolean(i).map(|v| s.preview_footer = v),
+        write: |s| Value::from(s.preview_footer),
     },
 ];
 
@@ -1118,6 +1180,11 @@ text_editor = " C:\\Tools\\Notepad++\\notepad++.exe "
 image_editor = "paint.net"
 [startup]
 run_at_login = true
+[appearance]
+theme = "Dark"
+preview_font_size = 14
+preview_lines = 4
+preview_footer = false
 "#;
         let l = load(text);
         assert_eq!(l.errors, []);
@@ -1166,6 +1233,10 @@ run_at_login = true
                 text_editor: "C:\\Tools\\Notepad++\\notepad++.exe".into(),
                 image_editor: "paint.net".into(),
                 run_at_login: true,
+                theme: Theme::Dark,
+                preview_font_size: 14,
+                preview_lines: 4,
+                preview_footer: false,
             }
         );
         // An empty cycle and no default are allowed.

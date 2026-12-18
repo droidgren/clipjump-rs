@@ -15,6 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_INITDIALOG,
 };
 
+use crate::appearance_dlg::{self, Appearance};
 use crate::dlg::{self, checked, combo_add, combo_select, combo_value, set_check, set_text, text};
 use crate::formats::Format;
 use crate::hotkey::{self, Trigger};
@@ -45,6 +46,8 @@ struct Ctx<'a> {
     cycle: Vec<Format>,
     /// The Privacy dialog's settings, as the dialog has them.
     privacy: Privacy,
+    /// The Appearance dialog's settings, as the dialog has them.
+    appearance: Appearance,
     choice: Choice,
     /// Set on the dialog; destroyed when it closes.
     icons: Vec<HICON>,
@@ -74,6 +77,7 @@ pub fn show(hinst: HINSTANCE, current: &Settings, clips: &[ClipMeta], history: &
         ignore: (current.ignore_apps.clone(), current.ignore_classes.clone()),
         cycle: current.cycle_formats.clone(),
         privacy: Privacy::of(current),
+        appearance: Appearance::of(current),
         choice: Choice::Cancel,
         icons: Vec::new(),
     };
@@ -189,6 +193,13 @@ fn edit_ignore(hwnd: HWND, ctx: &mut Ctx) {
     if let Some(lists) = ignore_dlg::show(ctx.hinst, Some(hwnd), &ctx.ignore) {
         ctx.ignore = lists;
         show_ignore(hwnd, &ctx.ignore);
+    }
+}
+
+/// "Appearance...": the Appearance dialog, on top of this dialog.
+fn edit_appearance(hwnd: HWND, ctx: &mut Ctx) {
+    if let Some(a) = appearance_dlg::show(ctx.hinst, Some(hwnd), ctx.appearance) {
+        ctx.appearance = a;
     }
 }
 
@@ -347,6 +358,7 @@ fn read(hwnd: HWND, ctx: &Ctx) -> Result<Settings, Invalid> {
         ..initial.clone()
     };
     ctx.privacy.clone().apply(&mut s);
+    ctx.appearance.apply(&mut s);
     if let Some((name, e)) = settings::hotkey_clash(&s) {
         let (id, what) = hotkey_control(name);
         return Err(Invalid(id, strings::invalid_field(what, &e)));
@@ -425,6 +437,7 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     IDC_IGNORE_LIST => edit_ignore(hwnd, ctx),
                     IDC_CYCLE_FORMATS => edit_cycle(hwnd, ctx),
                     IDC_PRIVACY => edit_privacy(hwnd, ctx),
+                    IDC_APPEARANCE => edit_appearance(hwnd, ctx),
                     _ => return 0,
                 }
                 1
@@ -488,6 +501,10 @@ mod tests {
             close_after_paste: false,
             text_editor: r"C:\Tools\Notepad++\notepad++.exe".into(),
             image_editor: "mspaint.exe".into(),
+            theme: crate::theme::Theme::Dark,
+            preview_font_size: 14,
+            preview_lines: 5,
+            preview_footer: false,
         };
         for s in [initial, Settings::default()] {
             let mut ctx = Ctx {
@@ -498,6 +515,7 @@ mod tests {
                 ignore: (s.ignore_apps.clone(), s.ignore_classes.clone()),
                 cycle: s.cycle_formats.clone(),
                 privacy: Privacy::of(&s),
+                appearance: Appearance::of(&s),
                 choice: Choice::Cancel,
                 icons: Vec::new(),
             };

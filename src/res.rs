@@ -52,6 +52,7 @@ pub const IDC_INCOGNITO_KEY: i32 = 1038;
 /// Opens the Privacy dialog; and its summary.
 pub const IDC_PRIVACY: i32 = 1039;
 pub const IDC_PRIVACY_SUMMARY: i32 = 1040;
+pub const IDC_APPEARANCE: i32 = 1043;
 pub const IDC_QUICK_PASTE: i32 = 1041;
 pub const IDC_QUICK_PASTE_CHANNEL: i32 = 1042;
 
@@ -155,3 +156,10 @@ pub const IDC_PRV_PATTERNS: i32 = 2002;
 pub const IDC_PRV_CARDS: i32 = 2003;
 pub const IDC_PRV_SENSITIVE: i32 = 2004;
 pub const IDC_PRV_MINUTES: i32 = 2005;
+
+/// The Appearance dialog (from Settings).
+pub const IDD_APPEARANCE: u16 = 113;
+pub const IDC_APP_THEME: i32 = 2101;
+pub const IDC_APP_FONT: i32 = 2102;
+pub const IDC_APP_LINES: i32 = 2103;
+pub const IDC_APP_FOOTER: i32 = 2104;

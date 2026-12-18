@@ -55,7 +55,7 @@ impl App {
         let Some(prompt) = &self.prompt else { return };
         let title;
         let body;
-        let mut lines: Vec<(String, u32)> = Vec::new();
+        let mut lines: Vec<(String, popup::Tone)> = Vec::new();
         match prompt {
             Prompt::Action { keys: false } => {
                 title = strings::ACTION_TITLE.to_string();
@@ -84,7 +84,8 @@ impl App {
                 body = if clip.kind == Kind::Image {
                     clip.preview.clone()
                 } else {
-                    strings::preview_body(&clip.preview, clip.preview.chars().count() >= capture::PREVIEW_CHARS)
+                    let more = clip.preview.chars().count() >= capture::PREVIEW_CHARS;
+                    strings::preview_body(&clip.preview, more, self.settings.preview_lines as usize)
                 };
                 let keys = strings::hold_keys(&self.settings.trigger.to_string(), self.name(self.active));
                 lines.push((keys, popup::DIM));

@@ -121,6 +121,12 @@ impl App {
         // Every time: a key that another program had may be free now.
         notes.extend(self.register_hotkeys(hwnd));
         let s = &self.settings;
+        if crate::theme::set(s.theme) && !first {
+            crate::theme::apply_open_dialogs();
+        }
+        if let Some(p) = self.preview.as_mut() {
+            p.set_font_size(s.preview_font_size);
+        }
         if first || old.run_at_login != s.run_at_login {
             let exe = std::env::current_exe().map_err(|e| e.to_string());
             let data = (self.paths.mode == Mode::Override).then_some(self.paths.root.as_path());
@@ -134,7 +140,7 @@ impl App {
             "settings: trigger {}, max_clips {}, max_age_days {}, keep_session {}, duplicates {}, toast {}, beep {}, \
              ignore {} / {}, win shortcuts {}, never_record {} patterns, cards {}, sensitive {} ({} min), preserve {}, \
              anchor {}, delay {} ms, format {} (revert {}, Z: {}), hotkeys {}, history {} days (images {}, close after \
-             paste {}), run at login {}, editors {} / {}",
+             paste {}), run at login {}, editors {} / {}, theme {} (dark {}), preview font {} pt, {} lines, footer {}",
             s.trigger,
             s.max_clips,
             s.max_age_days,
@@ -162,7 +168,12 @@ impl App {
             s.close_after_paste,
             s.run_at_login,
             s.text_editor,
-            s.image_editor
+            s.image_editor,
+            s.theme.name(),
+            crate::theme::is_dark(),
+            s.preview_font_size,
+            s.preview_lines,
+            s.preview_footer
         );
         notes
     }

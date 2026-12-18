@@ -111,9 +111,12 @@ pub fn message(hwnd: HWND, text: &str, caption: &str, flags: MESSAGEBOX_STYLE) -
     unsafe { MessageBoxW(Some(hwnd), PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), flags).0 }
 }
 
-/// Gives the dialog the app icon in its title bar and Alt+Tab. Returns the
-/// icons, which the caller destroys with `destroy_icons` once it is closed.
+/// Gives the dialog the app icon in its title bar and Alt+Tab, and the
+/// light or dark title bar and list views (`theme`). Every dialog calls it
+/// in `WM_INITDIALOG`. Returns the icons, which the caller destroys with
+/// `destroy_icons` once it is closed.
 pub fn set_icons(hwnd: HWND, hinst: HINSTANCE) -> Vec<HICON> {
+    crate::theme::apply_dialog(hwnd);
     let mut icons = Vec::new();
     unsafe {
         for (which, large) in [(ICON_SMALL, false), (ICON_BIG, true)] {
