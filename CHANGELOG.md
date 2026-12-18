@@ -1,8 +1,35 @@
 # Changelog
 
-All notable changes to Clipjump Rust are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version 0.1.0 is the first; it covers milestones M0–M4. Version 0.2.0 adds M5, 0.3.0 adds M6, 0.4.0 adds M7, 0.5.0 adds M8, and 0.6.0 adds M9 and M10, 0.7.0 adds M11 (see [PLAN.md](PLAN.md) §9).
+All notable changes to Clipjump Rust are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version 0.1.0 is the first; it covers milestones M0–M4. Version 0.2.0 adds M5, 0.3.0 adds M6, 0.4.0 adds M7, 0.5.0 adds M8, and 0.6.0 adds M9 and M10, 0.7.0 adds M11, 0.8.0 adds M12 (see [PLAN.md](PLAN.md) §9).
 
 ## [Unreleased]
+
+## [0.8.0] - 2026-12-18
+
+Privacy and retention: limits by number and age for every channel, copies that are never recorded, programs whose copies are deleted after a few minutes, keys for Disable and Incognito, clearing the history or every clip from the tray, and deleted clips wiped from the database file. Built in milestone M12.
+
+**The database becomes version 3.** Once 0.8.0 has opened it, 0.7.0 and older refuse it as made by a newer Clipjump Rust. Keep a copy of the data folder if you may go back.
+
+### M12: privacy and retention (2026-12-18)
+
+#### Added
+- **Limits for every channel:** how many clips it keeps, and for how many days. Channel 0's are the settings `max_clips` and the new `max_age_days`; any other channel's are set in the Channel Organizer with **Limits...** (Alt+Enter on a channel, or its right-click menu), none by default. The Organizer's channel list shows them. Before new limits delete clips, the Organizer and the Settings dialog say how many and ask. Fixed clips are never deleted.
+- **`keep_session`** (on by default): turned off, channel 0 starts with only its fixed clips, as the original's option.
+- **Copies never to record:** `never_record`, regular expressions such as `"^sk-[A-Za-z0-9]{20,}"`, and `skip_card_numbers` (off by default), for a copy that is only a payment card number. Neither is recorded nor kept in the history, and neither uses up one-time stop. Insert in hold clip refuses them with a note. The log names only the number of the pattern.
+- **Sensitive programs:** copies made in a program on `sensitive_apps` are deleted after `sensitive_minutes` (5) and never kept in the history. Paste mode's details say "Deleted in N min", the Organizer says "sensitive" and `--list` gives the time. Fixing such a clip keeps it.
+- **Keys for Disable and Incognito** (`[hotkeys] disable`, `incognito`, none by default). Disable's works while disabled. **Action Mode I** turns incognito on or off.
+- **Clear history...** and **Delete all clips...** in the tray menu. Each says how many and asks first; Delete all clips empties every channel, fixed clips too, and keeps the channels.
+- **Secure delete:** deleted clips and history entries are overwritten in the database, and its log is emptied after each delete, so their text doesn't stay in `clipjump-rs.db` or `clipjump-rs.db-wal`. It costs about 4 % per capture. Clips deleted before 0.8.0 may stay in the file's free space until a later version compacts it.
+- The Settings dialog's **Privacy...** button opens a dialog for `keep_session`, the patterns, card numbers and sensitive programs, with a one-line summary beside it.
+- README: a Privacy section.
+
+#### Changed
+- The tray menu shows the keys of Action Mode, History, Channel Organizer, Incognito and Disable.
+- The Settings dialog has "Delete after N days" by the clip limit and the two new keys. To make room, "Run at startup" is a checkbox without a group, and the key rows are closer together.
+- `--list` shows each channel's limits.
+- **About** is laid out anew: "Made by droidgren" with links to droidgren.github.io and the project, then "Originally made by Avi Aryan" with the original's GitHub page. The SourceForge link is gone.
+- The hourly tidy-up also applies the channels' limits.
+- The exe grew by 34 KB, to 993.0 KB.
 
 ## [0.7.0] - 2026-12-18
 

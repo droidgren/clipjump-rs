@@ -159,7 +159,7 @@ These differ by design (PLAN.md decisions 14–19); they don't count as a mismat
 - **E writes a plain file** (`Documents\Clipjump Rust export N.txt`, or `.png` for an image) instead of the original's `Documents\exportN.cj`.
 - **Renaming a channel** is R in Action Mode, or F2 in the Channel Organizer.
 - **The Move/Copy window** also lists "(a new channel)" and selects the next channel.
-- **Action Mode** has 0–9, P, T, D, R, E, H, O, B, C, X, F, L, F2 and Esc, plus the channel list; M (plugin manager) and U (sync the clipboard) are dropped. Ctrl+Shift+A again closes it.
+- **Action Mode** has 0–9, P, T, D, I, R, E, H, O, B, C, X, F, L, F2 and Esc, plus the channel list; I (incognito, M12) is new; M (plugin manager) and U (sync the clipboard) are dropped. Ctrl+Shift+A again closes it.
 - **Questions** (Action Mode, Delete all, a protected channel) show in the preview popup and catch only their own keys; Esc always means No or Close.
 - **T again cancels a one-time stop** in Clipjump Rust, and the tray icon is grey while one is on.
 - **Editing a clip (H) doesn't wait for the editor:** each save of the file changes the clip, and edited text is plain text. The editors are settings (`text_editor`, `image_editor`).

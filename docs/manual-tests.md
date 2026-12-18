@@ -693,3 +693,42 @@ Steps 1–3 run on this computer; the rest need the branch on GitHub. Set PATH a
   **Expected:** Nothing about an update check until you choose Check for updates; then one "update check:" line with the result.
 - [ ] **15.** The split of `src/app.rs`: rerun M2 1–5 (paste mode), M6's Action Mode checks, M7's search-paste checks and M8's Organizer checks.\
   **Expected:** As before.
+
+## M12: privacy and retention
+
+Use a scratch data folder (`--data`) and `--debug`, so your own clips are safe. Parts of steps 3, 4, 6, 11 and 14 ran as a script in Windows Sandbox (2026-12-18), which copied with PowerShell's `Set-Clipboard`.
+
+- [x] **1.** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (also with `--features bundled-sqlite` and `--features uiaccess`), `cargo test`, `cargo test --features bundled-sqlite`, and `tools\release\check-imports.ps1` on the release exe.\
+  **Expected:** No output from fmt, no warnings, every test passes, the imports are OK. (Checked 2026-12-18.)
+- [ ] **2.** Settings > Privacy...: add the patterns `^secret` and `(` on two lines, and minutes `0`; OK. Then fix them.\
+  **Expected:** OK names line 2 of the patterns as not valid, then the minutes (1 to 1440), and the dialog stays open. With them fixed, the summary line in Settings lists the pattern; the file has `never_record = ["^secret"]` and its comments are kept.
+- [ ] **3.** With `never_record = ["^secret"]`: copy `secret 1`, then `my secret 1`. Then Action Mode T, copy `secret 3`, copy `hello`.\
+  **Expected:** `secret 1` isn't in paste mode or the History window; `my secret 1` is in both. The log says `skipped (never_record #1)` and never the text. `hello` isn't recorded either: `secret 3` didn't use up the one-time stop. (Sandbox: a copy starting with `secret` wasn't recorded, and the log gave only `#1`.)
+- [ ] **4.** With `skip_card_numbers = true`: copy `4111 1111 1111 1111`, `4111-1111-1111-1111`, `4111 1111 1111 1112` and `Order 4111111111111111`. Then turn it off and copy the first again.\
+  **Expected:** The first two aren't recorded (log: `(card number)`); the third (checksum wrong) and the fourth (more than a number) are. Turned off, it is recorded. (Sandbox: the first and the fourth.)
+- [ ] **5.** Hold clip (Action Mode B) on selected text `secret 2`, then Insert.\
+  **Expected:** The hold window shows it; Insert gives "Not recorded: it matches pattern 1 of the copies never to record." and records nothing.
+- [ ] **6.** `sensitive_apps = ["notepad.exe"]`, `sensitive_minutes = 1`. Copy a word in Notepad; hold Ctrl, V; then wait 2 minutes.\
+  **Expected:** The preview's details say "Deleted in 1 min"; the Organizer's position column says "sensitive"; `--list` gives the time; it isn't in History. After the minute (and within 30 s more) it is gone from paste mode, and the clipboard still holds the word. (Sandbox: with `powershell.exe`, from `--list`.)
+- [ ] **7.** Copy in Notepad again, fix the clip (Space in paste mode), wait 2 minutes; unfix it.\
+  **Expected:** Fixed, it stays; unfixed, it goes within 30 s. A sensitive clip whose time passed while Clipjump Rust was closed is gone right after the next start.
+- [ ] **8.** Channel Organizer: make channel 1 with 5 clips, fix the newest, then Alt+Enter on channel 1: keep at most 3.\
+  **Expected:** It asks first: "There are 5 clips now. These limits delete 2 clips (the oldest; fixed clips stay)." Yes leaves the fixed clip and the 2 after it, since a fixed clip counts toward the number. The channel's label shows "at most 3", and so does `--list`.
+- [ ] **9.** Organizer: Limits... on channel 0, at most 20 and 7 days.\
+  **Expected:** The Settings dialog then shows 20 and 7, and the file has `max_clips = 20`, `max_age_days = 7`. Changing them in Settings shows in the Organizer's label.
+- [ ] **10.** In Windows Sandbox: copy 3 texts, close Clipjump Rust, set the clock 2 days ahead, start it with `max_age_days = 1`.\
+  **Expected:** The 3 clips are gone; the history keeps them (it has `keep_days`).
+- [ ] **11.** `keep_session = false`, with a fixed clip in channel 0 and clips in channel 1; restart.\
+  **Expected:** Channel 0 has only the fixed clip; channel 1 and the history are unchanged. (Sandbox: channel 0 empty, the history kept.)
+- [ ] **12.** `[hotkeys] disable = "Ctrl+Alt+D"`, `incognito = "Ctrl+Alt+I"`. Press each twice; open Action Mode and press I; open the tray menu.\
+  **Expected:** Ctrl+Alt+D disables (grey icon) and enables again, also while disabled; Ctrl+Alt+I and Action Mode I toggle incognito, with their toasts. The tray menu shows the keys after Action Mode, Incognito and Disable. Settings' Keys group has both, with their clash checks.
+- [ ] **13.** Tray menu > Clear history...: No, then again Yes. Tray menu > Delete all clips... with clips in 2 channels, one fixed: No, then Yes.\
+  **Expected:** Each asks with the count, No changes nothing, Yes empties: the history; then every channel, the fixed clip too, while the channels stay. With nothing to delete, a toast says so instead.
+- [ ] **14.** Copy `marker-q7z`, then Delete all clips and Clear history. Exit, then `Select-String -Path <data>\data\clipjump-rs.db* -Pattern marker-q7z -Encoding Unicode` and again with `-Encoding UTF8`.\
+  **Expected:** No match in `clipjump-rs.db` or `-wal`. (Sandbox: the same with an expired sensitive clip, passed.)
+- [ ] **15.** Settings dialog at 100 % and 150 % scaling.\
+  **Expected:** Everything fits and nothing overlaps, "Delete after ... days" sits by the clip limit, Tab goes through the fields in order.
+- [ ] **16.** Copy a 0.7.0 data folder; start 0.8.0 on it with `--data`; exit; start 0.7.0 on it.\
+  **Expected:** 0.8.0 opens it with its clips and history. 0.7.0 then refuses it, saying it was made by a newer Clipjump Rust.
+- [ ] **17.** Tray menu > About. Click each link.\
+  **Expected:** "Clipjump Rust 0.8.0", "A clipboard manager for Windows.", then "Made by droidgren" over "droidgren.github.io • github.com/droidgren/clipjump-rs", then "Originally made by Avi Aryan" over "github.com/aviaryan/Clipjump", then "Licensed under the Apache License 2.0." and Check for updates. Each link opens its page in the browser.
