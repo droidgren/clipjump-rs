@@ -732,3 +732,42 @@ Use a scratch data folder (`--data`) and `--debug`, so your own clips are safe. 
   **Expected:** 0.8.0 opens it with its clips and history. 0.7.0 then refuses it, saying it was made by a newer Clipjump Rust.
 - [ ] **17.** Tray menu > About. Click each link.\
   **Expected:** "Clipjump Rust 0.8.0", "A clipboard manager for Windows.", then "Made by droidgren" over "droidgren.github.io • github.com/droidgren/clipjump-rs", then "Originally made by Avi Aryan" over "github.com/aviaryan/Clipjump", then "Licensed under the Apache License 2.0." and Check for updates. Each link opens its page in the browser.
+
+## M13: power-user paste
+
+Use a scratch data folder (`--data`) and `--debug`, so your own clips are safe. Steps 3–6 without `--paste` ran against a debug copy on 2026-12-18. In PowerShell, run the commands as `.\clipjump-rs ... | Out-Host; $LASTEXITCODE`, so that it waits and shows the exit code.
+
+- [x] **1.** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (also with `--features bundled-sqlite` and `--features uiaccess`), `cargo test`, and `tools\release\check-imports.ps1` on the release exe.\
+  **Expected:** No output from fmt, no warnings, every test passes, the imports are OK. (Checked 2026-12-18.)
+- [ ] **2.** Settings dialog: Quick paste `Ctrl+Alt`, then `Win+Shift`, then `Ctrl+Alt+Shift` with "the active channel"; OK. Look at the dialog at 100 % and 150 % scaling.\
+  **Expected:** `Ctrl+Alt` is refused with the AltGr note and `Win+Shift` with the taskbar note; `Ctrl+Alt+Shift` is saved as `quick_paste = "Ctrl+Alt+Shift"` with its comment kept. The row fits, nothing overlaps, and Tab goes through it in order.
+- [ ] **3.** Copy A to E. In Notepad press Ctrl+Alt+Shift+3, then Ctrl+Alt+Shift with numpad 3, then Ctrl+Alt+Shift+9.\
+  **Expected:** C is pasted twice; the 9 gives a toast that the channel has no clip 9. Nothing new is recorded, and the log gives the channel and the number only. With the Swedish layout, AltGr+2 still types @.
+- [ ] **4.** `quick_paste_channel = 1` with clips in channel 1; Ctrl+Alt+Shift+1. Then disable Clipjump Rust and press Ctrl+Alt+Shift+1 in a program that uses the key.\
+  **Expected:** Channel 1's newest clip is pasted. While disabled the key reaches the program; enabled again, quick paste works.
+- [ ] **5.** Commands: `--add hello` (0); `"x" | .\clipjump-rs --add -` (0); `--channel 1` (0); `--channel 50` (3); `--paste 7 1` with no channel 7 (3); `--add` (2, with the usage); `--nope` with a command (2); after `--exit`, `--add y` (1, "isn't running").\
+  **Expected:** The codes in brackets. Both texts are clips of the active channel; `--channel 1` makes channel 1 active, as Action Mode 1 does. Nothing opens a window. (Debug copy: passed 2026-12-18.)
+- [ ] **6.** Fix one clip of channel 1, then `--clear 1`, then `--clear-all 1`. Disable Clipjump Rust and try `--add z`.\
+  **Expected:** `--clear` leaves the fixed clip, `--clear-all` empties the channel (it stays), neither asks. Disabled, `--add` gives 4. The `--debug` log names the commands and counts, never the text. (Debug copy: the clears passed 2026-12-18.)
+- [ ] **7.** A desktop shortcut whose target is `clipjump-rs.exe --paste active 2`, with a shortcut key; press it in Notepad.\
+  **Expected:** The 2nd clip is pasted into Notepad.
+- [ ] **8.** Copy A, B, C. Hold Ctrl, V, J, J, release.\
+  **Expected:** The header says "Clips 1 to 3 of n, joined" and the preview shows A, B and C on three lines. Released, A, B and C are pasted on three lines, and that text is the newest clip; the next paste mode shows no "Clipboard" entry above it. A, B and C stay.
+- [ ] **9.** Copy an image, then a text. Hold Ctrl, V, J. Then V, J, X. Then V, J, J, J... until the oldest clip.\
+  **Expected:** J on the text gives "Only text clips join"; X after J cancels and pastes nothing; past the oldest clip, J gives "No older clip". Z with a join changes the format of the joined text; Enter pastes the join and keeps it.
+- [ ] **10.** Channel Organizer: select three text clips (Ctrl and a click), Ctrl+J; then select an image and a text, look at the menu.\
+  **Expected:** A joined clip, oldest first, is the newest of the channel. With the image, Join says only text clips join. Edit, Move and the like need one clip.
+- [ ] **11.** Organizer: Ctrl+F, type `foo bar`; Enter; Esc in the box.\
+  **Expected:** Only clips with both words (text, tags or program, any order and case) show, and the label says "n of m clips". Enter moves to the list; Esc in the box clears it and all clips show again.
+- [ ] **12.** Organizer: Ctrl+N, type two lines, OK. Select several clips, Delete; No, then Yes. Ctrl+A.\
+  **Expected:** The text is the channel's newest clip. Delete with several asks with the count. Ctrl+A selects every clip.
+- [ ] **13.** Open Notepad, then the Organizer. Select a clip and press Ctrl+O, keep holding Ctrl, then release. Then do it again from the menu (Open in paste mode).\
+  **Expected:** With Ctrl held, the Organizer closes, paste mode opens on that clip in Notepad, and releasing pastes it. From the menu, a toast says the next paste mode starts there, and Ctrl+V in Notepad opens on it.
+- [ ] **14.** Copy formatted text in Word, then the Organizer: Alt+Enter on it.\
+  **Expected:** The properties box gives the channel and position, when and where it was copied, its size, and the formats (such as Text, HTML Format, Rich Text Format) with their sizes.
+- [ ] **15.** Installed for all users (UI access): from a normal PowerShell, `& "C:\Program Files\Clipjump Rust\clipjump-rs.exe" --add x`; then `Start-Process -Wait "C:\Program Files\Clipjump Rust\clipjump-rs.exe" "--add","x"`.\
+  **Expected:** The first is refused by Windows (error 740); the second adds the clip. A command from a program without UI access gets exit 1 with the note about UI access.
+- [ ] **16.** `trigger = "Ctrl+J"` in the settings file.\
+  **Expected:** It is reported as a paste-mode key, and Ctrl+V stays the trigger.
+- [ ] **17.** Tray menu > About.\
+  **Expected:** "Clipjump Rust 0.9.0".
