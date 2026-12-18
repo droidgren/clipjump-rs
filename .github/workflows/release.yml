@@ -34,7 +34,7 @@ jobs:
     outputs:
       release: ${{ env.IS_RELEASE }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Check the tag, write the release notes
         if: env.IS_RELEASE == 'true'
