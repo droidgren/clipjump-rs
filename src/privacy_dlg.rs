@@ -1,5 +1,5 @@
 //! The Privacy dialog, from the Settings dialog's "Privacy..." button:
-//! `keep_session`, `never_record`, `skip_card_numbers`, `sensitive_apps` and
+//! `keep_session`, `skip_private`, `never_record`, `skip_card_numbers`, `sensitive_apps` and
 //! `sensitive_minutes`. Like "Programs to ignore...", it edits the Settings
 //! dialog's copy; the values are checked with the settings file's rules.
 
@@ -20,6 +20,7 @@ use crate::{dlog, strings};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Privacy {
     pub keep_session: bool,
+    pub skip_private: bool,
     pub never_record: Vec<String>,
     pub skip_card_numbers: bool,
     pub sensitive_apps: Vec<String>,
@@ -30,6 +31,7 @@ impl Privacy {
     pub fn of(s: &Settings) -> Privacy {
         Privacy {
             keep_session: s.keep_session,
+            skip_private: s.skip_private,
             never_record: s.never_record.clone(),
             skip_card_numbers: s.skip_card_numbers,
             sensitive_apps: s.sensitive_apps.clone(),
@@ -40,6 +42,7 @@ impl Privacy {
     /// Puts these values into `s`.
     pub fn apply(self, s: &mut Settings) {
         s.keep_session = self.keep_session;
+        s.skip_private = self.skip_private;
         s.never_record = self.never_record;
         s.skip_card_numbers = self.skip_card_numbers;
         s.sensitive_apps = self.sensitive_apps;
@@ -50,6 +53,7 @@ impl Privacy {
     pub fn summary(&self) -> String {
         strings::privacy_summary(
             self.keep_session,
+            self.skip_private,
             self.never_record.len(),
             self.skip_card_numbers,
             self.sensitive_apps.len(),
@@ -120,6 +124,7 @@ pub fn parse_apps(field: &str) -> Result<Vec<String>, (usize, String)> {
 
 fn fill(hwnd: HWND, p: &Privacy) {
     set_check(hwnd, IDC_PRV_KEEP_SESSION, p.keep_session);
+    set_check(hwnd, IDC_PRV_PRIVATE, p.skip_private);
     set_text(hwnd, IDC_PRV_PATTERNS, &p.never_record.join("\r\n"));
     set_check(hwnd, IDC_PRV_CARDS, p.skip_card_numbers);
     set_text(hwnd, IDC_PRV_SENSITIVE, &p.sensitive_apps.join("\r\n"));
@@ -142,6 +147,7 @@ fn read(hwnd: HWND) -> Result<Privacy, (i32, String)> {
         })?;
     Ok(Privacy {
         keep_session: checked(hwnd, IDC_PRV_KEEP_SESSION),
+        skip_private: checked(hwnd, IDC_PRV_PRIVATE),
         never_record,
         skip_card_numbers: checked(hwnd, IDC_PRV_CARDS),
         sensitive_apps,
@@ -221,6 +227,7 @@ mod tests {
             Privacy::of(&Settings::default()),
             Privacy {
                 keep_session: false,
+                skip_private: false,
                 never_record: vec!["^secret".into(), "(?i)password: .+".into()],
                 skip_card_numbers: true,
                 sensitive_apps: vec!["KeePassXC.exe".into(), "1Password.exe".into()],

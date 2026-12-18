@@ -6,7 +6,10 @@ All notable changes to Clipjump Rust are listed here, newest first. The format f
 
 ## [0.10.1] - 2026-12-18
 
-Fixes found by running M14's manual checks in Windows Sandbox. The database and the settings file stay as 0.10.0 left them.
+Fixes found by running M14's manual checks in Windows Sandbox, and a setting for copies marked private. The database stays as 0.10.0 left it; the settings file gets `skip_private` when the Settings dialog saves.
+
+### Added
+- **`skip_private`** (`[capture]`, on by default), in Settings > Privacy... as "Never record a copy its program marks as private". Copies that their program marks as private, as password managers do, have never been recorded (since 0.1.0); turning this off records them too.
 
 ### Fixed
 - **Installing for all users failed the first time on a computer** ("could not be signed on this computer", exit code 2), and worked when run again. On a computer where nothing had used the computer's certificate store before, the setup's signing step couldn't find the certificate it had just made, so it couldn't delete its key. That failed run also left the key behind, unused and not trusted, until the next run of the setup. The setup now finds and deletes the certificate and its key through Windows' certificate store directly, and checks that they are gone. Every setup since 0.6.0 had this.

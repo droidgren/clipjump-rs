@@ -54,6 +54,9 @@ pub struct Settings {
     /// False: channel 0's clips that aren't fixed are deleted at startup (the
     /// original's `Keep_Session`).
     pub keep_session: bool,
+    /// A copy its program marks as private (password managers) is never
+    /// recorded.
+    pub skip_private: bool,
     pub store_duplicates: bool,
     pub copy_toast: bool,
     pub copy_beep: bool,
@@ -144,6 +147,7 @@ impl Default for Settings {
             max_clips: 0,
             max_age_days: 0,
             keep_session: true,
+            skip_private: true,
             store_duplicates: false,
             copy_toast: true,
             copy_beep: false,
@@ -248,6 +252,10 @@ max_age_days = 0
 # Keep channel 0's clips when Clipjump Rust restarts. false = start with
 # only its fixed clips.
 keep_session = true
+# Never record a copy that its program marks as private, as password
+# managers do (with ExcludeClipboardContentFromMonitorProcessing or
+# CanIncludeInClipboardHistory = 0). false = record such copies too.
+skip_private = true
 # Record a copy that is identical to the newest clip.
 store_duplicates = false
 # Show "Transferred to Clipjump Rust" by the mouse after each copy.
@@ -429,6 +437,12 @@ const FIELDS: &[Field] = &[
         key: "keep_session",
         read: |s, i| boolean(i).map(|v| s.keep_session = v),
         write: |s| Value::from(s.keep_session),
+    },
+    Field {
+        section: "capture",
+        key: "skip_private",
+        read: |s, i| boolean(i).map(|v| s.skip_private = v),
+        write: |s| Value::from(s.skip_private),
     },
     Field {
         section: "capture",
@@ -1137,6 +1151,7 @@ mod tests {
 max_clips = 50
 max_age_days = 14
 keep_session = false
+skip_private = false
 store_duplicates = true
 copy_toast = false
 copy_beep = true
@@ -1195,6 +1210,7 @@ preview_footer = false
                 max_clips: 50,
                 max_age_days: 14,
                 keep_session: false,
+                skip_private: false,
                 store_duplicates: true,
                 copy_toast: false,
                 copy_beep: true,

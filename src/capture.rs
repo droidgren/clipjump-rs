@@ -76,6 +76,9 @@ pub struct Ctx<'a> {
     pub our_pid: u32,
     /// The sequence number of the last change we handled, or 0.
     pub last_seq: u32,
+    /// Copies their program marks as private aren't recorded: the
+    /// `skip_private` setting.
+    pub skip_private: bool,
     /// Programs whose copies are never recorded, by exe file name
     /// (case-insensitive): the `ignore_apps` setting. Matched against the
     /// clipboard owner and the window in front.
@@ -186,7 +189,7 @@ pub fn check_header(h: &Header, ctx: &Ctx) -> Result<Wanted, Skip> {
     if (ctx.own_seq != 0 && h.seq == ctx.own_seq) || h.owner_pid == Some(ctx.our_pid) {
         return Err(Skip::OwnWrite);
     }
-    if h.exclude_marker || h.can_include_in_history == Some(0) {
+    if ctx.skip_private && (h.exclude_marker || h.can_include_in_history == Some(0)) {
         return Err(Skip::Excluded);
     }
     let ignored = |exe: &String| ctx.ignore_exes.iter().any(|i| i.eq_ignore_ascii_case(exe));
@@ -568,6 +571,7 @@ pub(crate) mod tests {
             own_seq: 0,
             our_pid: ME,
             last_seq: 0,
+            skip_private: true,
             ignore_exes: default_ignore(),
             ignore_classes: &[],
             sensitive_exes: &[],
@@ -626,6 +630,17 @@ pub(crate) mod tests {
         assert_eq!(check_header(&header(&[HTML_ID, 0xC200]), &ctx()), Err(Skip::Unsupported));
         // An excluded image is never read either.
         assert_eq!(check_header(&Header { exclude_marker: true, ..header(&[CF_DIB]) }, &ctx()), Err(Skip::Excluded));
+        // skip_private off: a copy marked private is recorded like any other.
+        let all = Ctx { skip_private: false, ..ctx() };
+        let text = Wanted { files: false, text: true, image: None };
+        assert_eq!(check_header(&Header { exclude_marker: true, ..h.clone() }, &all), Ok(text));
+        assert_eq!(check_header(&Header { can_include_in_history: Some(0), ..h.clone() }, &all), Ok(text));
+        assert!(check_header(&Header { exclude_marker: true, ..header(&[CF_DIB]) }, &all).unwrap().image.is_some());
+        // The other checks still apply.
+        assert_eq!(
+            check_header(&Header { exclude_marker: true, ..h.clone() }, &Ctx { own_seq: 10, ..all }),
+            Err(Skip::OwnWrite)
+        );
     }
 
     #[test]
