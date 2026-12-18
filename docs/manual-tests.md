@@ -669,13 +669,13 @@ Steps 1–3 run on this computer; the rest need the branch on GitHub. Set PATH a
   **Expected:** OK with the DLLs of the README's Size section, `winhttp.dll` among them; cmd.exe fails, listing the DLLs not allowed. (Checked 2026-12-18.)
 - [x] **3.** `tools\release\check.ps1 -Tag v0.7.0` (after `bump.ps1 0.7.0`), and `-Tag v9.9.9`.\
   **Expected:** OK and `target\release-notes.md` holds the 0.7.0 section; v9.9.9 fails, naming the version in `Cargo.toml`. (Checked 2026-12-18.)
-- [ ] **4.** Push the branch and open a pull request.\
+- [x] **4.** Push the branch and open a pull request.\
   **Expected:** The CI run is green. Its summary has the sizes of the exe, the exe with UI access, the setup and the zip; the artifact holds `dist\` (zip, setup, `SHA256SUMS.txt`) and `release\clipjump-rs.exe`.
 - [ ] **5.** Push a commit with a formatting error (an extra space in a `.rs` file) to the branch.\
   **Expected:** CI goes red at "Format". Revert it; green again.
 - [ ] **6.** Actions > Release > Run workflow on the branch, with dry_run ticked.\
   **Expected:** The run makes the `release-files` artifact and no release (the "release" job is skipped).
-- [ ] **7.** Merge, tag `v0.7.0` on `main` and push the tag.\
+- [x] **7.** Merge, tag `v0.7.0` on `main` and push the tag.\
   **Expected:** A draft release "Clipjump Rust 0.7.0" with the CHANGELOG's 0.7.0 section, `clipjump-rs-0.7.0-portable.zip`, `clipjump-rs-setup-0.7.0.exe` and `SHA256SUMS.txt`. After downloading them, `Get-FileHash` of each matches its line in `SHA256SUMS.txt`.
 - [ ] **8.** Copy the downloaded setup to C: and run `tools\sandbox\test-installer.ps1 -Prepare C:\Temp\cjrs-sbx` with it in `target\installer` (or copy it there first), then open `installer.wsb`.\
   **Expected:** `results.txt` ends with "0 failed".
@@ -683,7 +683,7 @@ Steps 1–3 run on this computer; the rest need the branch on GitHub. Set PATH a
   **Expected:** The details start with `Build: 0.7.0 (<sha>)`, the first 7 characters of the tagged commit; `--version` prints `Clipjump Rust 0.7.0 (<sha>)`.
 - [ ] **10.** In About, click all four links (installed just for you, and again installed for all users).\
   **Expected:** About reads "Clipjump Rust by droidgren" and "Originally made by Avi Aryan in AutoHotkey", with no "unofficial" line, and each link opens in the browser. The exe's Properties > Details shows droidgren as company and in the copyright. Settings > Apps shows the publisher droidgren.
-- [ ] **11.** Before publishing the draft: tray menu > Check for updates....\
+- [x] **11.** Before publishing the draft: tray menu > Check for updates....\
   **Expected:** A note "Checking for updates..." and, within seconds, "Could not check for updates: No release of Clipjump Rust has been published yet." (`cargo test -- --ignored live_check --nocapture` shows the same reply without the app.)
 - [ ] **12.** Publish the draft. In 0.7.0, Check for updates. Then exit it, build once with `version = "0.6.9"` in `Cargo.toml` (don't commit that), start that exe with `--data` in a scratch folder, and Check for updates.\
   **Expected:** 0.7.0 says "You have the latest version". The 0.6.9 build says "Version 0.7.0 is available", and "Open the release page" opens the release on GitHub. (0.6.0 itself has no Check for updates.)
