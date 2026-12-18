@@ -75,7 +75,7 @@ jobs:
         if: env.IS_RELEASE == 'true'
         run: cp target/release-notes.md target/dist-notes.md
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-files
           path: |
