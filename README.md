@@ -6,7 +6,7 @@ A clipboard manager for Windows 10 and 11. Every copy is kept; hold Ctrl and tap
 
 It is one small exe with no runtime dependencies. Run it from any folder, or install it with the setup, just for you or for all users. Installed for all users, it also works in programs running as administrator.
 
-Clipjump Rust is by [droidgren](https://github.com/droidgren). It is a Rust port of [Clipjump](https://github.com/aviaryan/Clipjump) (http://clipjump.sourceforge.net), originally made by Avi Aryan in AutoHotkey. It is unofficial: not affiliated with or endorsed by the original author.
+Clipjump Rust is a Rust port of [Clipjump](https://github.com/aviaryan/Clipjump) (http://clipjump.sourceforge.net), originally made by Avi Aryan in AutoHotkey. It is unofficial: not affiliated with or endorsed by the original author.
 
 **Website: [droidgren.github.io/clipjump-rs](https://droidgren.github.io/clipjump-rs/)**, with a demo of paste mode you can try in the browser.
 
