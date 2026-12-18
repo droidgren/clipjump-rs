@@ -8,6 +8,8 @@ It is one small exe with no runtime dependencies. Run it from any folder, or ins
 
 Clipjump Rust is by [droidgren](https://github.com/droidgren). It is a Rust port of [Clipjump](https://github.com/aviaryan/Clipjump) (http://clipjump.sourceforge.net), originally made by Avi Aryan in AutoHotkey. It is unofficial: not affiliated with or endorsed by the original author.
 
+**Website: [droidgren.github.io/clipjump-rs](https://droidgren.github.io/clipjump-rs/)**, with a demo of paste mode you can try in the browser.
+
 **Version 0.10.1.** See [CHANGELOG.md](CHANGELOG.md) for what changed in each version, and [PLAN.md](PLAN.md) for the design and roadmap.
 
 - [Features](#features)

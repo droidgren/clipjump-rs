@@ -1,0 +1,621 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clipjump Rust: every copy kept, a clipboard manager for Windows</title>
+<meta name="description" content="Clipjump Rust is a small clipboard manager for Windows 10 and 11. Every copy is kept: hold Ctrl and tap V to pick which one to paste.">
+<meta name="color-scheme" content="light dark">
+<meta property="og:title" content="Clipjump Rust">
+<meta property="og:description" content="Every copy is kept. Hold Ctrl, tap V, pick which one to paste. A clipboard manager for Windows 10 and 11.">
+<meta property="og:image" content="img/paste-mode.png">
+<link rel="icon" href="img/clipjump-rs.png">
+<link rel="preload" href="fonts/IBMPlexSans-Bold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/IBMPlexMono-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="img/clipjump-rs.png" alt="" width="30" height="30"><span>Clipjump Rust</span></a>
+    <nav class="nav" aria-label="Sections">
+      <a href="#recipes"><span class="key">Recipes</span></a>
+      <a href="#keys"><span class="key">Keys</span></a>
+      <a href="#privacy"><span class="key">Privacy</span></a>
+      <a href="#tour"><span class="key">Windows</span></a>
+      <a href="#settings"><span class="key">Settings</span></a>
+      <a href="#install"><span class="key">Install</span></a>
+      <a href="#cli"><span class="key">CLI</span></a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+
+<!-- ============ Hero: a working paste mode ============ -->
+<section class="desk hero" aria-labelledby="h-hero">
+  <div class="wrap">
+    <div>
+      <h1 id="h-hero">Every copy kept. Hold <span class="key">Ctrl</span> tap <span class="key">V</span> pick one.</h1>
+      <p class="lede">Clipjump Rust remembers everything you copy on Windows. When you paste, keep Ctrl down and tap V again to go back through your copies, then let go to paste the one you want.</p>
+      <div class="hero-actions">
+        <a class="cap cap--amber btn-cap" href="https://github.com/droidgren/clipjump-rs/releases/latest">Download <small>latest release</small></a>
+        <a class="cap btn-cap" href="https://github.com/droidgren/clipjump-rs">Source <small>on GitHub</small></a>
+      </div>
+      <ul class="facts">
+        <li>Windows 10 and 11</li>
+        <li>one small exe</li>
+        <li>no runtime to install</li>
+        <li>nothing leaves your PC</li>
+        <li>free, Apache 2.0</li>
+      </ul>
+    </div>
+
+    <div class="demo" id="demo" aria-label="Paste mode demo">
+      <div class="win" aria-hidden="false">
+        <div class="win-bar"><span class="ico" aria-hidden="true"></span>Status update - Draft<span class="ctl" aria-hidden="true"><span>&#8211;</span><span>&#9633;</span><span>&#10005;</span></span></div>
+        <div class="win-body">
+          <div class="doc" id="doc" aria-label="Demo document"></div>
+          <svg class="pointer" viewBox="0 0 12 19" aria-hidden="true"><path d="M1 1v15l4-4 3 6 2-1-3-6h5z" fill="#fff" stroke="#000" stroke-width="1"/></svg>
+          <div class="preview" id="preview" hidden></div>
+          <div class="toast" id="toast" hidden></div>
+        </div>
+      </div>
+      <div class="keys-panel">
+        <div class="kb" aria-label="Demo keys">
+          <div class="row r1">
+            <button class="cap" data-key="a" aria-label="A: newest clip">A<small>newest</small></button>
+            <span class="cap cap--dead" aria-hidden="true">S</span>
+            <span class="cap cap--dead" aria-hidden="true">D</span>
+            <span class="cap cap--dead" aria-hidden="true">F</span>
+            <span class="cap cap--dead" aria-hidden="true">G</span>
+            <span class="cap cap--dead" aria-hidden="true">H</span>
+            <button class="cap" data-key="j" aria-label="J: join the next older clip">J<small>join</small></button>
+            <button class="cap cap--wide" data-key="enter" aria-label="Enter: paste and stay in paste mode">Enter<small>paste, stay</small></button>
+          </div>
+          <div class="row r2">
+            <button class="cap cap--wide" data-key="shift" aria-label="Shift: hold it as you release Ctrl to paste, then delete">Shift<small>+release</small></button>
+            <button class="cap" data-key="z" aria-label="Z: change the paste format">Z<small>format</small></button>
+            <button class="cap" data-key="x" aria-label="X: change what releasing Ctrl does">X<small>action</small></button>
+            <button class="cap" data-key="c" aria-label="C: newer clip">C<small>newer</small></button>
+            <button class="cap cap--amber" data-key="v" aria-label="V: open paste mode, then older clip">V<small>older</small></button>
+          </div>
+          <div class="row r3">
+            <button class="cap cap--teal cap--xwide" data-key="ctrl" aria-pressed="false" aria-label="Ctrl: click to hold, click again to release">Ctrl<small>hold</small></button>
+          </div>
+        </div>
+        <p class="hint">
+          <strong>Try it.</strong> Hold Ctrl on your keyboard and tap V a few times, then let go. Or click the keys: Ctrl stays down until you click it again.
+          <span class="status" id="status" aria-live="polite"></span>
+          <button class="reset" id="reset" type="button">Start over</button>
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ How it works ============ -->
+<section class="section" aria-labelledby="h-how">
+  <div class="wrap">
+    <div class="kicker"><span class="key">F1</span> How it works</div>
+    <h2 id="h-how">Three moves, and you already know two of them.</h2>
+    <div class="steps">
+      <div class="step">
+        <span class="n">01</span>
+        <h3>Copy as usual</h3>
+        <div class="seq"><span class="key">Ctrl</span><span class="key">C</span></div>
+        <p>Text, pictures and files from Explorer. Each copy is kept in a small database on your PC, and a short note by the mouse says so.</p>
+      </div>
+      <div class="step">
+        <span class="n">02</span>
+        <h3>Hold Ctrl, tap V</h3>
+        <div class="seq"><span class="held"><span class="label">Ctrl held</span><span class="keys"><span class="key">V</span><span class="key">V</span><span class="key">V</span></span></span></div>
+        <p>A preview by the mouse shows the newest copy. Each V steps one copy back, C steps forward. A quick Ctrl+V still pastes as it always did.</p>
+      </div>
+      <div class="step">
+        <span class="n">03</span>
+        <h3>Let go to paste</h3>
+        <div class="seq"><span class="key key--amber">release Ctrl</span></div>
+        <p>The copy in the preview is pasted where you were typing. Next time, paste mode starts where you left off, until you copy something new.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ Recipes ============ -->
+<section class="section paper-2" id="recipes" aria-labelledby="h-recipes">
+  <div class="wrap">
+    <div class="kicker"><span class="key">Tab</span> Recipes</div>
+    <h2 id="h-recipes">Everyday jobs, and the keys for them.</h2>
+    <p class="lede">The ones with a <span class="key">&#9654;</span> button play in the demo at the top, so you can watch them first.</p>
+
+    <ol class="recipes">
+      <li class="recipe">
+        <div>
+          <h3>Paste what you copied a few copies ago</h3>
+          <p>You copied a link, then a sentence from an email, then an address. Now you need the link.</p>
+        </div>
+        <div class="how">
+          <span class="seq"><span class="held"><span class="label">Ctrl held</span><span class="keys"><span class="key">V</span><span class="key">V</span><span class="key">V</span></span></span><span class="then">then</span><span class="key key--amber">release</span></span>
+          <p>Each V goes one copy back. Gone too far? C goes forward, A jumps to the newest, and a digit jumps that many at once.</p>
+          <button class="play" type="button" data-play="back"><span class="key">&#9654;</span> Show me</button>
+        </div>
+      </li>
+
+      <li class="recipe">
+        <div>
+          <h3>Paste several copies in a row</h3>
+          <p>An address, then a link under it, without opening paste mode again for each one.</p>
+        </div>
+        <div class="how">
+          <span class="seq"><span class="held"><span class="label">Ctrl held</span><span class="keys"><span class="key">V</span><span class="key key--amber">Enter</span><span class="key">V</span><span class="key">V</span><span class="key key--amber">Enter</span></span></span><span class="then">then</span><span class="key">release</span></span>
+          <p>Enter pastes the clip shown and keeps paste mode open, so you can pick the next one.</p>
+          <button class="play" type="button" data-play="multi"><span class="key">&#9654;</span> Show me</button>
+        </div>
+      </li>
+
+      <li class="recipe">
+        <div>
+          <h3>Fix CAPS LOCK text, or paste without formatting</h3>
+          <p>Someone wrote the whole sentence in capitals, or the web page's bold red text comes along when you paste into an email.</p>
+        </div>
+        <div class="how">
+          <span class="seq"><span class="held"><span class="label">Ctrl held</span><span class="keys"><span class="key">V</span><span class="key">V</span><span class="key key--amber">Z</span><span class="key key--amber">Z</span><span class="key key--amber">Z</span></span></span><span class="then">then</span><span class="key">release</span></span>
+          <p>Z steps through paste formats and the preview shows the result: Common Formats, Trim formatting, Sentence case. In Common Formats you can also choose lowercase, UPPERCASE, a numbered list, Regex replace and more, and edit the result before it is pasted.</p>
+          <button class="play" type="button" data-play="format"><span class="key">&#9654;</span> Show me</button>
+        </div>
+      </li>
+
+      <li class="recipe">
+        <div>
+          <h3>Join a few snippets into one</h3>
+          <p>A sentence and a link, copied at different times, should go into one message together.</p>
+        </div>
+        <div class="how">
+          <span class="seq"><span class="held"><span class="label">Ctrl held</span><span class="keys"><span class="key">V</span><span class="key">V</span><span class="key">V</span><span class="key key--amber">J</span></span></span><span class="then">then</span><span class="key">release</span></span>
+          <p>J adds the next older clip, J again the one after. They are pasted oldest first, one per line, and kept as a new clip too.</p>
+          <button class="play" type="button" data-play="join"><span class="key">&#9654;</span> Show me</button>
+        </div>
+      </li>
+
+      <li class="recipe">
+        <div>
+          <h3>Find that link from last week</h3>
+          <p>You remember a word or two, not when you copied it.</p>
+        </div>
+        <div class="how">
+          <span class="seq"><span class="held"><span class="label">Ctrl held</span><span class="keys"><span class="key">V</span><span class="key key--amber">F</span></span></span><span class="then">type</span><span class="key">invoice pdf</span><span class="then">then</span><span class="key">Enter</span></span>
+          <div class="mini-search" aria-hidden="true"><div class="box">invoice pdf</div><span class="h">{Work} Clip 14 of 52</span><br>https://example.com/invoices/2026-11.pdf</div>
+          <p>Search looks through every channel and its tags. Every word must be there, in any order. Up and Down go through the matches. For anything older, the History window keeps every copy for 30 days.</p>
+        </div>
+      </li>
+
+      <li class="recipe">
+        <div>
+          <h3>Keep work and personal copies apart</h3>
+          <p>Channels are separate stacks of clips. Copies go to the active channel, and paste mode opens on it.</p>
+        </div>
+        <div class="how">
+          <span class="seq"><span class="key">Ctrl</span><span class="key">Shift</span><span class="key">A</span><span class="then">then</span><span class="key key--amber">1</span></span>
+          <p>Action Mode opens, and a digit switches channel: 0 is Default; the next free number makes a new one. <span class="key">P</span> jumps to a channel named <code>pit</code> and back, for copies you don't want in your history. In paste mode, Up and Down switch channels too.</p>
+        </div>
+      </li>
+
+      <li class="recipe">
+        <div>
+          <h3>Copy a file's full path from Explorer</h3>
+          <p>You need <code>C:\Projects\report.xlsx</code> in a chat or a terminal.</p>
+        </div>
+        <div class="how">
+          <span class="seq"><span class="key">Ctrl</span><span class="key">Shift</span><span class="key">A</span><span class="then">then</span><span class="key key--amber">C</span></span>
+          <p>C copies the paths of the files selected in File Explorer, one per line. X copies the path of the open folder, F the contents of the one selected file.</p>
+        </div>
+      </li>
+
+      <li class="recipe">
+        <div>
+          <h3>Paste your second-newest copy in one stroke</h3>
+          <p>No preview, no stepping: you know which one you want.</p>
+        </div>
+        <div class="how">
+          <span class="seq"><span class="key">Ctrl</span><span class="key">Alt</span><span class="key">Shift</span><span class="key key--amber">2</span></span>
+<pre><span class="c"># clipjump-rs.toml, [hotkeys]</span>
+quick_paste = "Ctrl+Alt+Shift"</pre>
+          <p>Quick paste is off until you choose its keys. Then 1 to 9 paste that clip of the active channel at once.</p>
+        </div>
+      </li>
+
+      <li class="recipe">
+        <div>
+          <h3>Keep passwords and keys out</h3>
+          <p>Password managers such as KeePass mark their copies as private, and those are never recorded. For the rest, add your own rules.</p>
+        </div>
+        <div class="how">
+<pre><span class="c"># clipjump-rs.toml, [capture]</span>
+never_record = ["^sk-[A-Za-z0-9]{20,}"]   <span class="c"># API keys</span>
+skip_card_numbers = true
+sensitive_apps = ["MyVault.exe"]          <span class="c"># deleted after 5 min</span>
+ignore_apps = ["Clipjump.exe", "Clipjump_x64.exe", "mstsc.exe"]</pre>
+          <p>Or, for a single copy: Action Mode <span class="key">T</span> skips the next copy.</p>
+        </div>
+      </li>
+
+      <li class="recipe">
+        <div>
+          <h3>Fix a typo in a saved clip</h3>
+          <p>The clip is almost right, and you will paste it many more times.</p>
+        </div>
+        <div class="how">
+          <span class="seq"><span class="held"><span class="label">Ctrl held</span><span class="keys"><span class="key">V</span><span class="key key--amber">H</span></span></span></span>
+          <p>H opens the clip in Notepad (an image in Paint). Each time you save, the clip changes and keeps its place. Space fixes a clip in place, so new copies go around it.</p>
+        </div>
+      </li>
+
+      <li class="recipe">
+        <div>
+          <h3>Use it from a script or launcher</h3>
+          <p>Commands go to the Clipjump Rust that is running.</p>
+        </div>
+        <div class="how">
+<pre>Get-Content notes.txt | clipjump-rs --add -
+clipjump-rs --paste active 1   <span class="c"># paste the newest clip</span>
+clipjump-rs --channel 2        <span class="c"># make channel 2 active</span></pre>
+          <p>See <a href="#cli">the command line</a> for the rest.</p>
+        </div>
+      </li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ Keyboard reference ============ -->
+<section class="section desk" id="keys" aria-labelledby="h-keys">
+  <div class="wrap">
+    <div class="kicker"><span class="key">Ctrl</span> Keys</div>
+    <h2 id="h-keys">Every key, on a keyboard.</h2>
+    <p class="lede">Point at a key, or press it on your own keyboard, to see what it does. Paste-mode keys work while Ctrl is held. Action Mode is a menu of one-key commands that Ctrl+Shift+A opens in any program.</p>
+
+    <div class="tabs" role="tablist" aria-label="Key map">
+      <span class="tab"><button role="tab" id="tab-paste" aria-selected="true" aria-controls="board" data-map="paste"><span class="key">Paste mode</span></button></span>
+      <span class="tab"><button role="tab" id="tab-action" aria-selected="false" aria-controls="board" data-map="action"><span class="key">Action Mode</span></button></span>
+    </div>
+
+    <div class="ref">
+      <div>
+        <div class="board" id="board" role="tabpanel" aria-labelledby="tab-paste"></div>
+        <p class="board-note" id="board-note"></p>
+      </div>
+      <aside class="legend" aria-live="polite">
+        <div class="which" id="lg-key">Pick a key</div>
+        <div class="big" id="lg-what">Lit keys do something.</div>
+        <p id="lg-more">Amber keys are the ones you will use most.</p>
+      </aside>
+    </div>
+
+    <details class="list">
+      <summary>The same keys as a list</summary>
+      <div id="key-lists"></div>
+    </details>
+  </div>
+</section>
+
+<!-- ============ Privacy ============ -->
+<section class="section" id="privacy" aria-labelledby="h-privacy">
+  <div class="wrap">
+    <div class="kicker"><span class="key">Esc</span> Privacy</div>
+    <h2 id="h-privacy">Your clips stay on your computer.</h2>
+    <p class="lede">There is no account, no cloud sync and no telemetry. The only time it connects to anything is when you choose Check for updates, which asks GitHub for the latest version.</p>
+
+    <div class="ledger">
+      <div>
+        <h3>Never recorded<span class="tag">not in clips, not in history</span></h3>
+        <ul>
+          <li>Copies a program marks as private. Password managers such as KeePass do this for passwords (<code>skip_private</code>).</li>
+          <li>Copies made in programs on the ignore list (<code>ignore_apps</code>, <code>ignore_classes</code>). There Ctrl+V is a normal paste.</li>
+          <li>Text matching one of your patterns, such as API keys (<code>never_record</code>).</li>
+          <li>A copy that is only a payment card number, if you turn on <code>skip_card_numbers</code>.</li>
+          <li>The next copy after One-time stop, and everything while Clipjump Rust is disabled.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Deleted after a few minutes<span class="tag">sensitive_apps</span></h3>
+        <ul>
+          <li>Copies from programs you list as sensitive are deleted after 5 minutes (<code>sensitive_minutes</code>) and never kept in the history. Paste mode shows "Deleted in 4 min" on them.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Deleted when you say<span class="tag">limits and clean-up</span></h3>
+        <ul>
+          <li>Limits per channel: at most so many clips, or none older than so many days.</li>
+          <li>The history keeps each copy for 30 days (<code>keep_days</code>); 0 turns it off.</li>
+          <li>Incognito keeps recording clips but adds nothing to the history.</li>
+          <li>Clear history and Delete all clips in the tray menu, after telling you how many.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Wiped, not just hidden<span class="tag">secure delete</span></h3>
+        <ul>
+          <li>Deleted clips are overwritten with zeros in the database, and its log is emptied after each delete.</li>
+          <li>The debug log (<code>--debug</code>) holds only sizes, formats and program names, never what you copied.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="callout"><span class="cap cap--amber" aria-hidden="true">E</span><p style="margin:0">The Settings dialog's <strong>Privacy...</strong> button sets all of these in one place, and Action Mode <span class="key">L</span> edits the ignore list. You can click a window to add its program.</p></div>
+  </div>
+</section>
+
+<!-- ============ Around the app ============ -->
+<section class="section desk" id="tour" aria-labelledby="h-tour">
+  <div class="wrap">
+    <div class="kicker"><span class="key">Alt</span><span class="key">Tab</span> The windows</div>
+    <h2 id="h-tour">When you need more than a paste.</h2>
+
+    <div class="shots">
+      <div class="shot">
+        <figure><img src="img/action-mode.png" alt="Action Mode: a list of one-key commands over a Notepad window, in dark mode" width="986" height="540" loading="lazy"></figure>
+        <div>
+          <span class="open">Ctrl+Shift+A, in any program</span>
+          <h3>Action Mode</h3>
+          <p>A menu where one key does one thing: switch channel, PitSwap, skip the next copy, disable, go incognito, hold a clip to look at it, copy paths from Explorer, or open the other windows. It works even while Clipjump Rust is disabled.</p>
+          <p>Any of these can also have a key of its own, under <code>[hotkeys]</code>.</p>
+        </div>
+      </div>
+
+      <div class="shot">
+        <figure><img src="img/organizer.png" alt="The Channel Organizer: channels on the left, the clips of the selected channel on the right" width="1017" height="595" loading="lazy"></figure>
+        <div>
+          <span class="open">Action Mode O, or the tray menu</span>
+          <h3>Channel Organizer</h3>
+          <ul>
+            <li>Add, rename, reorder and delete channels, and set how many clips each keeps, and for how long.</li>
+            <li>Preview, edit, move, copy, join and delete clips; select several at once.</li>
+            <li>Ctrl+F filters as you type; Ctrl+N adds a clip you type yourself.</li>
+            <li>Properties shows when and where a clip was copied, and the formats stored.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="shot">
+        <figure><img src="img/history.png" alt="The History window: a searchable list of copies with time, size and program" width="842" height="595" loading="lazy"></figure>
+        <div>
+          <span class="open">Action Mode H, or the tray menu</span>
+          <h3>History</h3>
+          <p>Every recorded copy of the last 30 days, newest first, with when, how big and from which program. Type to filter.</p>
+          <p><span class="key">Space</span> pastes into the window you were in, <span class="key">Enter</span> previews the whole text, <span class="key">Ctrl</span><span class="key">C</span> copies. Select several to paste them joined.</p>
+        </div>
+      </div>
+
+      <div class="shot">
+        <figure><img class="narrow" src="img/tray-menu.png" alt="The tray menu" width="278" height="359" loading="lazy"></figure>
+        <div>
+          <span class="open">Right-click the icon in the notification area</span>
+          <h3>Tray menu</h3>
+          <p>Run at startup, Incognito, Disable (the icon turns grey), Clear history, Delete all clips, and Maintenance: compact, back up and restore the database.</p>
+          <p>Check for updates asks GitHub for the latest release, only when you choose it.</p>
+        </div>
+      </div>
+
+      <div class="shot">
+        <figure><img src="img/paste-mode-dark.png" alt="The paste-mode preview in dark mode" width="986" height="360" loading="lazy"></figure>
+        <div>
+          <span class="open">Settings &gt; Appearance...</span>
+          <h3>Dark mode, bigger text, screen readers</h3>
+          <p>The preview and notes follow Windows' light or dark setting, or the one you choose. The preview's text size and number of lines can change.</p>
+          <p>Narrator, NVDA and JAWS read the preview aloud while the focus stays in the program you paste into.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ Settings ============ -->
+<section class="section" id="settings" aria-labelledby="h-settings">
+  <div class="wrap">
+    <div class="kicker"><span class="key">E</span> Settings</div>
+    <h2 id="h-settings">Settings, in plain words.</h2>
+    <div class="settings-top">
+      <div>
+        <p class="lede" style="margin-top:0">Every setting is in the Settings dialog (tray menu, or Action Mode <span class="key">E</span>). They are also kept in a plain text file, <code>clipjump-rs.toml</code>, with a comment above each line.</p>
+        <p>You can edit that file in any editor: Clipjump Rust picks up the change a few seconds after you save. If a value is wrong, a note names the line and the old settings stay. Saving from the dialog keeps your comments.</p>
+        <p>The file is next to <code>clipjump-rs.exe</code> for the portable copy, and in <code>%APPDATA%\clipjump-rs</code> when installed. Delete a line to get its default back.</p>
+      </div>
+      <img src="img/settings.png" alt="The Settings dialog" width="982" height="673" loading="lazy">
+    </div>
+
+    <div class="toolbar">
+      <div class="tabs" role="tablist" aria-label="Settings sections" id="stabs">
+        <span class="tab"><button role="tab" aria-selected="true" data-sec="all"><span class="key">All</span></button></span>
+        <span class="tab"><button role="tab" aria-selected="false" data-sec="capture"><span class="key">[capture]</span></button></span>
+        <span class="tab"><button role="tab" aria-selected="false" data-sec="paste_mode"><span class="key">[paste_mode]</span></button></span>
+        <span class="tab"><button role="tab" aria-selected="false" data-sec="hotkeys"><span class="key">[hotkeys]</span></button></span>
+        <span class="tab"><button role="tab" aria-selected="false" data-sec="more"><span class="key">[history] &amp; more</span></button></span>
+      </div>
+      <label class="filter">Find <input type="search" id="sfind" placeholder="e.g. password, preview" autocomplete="off"></label>
+    </div>
+
+    <div class="tomlfile">
+      <div class="fname"><span>clipjump-rs.toml</span><span>default values shown</span></div>
+      <div id="srows">
+        <div class="srow head" data-sec="capture"><span class="ln"></span><span class="line">[capture]</span><span class="note"><strong>What gets recorded, and how much is kept.</strong></span></div>
+        <div class="srow" data-sec="capture"><span class="ln"></span><span class="line"><span class="k">max_clips</span> = <span class="v">0</span></span><span class="note">The most clips the Default channel keeps; the oldest go first. 0 = no limit. Other channels have their own limit in the Channel Organizer.<span class="eg">e.g. <code>max_clips = 500</code></span></span></div>
+        <div class="srow" data-sec="capture"><span class="ln"></span><span class="line"><span class="k">max_age_days</span> = <span class="v">0</span></span><span class="note">Delete Default's clips older than this many days. Fixed clips stay. 0 = never.</span></div>
+        <div class="srow" data-sec="capture"><span class="ln"></span><span class="line"><span class="k">keep_session</span> = <span class="v">true</span></span><span class="note">Keep clips when Clipjump Rust restarts. <code>false</code> starts Default afresh each time, with only its fixed clips.</span></div>
+        <div class="srow" data-sec="capture"><span class="ln"></span><span class="line"><span class="k">skip_private</span> = <span class="v">true</span></span><span class="note">Never record copies that a program marks as private, as password managers do.</span></div>
+        <div class="srow" data-sec="capture"><span class="ln"></span><span class="line"><span class="k">store_duplicates</span> = <span class="v">false</span></span><span class="note">Record a copy even when it is the same as the newest clip.</span></div>
+        <div class="srow" data-sec="capture"><span class="ln"></span><span class="line"><span class="k">copy_toast</span> = <span class="v">true</span></span><span class="note">Show "Transferred to Clipjump Rust" by the mouse after each copy.</span></div>
+        <div class="srow" data-sec="capture"><span class="ln"></span><span class="line"><span class="k">copy_beep</span> = <span class="v">false</span></span><span class="note">A short beep after each copy, even with Windows sounds off.</span></div>
+        <div class="srow" data-sec="capture"><span class="ln"></span><span class="line"><span class="k">ignore_apps</span> = <span class="v">["Clipjump.exe", "Clipjump_x64.exe"]</span></span><span class="note">Programs whose copies are never recorded, by exe name. Ctrl+V pastes as usual in them. The original Clipjump is listed so running both works.<span class="eg">e.g. add <code>"mstsc.exe"</code> for Remote Desktop</span></span></div>
+        <div class="srow" data-sec="capture"><span class="ln"></span><span class="line"><span class="k">ignore_classes</span> = <span class="v">[]</span></span><span class="note">The same, for windows by their class name, such as <code>"Notepad"</code>. Action Mode L can pick the window for you.</span></div>
+        <div class="srow" data-sec="capture"><span class="ln"></span><span class="line"><span class="k">win_shortcuts</span> = <span class="v">false</span></span><span class="note">Win+C and Win+X copy and record; Ctrl+C and Ctrl+X copy without recording.</span></div>
+        <div class="srow" data-sec="capture"><span class="ln"></span><span class="line"><span class="k">never_record</span> = <span class="v">[]</span></span><span class="note">Text matching one of these regular expressions is never recorded. Add <code>(?i)</code> at the start to ignore case.<span class="eg">e.g. <code>["^sk-[A-Za-z0-9]{20,}"]</code> for API keys</span></span></div>
+        <div class="srow" data-sec="capture"><span class="ln"></span><span class="line"><span class="k">skip_card_numbers</span> = <span class="v">false</span></span><span class="note">Never record a copy that is only a payment card number. A number inside other text is still recorded.</span></div>
+        <div class="srow" data-sec="capture"><span class="ln"></span><span class="line"><span class="k">sensitive_apps</span> = <span class="v">[]</span></span><span class="note">Programs whose copies are deleted after a few minutes and never kept in the history: for a password manager that doesn't mark its copies private.</span></div>
+        <div class="srow" data-sec="capture"><span class="ln"></span><span class="line"><span class="k">sensitive_minutes</span> = <span class="v">5</span></span><span class="note">How many minutes those copies are kept, 1 to 1440.</span></div>
+
+        <div class="srow head" data-sec="paste_mode"><span class="ln"></span><span class="line">[paste_mode]</span><span class="note"><strong>How paste mode opens and looks.</strong></span></div>
+        <div class="srow" data-sec="paste_mode"><span class="ln"></span><span class="line"><span class="k">trigger</span> = <span class="v">"Ctrl+V"</span></span><span class="note">Ctrl and the key that opens paste mode. Choose another key, and Ctrl+V is a plain paste again.<span class="eg">e.g. <code>"Ctrl+Insert"</code> or <code>"Ctrl+B"</code></span></span></div>
+        <div class="srow" data-sec="paste_mode"><span class="ln"></span><span class="line"><span class="k">preserve_position</span> = <span class="v">true</span></span><span class="note">Start on the clip you pasted last, until you copy something new.</span></div>
+        <div class="srow" data-sec="paste_mode"><span class="ln"></span><span class="line"><span class="k">preview_anchor</span> = <span class="v">"mouse"</span></span><span class="note">Where the preview appears: by the <code>"mouse"</code>, below the text <code>"caret"</code>, or <code>"fixed"</code> at <code>preview_x</code>, <code>preview_y</code>.</span></div>
+        <div class="srow" data-sec="paste_mode"><span class="ln"></span><span class="line"><span class="k">preview_delay_ms</span> = <span class="v">0</span></span><span class="note">Wait this many milliseconds before showing the preview.</span></div>
+        <div class="srow" data-sec="paste_mode"><span class="ln"></span><span class="line"><span class="k">default_format</span> = <span class="v">"none"</span></span><span class="note">The paste format to start with. <code>"none"</code> pastes as copied.<span class="eg">e.g. <code>"trim_formatting"</code> to always paste plain text</span></span></div>
+        <div class="srow" data-sec="paste_mode"><span class="ln"></span><span class="line"><span class="k">revert_format</span> = <span class="v">false</span></span><span class="note">Go back to the default format after each paste. Otherwise a format chosen with Z stays.</span></div>
+        <div class="srow" data-sec="paste_mode"><span class="ln"></span><span class="line"><span class="k">cycle_formats</span> = <span class="v">["common", "trim_formatting", "sentence_case"]</span></span><span class="note">The formats Z steps through. Others: <code>trim_whitespace</code>, <code>lowercase</code>, <code>uppercase</code>, <code>numbered_list</code>, <code>html_list</code>, <code>bbcode_list</code>, <code>dehtml</code>, <code>unhtml</code>.</span></div>
+
+        <div class="srow head" data-sec="hotkeys"><span class="ln"></span><span class="line">[hotkeys]</span><span class="note"><strong>Keys that work in any program.</strong> Ctrl, Alt, Shift or Win plus a letter, digit, F1–F24 or Insert. <code>""</code> = none.</span></div>
+        <div class="srow" data-sec="hotkeys"><span class="ln"></span><span class="line"><span class="k">action_mode</span> = <span class="v">"Ctrl+Shift+A"</span></span><span class="note">Open Action Mode.</span></div>
+        <div class="srow" data-sec="hotkeys"><span class="ln"></span><span class="line"><span class="k">pitswap</span> = <span class="v">""</span></span><span class="note">Jump to the channel named <code>pit</code>, and back.</span></div>
+        <div class="srow" data-sec="hotkeys"><span class="ln"></span><span class="line"><span class="k">one_time_stop</span> = <span class="v">""</span></span><span class="note">Don't record the next copy.</span></div>
+        <div class="srow" data-sec="hotkeys"><span class="ln"></span><span class="line"><span class="k">history</span> = <span class="v">""</span></span><span class="note">Open the History window.<span class="eg">e.g. <code>"Ctrl+Alt+H"</code></span></span></div>
+        <div class="srow" data-sec="hotkeys"><span class="ln"></span><span class="line"><span class="k">organizer</span> = <span class="v">""</span></span><span class="note">Open the Channel Organizer.</span></div>
+        <div class="srow" data-sec="hotkeys"><span class="ln"></span><span class="line"><span class="k">hold_clip</span> = <span class="v">""</span></span><span class="note">Copy the selection without recording it, and show it. Insert then keeps it after all.</span></div>
+        <div class="srow" data-sec="hotkeys"><span class="ln"></span><span class="line"><span class="k">copy_file_path</span> = <span class="v">""</span></span><span class="note">Copy the paths of the files selected in File Explorer.</span></div>
+        <div class="srow" data-sec="hotkeys"><span class="ln"></span><span class="line"><span class="k">copy_folder_path</span> = <span class="v">""</span></span><span class="note">Copy the path of the folder open in File Explorer.</span></div>
+        <div class="srow" data-sec="hotkeys"><span class="ln"></span><span class="line"><span class="k">copy_file_data</span> = <span class="v">""</span></span><span class="note">Copy what is inside the selected file: an image as an image, anything else as text.</span></div>
+        <div class="srow" data-sec="hotkeys"><span class="ln"></span><span class="line"><span class="k">disable</span> = <span class="v">""</span></span><span class="note">Turn Clipjump Rust off and on again.</span></div>
+        <div class="srow" data-sec="hotkeys"><span class="ln"></span><span class="line"><span class="k">incognito</span> = <span class="v">""</span></span><span class="note">Turn incognito on and off: clips are kept, history isn't.</span></div>
+        <div class="srow" data-sec="hotkeys"><span class="ln"></span><span class="line"><span class="k">quick_paste</span> = <span class="v">""</span></span><span class="note">Modifier keys that, held with 1–9, paste that clip at once. They need Ctrl or Alt; not Win, and not Ctrl+Alt alone (that is AltGr).<span class="eg">e.g. <code>"Ctrl+Alt+Shift"</code></span></span></div>
+        <div class="srow" data-sec="hotkeys"><span class="ln"></span><span class="line"><span class="k">quick_paste_channel</span> = <span class="v">"active"</span></span><span class="note">The channel quick paste takes clips from: <code>"active"</code> or a channel number.</span></div>
+
+        <div class="srow head" data-sec="more"><span class="ln"></span><span class="line">[history]</span><span class="note"><strong>The History window.</strong></span></div>
+        <div class="srow" data-sec="more"><span class="ln"></span><span class="line"><span class="k">keep_days</span> = <span class="v">30</span></span><span class="note">Days to keep each copy in the history. 0 = no history at all.</span></div>
+        <div class="srow" data-sec="more"><span class="ln"></span><span class="line"><span class="k">store_images</span> = <span class="v">false</span></span><span class="note">Keep copied images in the history too, at preview size.</span></div>
+        <div class="srow" data-sec="more"><span class="ln"></span><span class="line"><span class="k">close_after_paste</span> = <span class="v">true</span></span><span class="note">Close the History window after pasting from it.</span></div>
+        <div class="srow head" data-sec="more"><span class="ln"></span><span class="line">[edit]</span><span class="note"><strong>Where H opens a clip.</strong></span></div>
+        <div class="srow" data-sec="more"><span class="ln"></span><span class="line"><span class="k">text_editor</span> = <span class="v">"notepad.exe"</span></span><span class="note">The program for text clips: a name or a full path.<span class="eg">e.g. <code>"C:\\Program Files\\Notepad++\\notepad++.exe"</code></span></span></div>
+        <div class="srow" data-sec="more"><span class="ln"></span><span class="line"><span class="k">image_editor</span> = <span class="v">"mspaint.exe"</span></span><span class="note">The program for image clips.</span></div>
+        <div class="srow head" data-sec="more"><span class="ln"></span><span class="line">[startup]</span><span class="note"><strong>Starting with Windows.</strong></span></div>
+        <div class="srow" data-sec="more"><span class="ln"></span><span class="line"><span class="k">run_at_login</span> = <span class="v">false</span></span><span class="note">Start when you log on (the tray menu's Run at startup).</span></div>
+        <div class="srow head" data-sec="more"><span class="ln"></span><span class="line">[appearance]</span><span class="note"><strong>How the preview looks.</strong></span></div>
+        <div class="srow" data-sec="more"><span class="ln"></span><span class="line"><span class="k">theme</span> = <span class="v">"system"</span></span><span class="note">Follow Windows' light or dark setting, or choose <code>"light"</code> or <code>"dark"</code>.</span></div>
+        <div class="srow" data-sec="more"><span class="ln"></span><span class="line"><span class="k">preview_font_size</span> = <span class="v">0</span></span><span class="note">The preview's text size in points, 6 to 36. 0 = Windows' size.</span></div>
+        <div class="srow" data-sec="more"><span class="ln"></span><span class="line"><span class="k">preview_lines</span> = <span class="v">12</span></span><span class="note">How many lines of a clip the preview shows, 1 to 40.</span></div>
+        <div class="srow" data-sec="more"><span class="ln"></span><span class="line"><span class="k">preview_footer</span> = <span class="v">true</span></span><span class="note">A last line such as "Copied in notepad.exe, 5 minutes ago".</span></div>
+      </div>
+      <p class="empty" id="sempty" hidden>No setting matches. Try a shorter word.</p>
+    </div>
+
+    <div class="example-toml">
+      <div>
+        <h3>An example: tidy and private</h3>
+        <p style="margin-top:12px;color:var(--ink-soft)">Paste plain text unless you ask otherwise, keep a lean Default channel, keep the history for a week, and give History a key of its own. Only the lines you change need to be in the file.</p>
+      </div>
+<pre><span class="c"># clipjump-rs.toml</span>
+[capture]
+<span class="k">max_clips</span> = <span class="v">200</span>
+<span class="k">never_record</span> = [<span class="s">"(?i)^password:"</span>]
+<span class="k">sensitive_apps</span> = [<span class="s">"MyVault.exe"</span>]
+
+[paste_mode]
+<span class="k">default_format</span> = <span class="s">"trim_formatting"</span>
+<span class="k">cycle_formats</span> = [<span class="s">"common"</span>, <span class="s">"sentence_case"</span>, <span class="s">"uppercase"</span>]
+
+[hotkeys]
+<span class="k">history</span> = <span class="s">"Ctrl+Alt+H"</span>
+<span class="k">quick_paste</span> = <span class="s">"Ctrl+Alt+Shift"</span>
+
+[history]
+<span class="k">keep_days</span> = <span class="v">7</span></pre>
+    </div>
+  </div>
+</section>
+
+<!-- ============ Install ============ -->
+<section class="section desk" id="install" aria-labelledby="h-install">
+  <div class="wrap">
+    <div class="kicker"><span class="key">Ins</span> Install</div>
+    <h2 id="h-install">Pick the way that suits you.</h2>
+    <p class="lede">Download from the <a href="https://github.com/droidgren/clipjump-rs/releases/latest">latest release</a>. Every way uses the same small program, with nothing else to install.</p>
+
+    <div class="ways">
+      <div class="way">
+        <span class="cap cap--wide" aria-hidden="true">1<small>portable</small></span>
+        <h3>Portable</h3>
+        <p>Unzip <code>clipjump-rs.exe</code> into any folder, a USB stick for instance, and run it. Settings and clips are kept next to it.</p>
+      </div>
+      <div class="way">
+        <span class="cap cap--amber cap--wide" aria-hidden="true">2<small>just for me</small></span>
+        <h3>Setup, just for me</h3>
+        <p>Run <code>clipjump-rs-setup-&lt;version&gt;.exe</code> and keep the default. No administrator rights needed. Your settings and clips go in <code>%APPDATA%\clipjump-rs</code>.</p>
+      </div>
+      <div class="way">
+        <span class="cap cap--teal cap--wide" aria-hidden="true">3<small>all users</small></span>
+        <h3>Setup, for all users</h3>
+        <p>Windows asks for an administrator once. This is the only way paste mode also works in programs running as administrator, such as an elevated terminal. <a href="https://github.com/droidgren/clipjump-rs#programs-running-as-administrator">How that works</a>.</p>
+      </div>
+    </div>
+
+    <div class="notes">
+      <div>
+        <h3>"Windows protected your PC"</h3>
+        <p>The setup isn't code-signed yet, so SmartScreen may warn about a downloaded copy. Choose More info, then Run anyway. Each release lists SHA-256 checksums you can check it against.</p>
+      </div>
+      <div>
+        <h3>Start with Windows</h3>
+        <p>Right-click the tray icon and tick Run at startup. To update, run a newer setup; it closes the running copy first. Uninstall from Settings &gt; Apps.</p>
+      </div>
+      <div>
+        <h3>Silent install, for scripts</h3>
+<pre>clipjump-rs-setup-&lt;version&gt;.exe /S /CurrentUser
+clipjump-rs-setup-&lt;version&gt;.exe /S /AllUsers</pre>
+      </div>
+      <div>
+        <h3>From portable to installed</h3>
+        <p>Copy the portable folder's <code>clipjump-rs.toml</code> and <code>data</code> folder to <code>%APPDATA%\clipjump-rs</code> while neither copy runs.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ Command line ============ -->
+<section class="section" id="cli" aria-labelledby="h-cli">
+  <div class="wrap">
+    <div class="kicker"><span class="key">Win</span><span class="key">R</span> Command line</div>
+    <h2 id="h-cli">For scripts, launchers and macro keys.</h2>
+    <p class="lede">Commands go to the copy that is running. <code>&lt;channel&gt;</code> is a number or <code>active</code>.</p>
+
+    <div class="term">
+      <div class="bar">PS&gt; clipjump-rs ...</div>
+      <table>
+        <tbody>
+          <tr class="grp"><td colspan="2">Send to the running copy</td></tr>
+          <tr><td>--paste <span class="a">&lt;channel&gt; &lt;n&gt;</span></td><td>Paste clip n (1 = newest) into the window in front, as quick paste does.</td></tr>
+          <tr><td>--add <span class="a">&lt;text&gt;</span></td><td>Add a clip at the top of the active channel. <code>--add -</code> reads it from input: <code>Get-Content notes.txt | clipjump-rs --add -</code></td></tr>
+          <tr><td>--channel <span class="a">&lt;n&gt;</span></td><td>Make channel n active. The next free number makes a new channel.</td></tr>
+          <tr><td>--clear <span class="a">&lt;channel&gt;</span></td><td>Delete the channel's clips that aren't fixed, without asking.</td></tr>
+          <tr><td>--clear-all <span class="a">&lt;channel&gt;</span></td><td>Delete all of the channel's clips, fixed ones too.</td></tr>
+          <tr class="grp"><td colspan="2">Start and stop</td></tr>
+          <tr><td>--data <span class="a">&lt;folder&gt;</span></td><td>Keep settings and clips in another folder.</td></tr>
+          <tr><td>--debug</td><td>Write a log to <code>data\clipjump-rs.log</code> (never what you copied).</td></tr>
+          <tr><td>--list</td><td>Print each channel's clips (sizes, dates, programs, never their contents), then exit.</td></tr>
+          <tr><td>--exit</td><td>Ask the running copy to exit, and wait up to 5 seconds.</td></tr>
+          <tr><td>--version</td><td>Print the version and the commit it was built from.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="cli-notes">Windows doesn't wait for a program with windows, so to see the output or the exit code, use <code>start /wait clipjump-rs --list</code> in cmd, or pipe to <code>Out-Host</code> in PowerShell. Exit codes: 0 done, 1 not running, 2 wrong command, 3 no such clip, 4 not now (disabled or busy), 5 failed. <a href="https://github.com/droidgren/clipjump-rs#command-line">All the details</a>.</p>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <div>
+      <a class="brand" href="#top"><img src="img/clipjump-rs.png" alt="" width="30" height="30"><span>Clipjump Rust</span></a>
+      <p>By <a href="https://github.com/droidgren">droidgren</a>. A Rust port of <a href="https://github.com/aviaryan/Clipjump">Clipjump</a>, originally made by Avi Aryan in AutoHotkey. It is unofficial: not affiliated with or endorsed by the original author.</p>
+      <p>Apache License 2.0. This site uses no cookies, no analytics and no outside resources.</p>
+    </div>
+    <ul>
+      <li><a href="https://github.com/droidgren/clipjump-rs/releases/latest">Download the latest release</a></li>
+      <li><a href="https://github.com/droidgren/clipjump-rs/blob/main/CHANGELOG.md">What's new (changelog)</a></li>
+      <li><a href="https://github.com/droidgren/clipjump-rs#readme">The full manual (README)</a></li>
+      <li><a href="https://github.com/droidgren/clipjump-rs/issues">Report a problem</a></li>
+      <li><a href="https://github.com/droidgren/clipjump-rs">Source code</a></li>
+    </ul>
+  </div>
+</footer>
+
+<script src="demo.js"></script>
+</body>
+</html>
