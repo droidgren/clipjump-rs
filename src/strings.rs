@@ -66,6 +66,16 @@ pub fn pm_header(channel: &str, k: usize, n: usize) -> String {
     format!("{{{channel}}} Clip {k} of {n}")
 }
 
+/// The header over a join (J): "{Default} Clips 1 to 3 of 12, joined".
+pub fn pm_header_joined(channel: &str, from: usize, to: usize, n: usize) -> String {
+    format!("{{{channel}}} Clips {from} to {to} of {n}, joined")
+}
+
+pub const PM_JOINED: &str =
+    "Joined oldest first, one per line. Releasing Ctrl pastes them and keeps them as a new clip.";
+pub const PM_JOIN_TEXT_ONLY: &str = "Only text clips can be joined.";
+pub const PM_JOIN_NO_OLDER: &str = "There is no older clip to join.";
+
 /// The header over the unrecorded clipboard: "{Default} Clipboard".
 pub fn pm_header_live(channel: &str) -> String {
     format!("{{{channel}}} Clipboard")
@@ -158,8 +168,18 @@ T: tag the clip\n\
 H: edit the clip in a text or image editor\n\
 Enter: paste now and stay in paste mode\n\
 F: search all channels\n\
+J: join the next older clip to this one\n\
 Shift as you release Ctrl: paste, then delete\n\
 F1: hide this list";
+
+/// Quick paste found no such clip.
+pub fn quick_paste_missing_toast(channel: &str, k: u32) -> String {
+    format!("{{{channel}}} has no clip {k}")
+}
+
+pub fn quick_paste_no_channel_toast(id: u32) -> String {
+    format!("Quick paste: there is no channel {id}")
+}
 
 /// After S: "{Default} Clip 3 is on the clipboard".
 pub fn on_clipboard_toast(channel: &str, k: usize) -> String {
@@ -371,6 +391,7 @@ pub const HOTKEY_COPY_FOLDER_PATH: &str = "copy folder path";
 pub const HOTKEY_COPY_FILE_DATA: &str = "copy file contents";
 pub const HOTKEY_DISABLE: &str = "disable";
 pub const HOTKEY_INCOGNITO: &str = "incognito";
+pub const HOTKEY_QUICK_PASTE: &str = "quick paste";
 
 /// A tray menu item with the hotkey that does the same: "&Disable\tCtrl+Alt+D".
 pub fn menu_with_key(item: &str, key: Option<&str>) -> String {
@@ -617,7 +638,78 @@ pub const ORG_TITLE: &str = "Channel Organizer - Clipjump Rust";
 pub const ORG_COL_POS: &str = "#";
 pub const ORG_COL_TAGS: &str = "Tags";
 pub const ORG_KEYS: &str = "Enter: preview \u{00B7} Space: paste \u{00B7} Ctrl+H: edit \u{00B7} Alt+Up / Alt+Down: move \u{00B7} \
-Alt+X / Alt+C: move or copy to a channel \u{00B7} Del: delete";
+Alt+X / Alt+C: move or copy to a channel \u{00B7} Del: delete \u{00B7} Ctrl+F: find \u{00B7} Ctrl+N: new clip \u{00B7} \
+Ctrl+J: join \u{00B7} Ctrl+O: open in paste mode \u{00B7} Alt+Enter: properties";
+pub const ORG_MENU_NEW_CLIP: &str = "New c&lip...\tCtrl+N";
+pub const ORG_MENU_JOIN: &str = "&Join\tCtrl+J";
+pub const ORG_MENU_OPEN_PM: &str = "Open in paste m&ode\tCtrl+O";
+pub const ORG_MENU_PROPERTIES: &str = "P&roperties\tAlt+Enter";
+pub const ORG_NEW_CLIP_TITLE: &str = "New clip - Clipjump Rust";
+/// Over the New clip box.
+pub fn org_new_clip_prompt(id: u32, name: &str) -> String {
+    format!("A new text clip at the top of channel {id} {{{name}}}:")
+}
+pub const ORG_JOIN_TEXT_ONLY: &str = "Select two or more text clips to join them.";
+pub const ORG_EMPTY_CLIP: &str = "The clip is empty, so it wasn't added.";
+/// Before deleting several clips.
+pub fn org_delete_clips_prompt(n: usize) -> String {
+    format!("Delete these {n} clips?")
+}
+/// After Open in paste mode without Ctrl held.
+pub fn pm_starts_at_toast(channel: &str, k: usize) -> String {
+    format!("{{{channel}}} Paste mode starts at clip {k}")
+}
+/// A clipboard format as people know it: standard formats by their Windows
+/// names, registered ones (such as "HTML Format") as they are.
+pub fn clipboard_format_label(name: &str) -> String {
+    let Some(id) = crate::capture::standard_format_id(name) else { return name.to_string() };
+    let known = match id {
+        1 => "Text (ANSI)",
+        2 => "Bitmap",
+        3 => "Metafile picture",
+        7 => "Text (OEM)",
+        8 => "Device-independent bitmap",
+        13 => "Text",
+        14 => "Enhanced metafile",
+        15 => "File list",
+        16 => "Locale",
+        17 => "Device-independent bitmap (V5)",
+        _ => return name.to_string(),
+    };
+    known.to_string()
+}
+/// The Properties box of a clip (the Organizer's Alt+Enter).
+#[allow(clippy::too_many_arguments)]
+pub fn clip_properties(
+    channel: u32,
+    name: &str,
+    k: usize,
+    meta: &crate::model::ClipMeta,
+    copied: &str,
+    expires: Option<&str>,
+    formats: &[(String, u64)],
+) -> String {
+    let mut t = format!("Channel {channel} {{{name}}}, clip {k}\n\n");
+    t.push_str(&format!("Kind: {}\n", meta.kind.label()));
+    t.push_str(&format!("Copied: {copied}\n"));
+    t.push_str(&format!("From: {}\n", meta.source_exe.as_deref().unwrap_or("(not known)")));
+    t.push_str(&format!("Size: {}\n", crate::list::human_size(meta.size)));
+    t.push_str(&format!("Fixed: {}\n", if meta.fixed { "yes" } else { "no" }));
+    if !meta.tags.is_empty() {
+        t.push_str(&format!("Tags: {}\n", meta.tags));
+    }
+    if let Some(e) = expires {
+        t.push_str(&format!("Deleted at: {e} (a copy from a sensitive program)\n"));
+    }
+    t.push_str("\nStored formats:");
+    if formats.is_empty() {
+        t.push_str(" none");
+    }
+    for (f, size) in formats {
+        t.push_str(&format!("\n  {} ({})", clipboard_format_label(f), crate::list::human_size(*size)));
+    }
+    t
+}
 pub const ORG_NEW_TITLE: &str = "New channel - Clipjump Rust";
 pub fn org_new_prompt(id: u32) -> String {
     format!("Channel {id}: name (start it with _ to protect it):")
@@ -644,6 +736,10 @@ fn day_count(n: u32) -> String {
 /// The label over the clips; `&` is its access key.
 pub fn org_clips_label(id: u32, name: &str, n: usize) -> String {
     format!("&Clips of channel {id} {{{}}}: {}", name.replace('&', "&&"), clip_count(n))
+}
+/// The label over the clips while a search filters them.
+pub fn org_clips_label_found(id: u32, name: &str, shown: usize, n: usize) -> String {
+    format!("&Clips of channel {id} {{{}}}: {shown} of {}", name.replace('&', "&&"), clip_count(n))
 }
 /// The position column: "3", "3, fixed", or "3, sensitive" for a copy from
 /// a sensitive program that will be deleted.
@@ -769,6 +865,13 @@ pub const FIELD_COPY_FILE_DATA_KEY: &str = "The Copy file contents key";
 pub const FIELD_MAX_AGE: &str = "The days to keep clips";
 pub const FIELD_DISABLE_KEY: &str = "The Disable key";
 pub const FIELD_INCOGNITO_KEY: &str = "The Incognito key";
+pub const FIELD_QUICK_PASTE: &str = "Quick paste";
+pub const QUICK_PASTE_ACTIVE: &str = "the active channel";
+
+/// An entry of quick paste's channel list: "channel 3".
+pub fn quick_paste_channel(c: u32) -> String {
+    format!("channel {c}")
+}
 pub const FIELD_SENSITIVE_MINUTES: &str = "The minutes to keep copies from sensitive programs";
 pub const FIELD_TEXT_EDITOR: &str = "The text editor";
 pub const FIELD_IMAGE_EDITOR: &str = "The image editor";
@@ -934,12 +1037,19 @@ Paste mode works there when Clipjump Rust is installed for all users (see the RE
 
 pub const ERR_TITLE: &str = "Clipjump Rust - error";
 
-pub const USAGE: &str = "Usage: clipjump-rs.exe [--debug] [--data <folder>] [--list] [--exit] [--version]\n\n\
+pub const USAGE: &str = "Usage: clipjump-rs.exe [--debug] [--data <folder>] [--list] [--exit] [--version]\n\
+Or, for the running Clipjump Rust: clipjump-rs.exe <command>\n\n\
 --debug          write a log file to the data folder\n\
 --data <folder>  keep settings and data in <folder>\n\
 --list           print the stored clips' details (not their contents) and exit\n\
 --exit           ask the running Clipjump Rust to exit, and wait for it\n\
---version        print the version and the commit it was built from";
+--version        print the version and the commit it was built from\n\n\
+Commands (<channel> is a number or \"active\"):\n\
+--paste <channel> <n>    paste clip n (1 = the newest) into the window in front\n\
+--add <text>             add a text clip to the active channel; --add - reads it from the input\n\
+--channel <n>            make channel n the active one\n\
+--clear <channel>        delete the channel's clips that aren't fixed\n\
+--clear-all <channel>    delete all of the channel's clips";
 
 /// The history line of --list: "History: 12 entries, 3.4 KB".
 pub fn list_history(n: usize, size: &str) -> String {

@@ -17,7 +17,7 @@ use std::time::SystemTime;
 use toml_edit::{Array, Document, DocumentMut, Item, Table, Value};
 
 use crate::formats::{self, Format};
-use crate::hotkey::{self, Hotkey, Trigger};
+use crate::hotkey::{self, Hotkey, Modifiers, Trigger};
 use crate::pastemode;
 
 /// Where the paste-mode preview appears.
@@ -109,6 +109,10 @@ pub struct Settings {
     pub disable_key: Option<Hotkey>,
     /// Incognito on or off.
     pub incognito_key: Option<Hotkey>,
+    /// Quick paste: these modifiers with 1 to 9 paste that clip at once.
+    pub quick_paste: Option<Modifiers>,
+    /// The channel quick paste takes clips from; None = the active one.
+    pub quick_paste_channel: Option<u32>,
     // [history]
     /// Days a history entry is kept; 0 = no history.
     pub keep_days: u32,
@@ -165,6 +169,8 @@ impl Default for Settings {
             copy_file_data_key: None,
             disable_key: None,
             incognito_key: None,
+            quick_paste: None,
+            quick_paste_channel: None,
             // As in the original (Days_to_store, Store_Images, HisCloseOnInstaPaste).
             keep_days: 30,
             store_images: false,
@@ -193,6 +199,7 @@ impl Settings {
             copy_file_data_key: None,
             disable_key: None,
             incognito_key: None,
+            quick_paste: None,
             ..Settings::default()
         }
     }
@@ -203,6 +210,8 @@ pub const MAX_DELAY_MS: u32 = 5000;
 pub const MAX_COORD: i32 = 100_000;
 pub const MAX_KEEP_DAYS: u32 = 36_500;
 pub const MAX_SENSITIVE_MINUTES: u32 = 1440;
+/// The highest channel number `quick_paste_channel` takes.
+pub const MAX_CHANNEL: u32 = 999;
 /// The longest `never_record` pattern, in characters.
 pub const MAX_PATTERN_CHARS: usize = 1000;
 
@@ -256,8 +265,8 @@ sensitive_minutes = 5
 
 [paste_mode]
 # Hold Ctrl and tap this key to open paste mode: "Ctrl+" and a letter, a
-# digit, F1 to F24 or Insert. C, X, A, Z, Q, S, E, T, F, H, F1 and 1-9 are
-# paste-mode keys.
+# digit, F1 to F24 or Insert. C, X, A, Z, Q, S, E, T, F, H, J, F1 and 1-9
+# are paste-mode keys.
 trigger = "Ctrl+V"
 # Start on the clip pasted last, until something new is copied.
 preserve_position = true
@@ -309,6 +318,12 @@ copy_file_data = ""
 disable = ""
 # Incognito: copies aren't kept in the history while it is on.
 incognito = ""
+# Quick paste: hold these keys, such as "Ctrl+Alt+Shift" or "Alt+Shift",
+# and press 1 to 9 to paste that clip at once, without paste mode. Not
+# "Ctrl+Alt" (that is AltGr on many keyboards), and not Win.
+quick_paste = ""
+# The channel quick paste takes its clips from: "active" or a number.
+quick_paste_channel = "active"
 
 [history]
 # Days to keep each copy in the history. 0 = no history: nothing is added,
@@ -622,6 +637,26 @@ const FIELDS: &[Field] = &[
         write: |s| Value::from(hotkey::hotkey_text(s.incognito_key)),
     },
     Field {
+        section: "hotkeys",
+        key: "quick_paste",
+        read: |s, i| Modifiers::parse(string(i)?).map(|v| s.quick_paste = v),
+        write: |s| Value::from(hotkey::modifiers_text(s.quick_paste)),
+    },
+    Field {
+        section: "hotkeys",
+        key: "quick_paste_channel",
+        read: |s, i| {
+            let bad = || format!("must be \"active\" or a channel number from 0 to {MAX_CHANNEL}");
+            s.quick_paste_channel = match (i.as_str(), i.as_integer()) {
+                (Some(t), _) if t.trim().eq_ignore_ascii_case("active") => None,
+                (_, Some(n)) if (0..=MAX_CHANNEL as i64).contains(&n) => Some(n as u32),
+                _ => return Err(bad()),
+            };
+            Ok(())
+        },
+        write: |s| s.quick_paste_channel.map_or_else(|| Value::from("active"), |c| Value::from(c as i64)),
+    },
+    Field {
         section: "history",
         key: "keep_days",
         read: |s, i| int(i, 0, MAX_KEEP_DAYS as i64).map(|v| s.keep_days = v as u32),
@@ -784,7 +819,19 @@ pub fn hotkey_clash(s: &Settings) -> Option<(&'static str, String)> {
             return Some((name, format!("can't be {h}: {other} has it already")));
         }
     }
+    // Quick paste comes after the others in the file.
+    if let Some(m) = s.quick_paste
+        && let Some((other, h)) =
+            keys.iter().find_map(|&(n, h)| h.filter(|h| is_quick_paste_key(m, *h)).map(|h| (n, h)))
+    {
+        return Some(("quick_paste", format!("can't be {m}: {h} is {other}'s key")));
+    }
     None
+}
+
+/// True if `h` is one of the keys quick paste with `m` registers.
+pub fn is_quick_paste_key(m: Modifiers, h: Hotkey) -> bool {
+    h.mods == m.0 && (0x31..=0x39).contains(&h.vk)
 }
 
 fn clear_hotkey(s: &mut Settings, name: &str, base: &Settings) {
@@ -799,6 +846,7 @@ fn clear_hotkey(s: &mut Settings, name: &str, base: &Settings) {
         "copy_file_data" => s.copy_file_data_key = base.copy_file_data_key,
         "disable" => s.disable_key = base.disable_key,
         "incognito" => s.incognito_key = base.incognito_key,
+        "quick_paste" => s.quick_paste = base.quick_paste,
         _ => s.one_time_stop_key = base.one_time_stop_key,
     }
 }
@@ -858,7 +906,7 @@ pub fn parse(text: &str, base: &Settings) -> Loaded {
     }
     // A hotkey that clashes gets the base value back, or none if that
     // clashes too. Each hotkey changes at most twice, so this ends.
-    for _ in 0..2 * hotkeys(base).len() {
+    for _ in 0..2 * (hotkeys(base).len() + 1) {
         let Some((name, e)) = hotkey_clash(&out.settings) else { break };
         let line = lines.iter().find(|(k, _)| *k == name).and_then(|&(_, l)| l);
         out.errors.push(Problem { line, message: format!("{name} {e}") });
@@ -973,6 +1021,46 @@ mod tests {
     }
 
     #[test]
+    fn quick_paste_settings() {
+        let l = load("[hotkeys]\nquick_paste = \"ctrl+alt+shift\"\nquick_paste_channel = \"Active\"\n");
+        assert_eq!(l.errors, []);
+        assert_eq!(l.settings.quick_paste, Some(Modifiers(hotkey::MOD_CONTROL | hotkey::MOD_ALT | hotkey::MOD_SHIFT)));
+        assert_eq!(l.settings.quick_paste_channel, None);
+        let err = |t: &str| load(t).errors.into_iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        assert!(err("[hotkeys]\nquick_paste = \"Ctrl+Alt\"")[0].contains("AltGr"));
+        assert!(err("[hotkeys]\nquick_paste = \"Win+Shift\"")[0].contains("taskbar"));
+        assert_eq!(
+            err("[hotkeys]\nquick_paste_channel = 1000"),
+            ["line 2: quick_paste_channel must be \"active\" or a channel number from 0 to 999"]
+        );
+        assert_eq!(err("[hotkeys]\nquick_paste_channel = \"one\"").len(), 1);
+        // A hotkey that is one of quick paste's keys: quick paste gives way.
+        let l = load("[hotkeys]\nhistory = \"Alt+Shift+3\"\nquick_paste = \"Alt+Shift\"\n");
+        assert_eq!(
+            l.errors.iter().map(|p| p.to_string()).collect::<Vec<_>>(),
+            ["line 3: quick_paste can't be Alt+Shift: Alt+Shift+3 is history's key"]
+        );
+        assert_eq!(l.settings.quick_paste, None);
+        assert!(l.settings.history_key.is_some());
+        // Other modifiers, or a key that isn't 1 to 9, don't clash.
+        let l =
+            load("[hotkeys]\nhistory = \"Alt+Shift+0\"\npitswap = \"Ctrl+Alt+Shift+1\"\nquick_paste = \"Alt+Shift\"\n");
+        assert_eq!(l.errors, []);
+        // Saving writes both, and only when they changed.
+        let s = Settings {
+            quick_paste: Modifiers::parse("Alt+Shift").unwrap(),
+            quick_paste_channel: Some(3),
+            ..Settings::default()
+        };
+        let text = save(DEFAULT_FILE, &s).unwrap();
+        assert!(text.contains("quick_paste = \"Alt+Shift\""));
+        assert!(text.contains("quick_paste_channel = 3"));
+        assert_eq!(load(&text).settings, s);
+        let back = save(&text, &Settings::default()).unwrap();
+        assert!(back.contains("quick_paste_channel = \"active\""));
+    }
+
+    #[test]
     fn missing_keys_keep_their_defaults() {
         let l = load("");
         assert_eq!((l.settings, l.errors.len(), l.warnings.len()), (Settings::default(), 0, 0));
@@ -1019,6 +1107,8 @@ copy_folder_path = "Ctrl+Shift+X"
 copy_file_data = "Ctrl+Shift+F"
 disable = "Ctrl+Alt+D"
 incognito = "Ctrl+Alt+I"
+quick_paste = "Alt+Shift"
+quick_paste_channel = 2
 [history]
 keep_days = 7
 store_images = true
@@ -1068,6 +1158,8 @@ run_at_login = true
                 copy_file_data_key: Some(Hotkey { mods: hotkey::MOD_CONTROL | hotkey::MOD_SHIFT, vk: 0x46 }),
                 disable_key: Some(Hotkey { mods: hotkey::MOD_CONTROL | hotkey::MOD_ALT, vk: 0x44 }),
                 incognito_key: Some(Hotkey { mods: hotkey::MOD_CONTROL | hotkey::MOD_ALT, vk: 0x49 }),
+                quick_paste: Some(Modifiers(hotkey::MOD_ALT | hotkey::MOD_SHIFT)),
+                quick_paste_channel: Some(2),
                 keep_days: 7,
                 store_images: true,
                 close_after_paste: false,
@@ -1111,8 +1203,8 @@ run_at_login = true
         assert!(err("[paste_mode]\ntrigger = \"Shift+V\"").contains("must be Ctrl and one key"));
         assert!(err("[paste_mode]\ntrigger = \"Ctrl+5\"").contains("paste-mode key"));
         assert!(err("[paste_mode]\ntrigger = \"Ctrl+C\"").contains("paste-mode key"));
-        // The paste-mode keys added in M5.
-        for k in ["Z", "Q", "S", "E", "T", "F1", "F", "H"] {
+        // The paste-mode keys added in M5, and J in M13.
+        for k in ["Z", "Q", "S", "E", "T", "F1", "F", "H", "J"] {
             assert!(err(&format!("[paste_mode]\ntrigger = \"Ctrl+{k}\"")).contains("paste-mode key"), "{k}");
         }
         assert!(err("[paste_mode]\npreview_anchor = \"top\"").contains("\"mouse\""));

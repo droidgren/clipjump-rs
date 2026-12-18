@@ -12,18 +12,24 @@
 //! deletes, Alt+Up and Alt+Down move it, Alt+Enter sets its limits. In the clip list: Enter previews,
 //! Space pastes into the window that was in front before, Ctrl+H edits,
 //! Alt+Up and Alt+Down move the clip, Alt+X and Alt+C move or copy it to a
-//! channel, Del deletes. Ctrl+Shift+N makes a new channel, F5 refreshes.
+//! channel, Del deletes, Ctrl+J joins the selected text clips into a new one,
+//! Ctrl+O opens paste mode on the clip, Alt+Enter shows its properties.
+//! Ctrl+N makes a new clip, Ctrl+F goes to the Find box (which filters the
+//! clips as you type), Ctrl+Shift+N makes a new channel, F5 refreshes.
+//!
+//! Several clips can be selected: Join and Delete take them all; the other
+//! commands need exactly one.
 
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::Controls::{
-    ICC_LISTVIEW_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT,
-    LVCFMT_RIGHT, LVCOLUMNW, LVIF_TEXT, LVIS_FOCUSED, LVIS_SELECTED, LVITEMW, LVM_ENSUREVISIBLE, LVM_GETNEXTITEM,
-    LVM_INSERTCOLUMNW, LVM_SETCOLUMNWIDTH, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMCOUNT, LVM_SETITEMSTATE,
-    LVN_GETDISPINFOW, LVN_ITEMCHANGED, LVN_KEYDOWN, LVNI_SELECTED, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT,
-    LVS_EX_LABELTIP, NM_DBLCLK, NM_RCLICK, NMHDR, NMLVDISPINFOW, NMLVKEYDOWN,
+    EM_SETSEL, ICC_LISTVIEW_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, LVCF_FMT, LVCF_TEXT, LVCF_WIDTH,
+    LVCFMT_LEFT, LVCFMT_RIGHT, LVCOLUMNW, LVIF_TEXT, LVIS_FOCUSED, LVIS_SELECTED, LVITEMW, LVM_ENSUREVISIBLE,
+    LVM_GETNEXTITEM, LVM_INSERTCOLUMNW, LVM_SETCOLUMNWIDTH, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMCOUNT,
+    LVM_SETITEMSTATE, LVN_GETDISPINFOW, LVN_ITEMCHANGED, LVN_KEYDOWN, LVNI_SELECTED, LVS_EX_DOUBLEBUFFER,
+    LVS_EX_FULLROWSELECT, LVS_EX_LABELTIP, NM_DBLCLK, NM_RCLICK, NMHDR, NMLVDISPINFOW, NMLVKEYDOWN,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -32,10 +38,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DWLP_MSGRESULT, DestroyMenu, DialogBoxParamW, EndDialog, GWLP_USERDATA,
-    GetClientRect, GetCursorPos, GetWindowLongPtrW, HICON, IDCANCEL, IDOK, IDYES, MB_ICONERROR, MB_ICONWARNING, MB_OK,
-    MB_YESNO, MF_GRAYED, MF_SEPARATOR, MF_STRING, PostMessageW, SendDlgItemMessageW, SendMessageW, SetWindowLongPtrW,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WINDOW_LONG_PTR_INDEX, WM_APP, WM_COMMAND, WM_CONTEXTMENU,
-    WM_GETMINMAXINFO, WM_INITDIALOG, WM_KEYDOWN, WM_NCDESTROY, WM_NOTIFY, WM_SIZE, WM_SYSKEYDOWN,
+    GetClientRect, GetCursorPos, GetWindowLongPtrW, HICON, IDCANCEL, IDOK, IDYES, MB_ICONERROR, MB_ICONINFORMATION,
+    MB_ICONWARNING, MB_OK, MB_YESNO, MF_GRAYED, MF_SEPARATOR, MF_STRING, PostMessageW, SendDlgItemMessageW,
+    SendMessageW, SetWindowLongPtrW, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WINDOW_LONG_PTR_INDEX, WM_APP,
+    WM_COMMAND, WM_CONTEXTMENU, WM_GETMINMAXINFO, WM_INITDIALOG, WM_KEYDOWN, WM_NCDESTROY, WM_NOTIFY, WM_SIZE,
+    WM_SYSKEYDOWN,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -45,7 +52,7 @@ use crate::model::{ClipMeta, Kind, Limits};
 use crate::res::{self, *};
 use crate::store::Payload;
 use crate::wide::to_wide;
-use crate::{channel_dlg, foreground, limits_dlg, list, model, strings, tags_dlg};
+use crate::{channel_dlg, foreground, limits_dlg, list, model, search, strings, tags_dlg};
 
 /// The channels and their clips (newest first), their limits, and the
 /// active channel.
@@ -83,6 +90,13 @@ pub enum Request {
     Paste(i64),
     /// Put the clip on the clipboard (Copy in the preview).
     ToClipboard(i64),
+    /// Store these clips' texts joined, oldest first, as a new clip of the
+    /// channel. The ids are oldest first.
+    Join(u32, Vec<i64>),
+    /// Store a typed text as a new clip of the channel.
+    NewClip(u32, String),
+    /// Close the Organizer and open paste mode on the clip.
+    OpenInPasteMode(i64),
 }
 
 /// The app's side.
@@ -91,6 +105,10 @@ pub trait Host {
     /// What clip `id` holds, for the preview.
     fn payload(&mut self, id: i64) -> Result<Payload, String>;
     fn act(&mut self, r: Request) -> Result<(), String>;
+    /// Every clip's text and tags, for the Find box.
+    fn search_texts(&mut self) -> Vec<(i64, String)>;
+    /// The formats a clip holds, with their sizes (Properties).
+    fn format_sizes(&mut self, id: i64) -> Result<Vec<(String, u64)>, String>;
 }
 
 /// Posted to the window when clips or channels changed.
@@ -101,6 +119,13 @@ const CMD_SET_ACTIVE: i32 = 1;
 const CMD_CH_UP: i32 = 2;
 const CMD_CH_DOWN: i32 = 3;
 const CMD_LIMITS: i32 = 4;
+const CMD_NEW_CLIP: i32 = 5;
+const CMD_JOIN: i32 = 6;
+const CMD_OPEN_PM: i32 = 7;
+const CMD_PROPERTIES: i32 = 8;
+
+const LVM_GETSELECTEDCOUNT: u32 = 0x1000 + 50;
+const EN_CHANGE: u32 = 0x0300;
 
 /// Clip columns: position, clip, size, copied, from, tags.
 const COL_WIDTHS: [i32; 6] = [44, 0, 64, 120, 96, 90];
@@ -127,6 +152,14 @@ struct Ctx<'a> {
     channel: usize,
     /// The columns of the clips shown, as wide strings with a NUL.
     rows: Vec<[Vec<u16>; 6]>,
+    /// The clip index (in the channel) of each row: all of them, or those
+    /// the Find box matches.
+    shown: Vec<usize>,
+    /// The Find box's words; empty = every clip.
+    terms: Vec<String>,
+    /// Every clip's text in lower case, by id, read when a search starts and
+    /// again after a refresh.
+    hay: Option<std::collections::HashMap<i64, String>>,
     layout: Option<Layout>,
     /// A dialog of ours is open over the window: refresh afterwards.
     busy: bool,
@@ -175,6 +208,9 @@ pub fn show(hinst: HINSTANCE, host: &mut dyn Host) -> Result<(), String> {
         snap,
         channel,
         rows: Vec::new(),
+        shown: Vec::new(),
+        terms: Vec::new(),
+        hay: None,
         layout: None,
         busy: false,
         pending: false,
@@ -241,6 +277,8 @@ fn init(hwnd: HWND, ctx: &mut Ctx) {
         (IDC_ORG_CHANNELS, GROW_Y),
         (IDC_ORG_CLIPS, GROW_X | GROW_Y),
         (IDC_ORG_CLIPS_LABEL, GROW_X),
+        (IDC_ORG_FIND_LABEL, MOVE_X),
+        (IDC_ORG_FIND, MOVE_X),
         (IDC_ORG_STATUS, MOVE_Y | GROW_X),
     ];
     for id in [IDC_ORG_NEW, IDC_ORG_RENAME, IDC_ORG_DELETE_CHANNEL] {
@@ -290,13 +328,38 @@ fn fill_channels(hwnd: HWND, ctx: &mut Ctx) {
     dlg::enable(hwnd, IDC_ORG_DELETE_CHANNEL, ctx.channel > 0);
 }
 
-/// Shows the clips of `ctx.channel`, selecting clip `select` if it is there.
-fn fill_clips(hwnd: HWND, ctx: &mut Ctx, select: Option<i64>) {
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    ctx.rows = ctx
-        .clips()
+/// Which clips of the channel the Find box lets through, by index.
+fn matching(ctx: &mut Ctx) -> Vec<usize> {
+    let n = ctx.clips().len();
+    if ctx.terms.is_empty() {
+        return (0..n).collect();
+    }
+    if ctx.hay.is_none() {
+        ctx.hay = Some(ctx.host.search_texts().into_iter().map(|(id, t)| (id, search::haystack(&t))).collect());
+    }
+    let hay = ctx.hay.as_ref().expect("just read");
+    ctx.clips()
         .iter()
         .enumerate()
+        .filter(|(_, c)| {
+            let text = hay.get(&c.id).map_or_else(|| search::haystack(&c.preview), Clone::clone);
+            let extra = search::haystack(&format!("{}\n{}", c.tags, c.source_exe.as_deref().unwrap_or_default()));
+            search::matches(&format!("{text}\n{extra}"), &ctx.terms)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Shows the clips of `ctx.channel` that the Find box lets through,
+/// selecting clip `select` if it is there.
+fn fill_clips(hwnd: HWND, ctx: &mut Ctx, select: Option<i64>) {
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    ctx.shown = matching(ctx);
+    let clips = ctx.clips();
+    ctx.rows = ctx
+        .shown
+        .iter()
+        .map(|&i| (i, &clips[i]))
         .map(|(i, c)| {
             [
                 wide(&strings::org_position(i + 1, c.fixed, c.expires_utc.is_some())),
@@ -313,10 +376,35 @@ fn fill_clips(hwnd: HWND, ctx: &mut Ctx, select: Option<i64>) {
         let _ = InvalidateRect(Some(clips_hwnd(hwnd)), None, true);
     }
     let name = ctx.snap.channels.get(ctx.channel).map_or("", |(n, _)| n.as_str());
-    dlg::set_text(hwnd, IDC_ORG_CLIPS_LABEL, &strings::org_clips_label(ctx.channel as u32, name, ctx.rows.len()));
-    let at = select.and_then(|id| ctx.clips().iter().position(|c| c.id == id));
+    let (ch, total) = (ctx.channel as u32, ctx.clips().len());
+    let label = if ctx.terms.is_empty() {
+        strings::org_clips_label(ch, name, total)
+    } else {
+        strings::org_clips_label_found(ch, name, ctx.rows.len(), total)
+    };
+    dlg::set_text(hwnd, IDC_ORG_CLIPS_LABEL, &label);
+    let at = select.and_then(|id| ctx.shown.iter().position(|&i| ctx.clips()[i].id == id));
+    // With a search, the first match when the clip isn't among them.
+    let at = at.or((!ctx.terms.is_empty() && !ctx.shown.is_empty()).then_some(0));
     select_row(hwnd, at);
     update_buttons(hwnd, ctx);
+}
+
+/// The Find box changed: filter again.
+fn find_changed(hwnd: HWND, ctx: &mut Ctx) {
+    let terms = search::terms(&dlg::raw_text(hwnd, IDC_ORG_FIND));
+    if terms == ctx.terms {
+        return;
+    }
+    ctx.terms = terms;
+    let keep = selected(hwnd, ctx).map(|i| ctx.clips()[i].id);
+    fill_clips(hwnd, ctx, keep);
+}
+
+/// Ctrl+A in the clip list.
+fn select_all(hwnd: HWND) {
+    let item = LVITEMW { state: LVIS_SELECTED, stateMask: LVIS_SELECTED, ..Default::default() };
+    lv(hwnd, LVM_SETITEMSTATE, usize::MAX, &item as *const _ as isize);
 }
 
 fn select_row(hwnd: HWND, row: Option<usize>) {
@@ -336,18 +424,43 @@ fn select_row(hwnd: HWND, row: Option<usize>) {
     }
 }
 
-/// The selected clip's index in the channel.
+/// The selected clips' indexes in the channel, newest first.
+fn selected_all(hwnd: HWND, ctx: &Ctx) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut at = usize::MAX;
+    loop {
+        let i = lv(hwnd, LVM_GETNEXTITEM, at, LVNI_SELECTED as isize);
+        let Ok(row) = usize::try_from(i) else { break };
+        match ctx.shown.get(row) {
+            Some(&c) if c < ctx.clips().len() => out.push(c),
+            _ => break,
+        }
+        at = row;
+    }
+    out
+}
+
+/// The selected clip's index in the channel, when exactly one is selected.
 fn selected(hwnd: HWND, ctx: &Ctx) -> Option<usize> {
-    let i = lv(hwnd, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
-    usize::try_from(i).ok().filter(|&i| i < ctx.clips().len())
+    if lv(hwnd, LVM_GETSELECTEDCOUNT, 0, 0) != 1 {
+        return None;
+    }
+    selected_all(hwnd, ctx).first().copied()
+}
+
+/// Two or more text clips are selected: Join can make one of them.
+fn joinable(hwnd: HWND, ctx: &Ctx) -> Option<Vec<usize>> {
+    let sel = selected_all(hwnd, ctx);
+    (sel.len() >= 2 && sel.iter().all(|&i| ctx.clips()[i].kind == Kind::Text)).then_some(sel)
 }
 
 fn update_buttons(hwnd: HWND, ctx: &Ctx) {
     let sel = selected(hwnd, ctx);
     let n = ctx.clips().len();
-    for id in [IDOK.0, IDC_ORG_PASTE, IDC_ORG_MOVE, IDC_ORG_COPY, IDC_ORG_DELETE] {
+    for id in [IDOK.0, IDC_ORG_PASTE, IDC_ORG_MOVE, IDC_ORG_COPY] {
         dlg::enable(hwnd, id, sel.is_some());
     }
+    dlg::enable(hwnd, IDC_ORG_DELETE, !selected_all(hwnd, ctx).is_empty());
     let editable = sel.is_some_and(|i| matches!(ctx.clips()[i].kind, Kind::Text | Kind::Image));
     dlg::enable(hwnd, IDC_ORG_EDIT, editable);
     dlg::enable(hwnd, IDC_ORG_UP, sel.is_some_and(|i| i > 0));
@@ -359,6 +472,7 @@ fn update_buttons(hwnd: HWND, ctx: &Ctx) {
 fn refresh(hwnd: HWND, ctx: &mut Ctx, select: Option<i64>) {
     let keep = select.or_else(|| selected(hwnd, ctx).map(|i| ctx.clips()[i].id));
     ctx.snap = ctx.host.snapshot();
+    ctx.hay = None;
     fill_channels(hwnd, ctx);
     fill_clips(hwnd, ctx, keep);
 }
@@ -530,13 +644,92 @@ fn move_to(hwnd: HWND, ctx: &mut Ctx, copy: bool) {
     }
 }
 
+/// Del: the selected clips; several only after asking.
 fn delete_clip(hwnd: HWND, ctx: &mut Ctx) {
-    let Some(i) = selected(hwnd, ctx) else { return };
-    let id = ctx.clips()[i].id;
-    if act(hwnd, ctx, Request::Delete(id)) {
-        let next = ctx.clips().get(i + 1).or(ctx.clips().get(i.wrapping_sub(1))).map(|c| c.id);
-        refresh(hwnd, ctx, next);
+    let sel = selected_all(hwnd, ctx);
+    let (Some(&first), Some(&last)) = (sel.first(), sel.last()) else { return };
+    if sel.len() > 1 {
+        let text = strings::org_delete_clips_prompt(sel.len());
+        if modal(hwnd, ctx, |_| message(hwnd, &text, MB_YESNO | MB_ICONWARNING)) != IDYES.0 {
+            return;
+        }
     }
+    let ids: Vec<i64> = sel.iter().map(|&i| ctx.clips()[i].id).collect();
+    // The clip after the last one deleted takes its row, or the one before.
+    let next = ctx.clips().get(last + 1).or(ctx.clips().get(first.wrapping_sub(1))).map(|c| c.id);
+    for id in ids {
+        if !act(hwnd, ctx, Request::Delete(id)) {
+            break;
+        }
+    }
+    refresh(hwnd, ctx, next);
+}
+
+/// Ctrl+J: the selected text clips, joined oldest first, as a new clip.
+fn join_clips(hwnd: HWND, ctx: &mut Ctx) {
+    let Some(sel) = joinable(hwnd, ctx) else {
+        message(hwnd, strings::ORG_JOIN_TEXT_ONLY, MB_OK | MB_ICONWARNING);
+        return;
+    };
+    let ids: Vec<i64> = sel.iter().rev().map(|&i| ctx.clips()[i].id).collect();
+    if act(hwnd, ctx, Request::Join(ctx.channel as u32, ids)) {
+        // The new clip arrives from the worker, and the window refreshes then.
+        select_row(hwnd, None);
+    }
+}
+
+/// Ctrl+N: a typed text as a new clip of the channel.
+fn new_clip(hwnd: HWND, ctx: &mut Ctx) {
+    let ch = ctx.channel as u32;
+    let Some((name, _)) = ctx.snap.channels.get(ctx.channel) else { return };
+    let prompt = strings::org_new_clip_prompt(ch, name);
+    let hinst = ctx.hinst;
+    let Some(text) = modal(hwnd, ctx, |_| tags_dlg::ask_lines(hinst, strings::ORG_NEW_CLIP_TITLE, &prompt, "")) else {
+        return;
+    };
+    foreground::bring_to_front(hwnd);
+    if text.is_empty() {
+        message(hwnd, strings::ORG_EMPTY_CLIP, MB_OK | MB_ICONWARNING);
+        return;
+    }
+    if act(hwnd, ctx, Request::NewClip(ch, text)) {
+        select_row(hwnd, None);
+    }
+}
+
+/// Ctrl+O: closes the window and opens paste mode on the clip.
+fn open_in_paste_mode(hwnd: HWND, ctx: &mut Ctx) {
+    let Some(id) = selected_id(hwnd, ctx) else { return };
+    if act(hwnd, ctx, Request::OpenInPasteMode(id)) {
+        unsafe {
+            let _ = EndDialog(hwnd, 1);
+        }
+    }
+}
+
+/// Alt+Enter: what the clip is and holds.
+fn properties(hwnd: HWND, ctx: &mut Ctx) {
+    let Some(i) = selected(hwnd, ctx) else { return };
+    let meta = ctx.clips()[i].clone();
+    let formats = match ctx.host.format_sizes(meta.id) {
+        Ok(f) => f,
+        Err(e) => {
+            message(hwnd, &e, MB_OK | MB_ICONERROR);
+            return;
+        }
+    };
+    let name = ctx.snap.channels[ctx.channel].0.clone();
+    let expires = meta.expires_utc.filter(|_| !meta.fixed).map(list::local_time);
+    let text = strings::clip_properties(
+        ctx.channel as u32,
+        &name,
+        i + 1,
+        &meta,
+        &list::local_time(meta.created_utc),
+        expires.as_deref(),
+        &formats,
+    );
+    modal(hwnd, ctx, |_| message(hwnd, &text, MB_OK | MB_ICONINFORMATION));
 }
 
 fn edit_clip(hwnd: HWND, ctx: &mut Ctx) {
@@ -617,25 +810,40 @@ fn channel_menu(hwnd: HWND, ctx: &mut Ctx) {
 }
 
 fn clip_menu(hwnd: HWND, ctx: &mut Ctx) {
-    let Some(i) = selected(hwnd, ctx) else { return };
+    let one = selected(hwnd, ctx);
+    let any = !selected_all(hwnd, ctx).is_empty();
     let n = ctx.clips().len();
-    let editable = matches!(ctx.clips()[i].kind, Kind::Text | Kind::Image);
+    let editable = one.is_some_and(|i| matches!(ctx.clips()[i].kind, Kind::Text | Kind::Image));
+    let on = one.is_some();
     let items = [
-        (IDOK.0, strings::HIS_MENU_PREVIEW, true),
-        (IDC_ORG_PASTE, strings::HIS_MENU_PASTE, true),
+        (IDOK.0, strings::HIS_MENU_PREVIEW, on),
+        (IDC_ORG_PASTE, strings::HIS_MENU_PASTE, on),
         (IDC_ORG_EDIT, strings::ORG_MENU_EDIT, editable),
+        (CMD_OPEN_PM, strings::ORG_MENU_OPEN_PM, on),
+        (CMD_PROPERTIES, strings::ORG_MENU_PROPERTIES, on),
         (0, "", true),
-        (IDC_ORG_UP, strings::ORG_MENU_UP, i > 0),
-        (IDC_ORG_DOWN, strings::ORG_MENU_DOWN, i + 1 < n),
-        (IDC_ORG_MOVE, strings::ORG_MENU_MOVE, true),
-        (IDC_ORG_COPY, strings::ORG_MENU_COPY, true),
+        (IDC_ORG_UP, strings::ORG_MENU_UP, one.is_some_and(|i| i > 0)),
+        (IDC_ORG_DOWN, strings::ORG_MENU_DOWN, one.is_some_and(|i| i + 1 < n)),
+        (IDC_ORG_MOVE, strings::ORG_MENU_MOVE, on),
+        (IDC_ORG_COPY, strings::ORG_MENU_COPY, on),
+        (CMD_JOIN, strings::ORG_MENU_JOIN, joinable(hwnd, ctx).is_some()),
         (0, "", true),
-        (IDC_ORG_DELETE, strings::HIS_MENU_DELETE, true),
+        (CMD_NEW_CLIP, strings::ORG_MENU_NEW_CLIP, true),
+        (IDC_ORG_DELETE, strings::HIS_MENU_DELETE, any),
     ];
     match menu(hwnd, &items) {
         0 => {}
+        CMD_OPEN_PM => open_in_paste_mode(hwnd, ctx),
+        CMD_PROPERTIES => properties(hwnd, ctx),
+        CMD_JOIN => join_clips(hwnd, ctx),
+        CMD_NEW_CLIP => new_clip(hwnd, ctx),
         id => on_command(hwnd, ctx, id, 0),
     }
+}
+
+fn find_focused(hwnd: HWND) -> bool {
+    let f = unsafe { GetFocus() };
+    dlg::item(hwnd, IDC_ORG_FIND).is_some_and(|h| h == f)
 }
 
 fn channels_focused(hwnd: HWND) -> bool {
@@ -645,12 +853,21 @@ fn channels_focused(hwnd: HWND) -> bool {
 
 fn on_command(hwnd: HWND, ctx: &mut Ctx, id: i32, code: u32) {
     match id {
-        // Enter: in the channel list, make it active; else preview.
+        // Enter: in the channel list, make it active; in the Find box, go
+        // to the clips; else preview.
         _ if id == IDOK.0 && channels_focused(hwnd) => set_active(hwnd, ctx),
+        _ if id == IDOK.0 && find_focused(hwnd) => unsafe {
+            let _ = SetFocus(Some(clips_hwnd(hwnd)));
+        },
         _ if id == IDOK.0 => preview(hwnd, ctx),
+        // Esc in a Find box with text clears it; otherwise it closes.
+        _ if id == IDCANCEL.0 && find_focused(hwnd) && !dlg::raw_text(hwnd, IDC_ORG_FIND).is_empty() => {
+            dlg::set_text(hwnd, IDC_ORG_FIND, "");
+        }
         _ if id == IDCANCEL.0 => unsafe {
             let _ = EndDialog(hwnd, 1);
         },
+        IDC_ORG_FIND if code == EN_CHANGE => find_changed(hwnd, ctx),
         IDC_ORG_CHANNELS if code == LBN_SELCHANGE => {
             let i = lb(hwnd, LB_GETCURSEL, 0, 0);
             if let Ok(i) = usize::try_from(i) {
@@ -681,6 +898,13 @@ fn on_key(hwnd: HWND, ctx: &mut Ctx, list: usize, vk: u16, alt: bool) -> bool {
     let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
     match (list, vk) {
         (_, 0x4E) if ctrl && shift && !alt => new_channel(hwnd, ctx),
+        (_, 0x4E) if ctrl && !alt => new_clip(hwnd, ctx),
+        (_, 0x46) if ctrl && !alt => unsafe {
+            if let Some(h) = dlg::item(hwnd, IDC_ORG_FIND) {
+                let _ = SetFocus(Some(h));
+                SendMessageW(h, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+            }
+        },
         (_, _) if vk == VK_F5.0 && !alt => refresh(hwnd, ctx, None),
         (SUB_CHANNELS, _) if alt && vk == VK_UP.0 => move_channel(hwnd, ctx, true),
         (SUB_CHANNELS, _) if alt && vk == VK_DOWN.0 => move_channel(hwnd, ctx, false),
@@ -692,6 +916,10 @@ fn on_key(hwnd: HWND, ctx: &mut Ctx, list: usize, vk: u16, alt: bool) -> bool {
         (SUB_CLIPS, 0x58) if alt => move_to(hwnd, ctx, false),
         (SUB_CLIPS, 0x43) if alt => move_to(hwnd, ctx, true),
         (SUB_CLIPS, 0x48) if ctrl && !alt => edit_clip(hwnd, ctx),
+        (SUB_CLIPS, 0x4A) if ctrl && !alt => join_clips(hwnd, ctx),
+        (SUB_CLIPS, 0x4F) if ctrl && !alt => open_in_paste_mode(hwnd, ctx),
+        (SUB_CLIPS, 0x41) if ctrl && !alt => select_all(hwnd),
+        (SUB_CLIPS, _) if alt && vk == VK_RETURN.0 => properties(hwnd, ctx),
         (SUB_CLIPS, _) if vk == VK_SPACE.0 && !alt && !ctrl => paste_clip(hwnd, ctx),
         (SUB_CLIPS, _) if vk == VK_DELETE.0 && !alt => delete_clip(hwnd, ctx),
         _ => return false,
@@ -809,7 +1037,7 @@ unsafe extern "system" fn key_proc(
         // Alt+X and Alt+C open a dialog: drop their WM_SYSCHAR first, or its
         // loop gets it (and beeps).
         if msg == WM_SYSKEYDOWN
-            && ((id == SUB_CLIPS && matches!(wparam.0, 0x43 | 0x58)) || (id == SUB_CHANNELS && wparam.0 == 0x0D))
+            && ((id == SUB_CLIPS && matches!(wparam.0, 0x43 | 0x58 | 0x0D)) || (id == SUB_CHANNELS && wparam.0 == 0x0D))
         {
             dlg::drop_syschar(h);
         }
@@ -861,6 +1089,16 @@ mod tests {
         fn payload(&mut self, _: i64) -> Result<Payload, String> {
             Err("none".into())
         }
+        fn search_texts(&mut self) -> Vec<(i64, String)> {
+            self.snap
+                .channels
+                .iter()
+                .flat_map(|(_, c)| c.iter().map(|m| (m.id, format!("full {}", m.preview))))
+                .collect()
+        }
+        fn format_sizes(&mut self, _: i64) -> Result<Vec<(String, u64)>, String> {
+            Ok(vec![])
+        }
         fn act(&mut self, r: Request) -> Result<(), String> {
             match &r {
                 Request::SetOrder(ch, ids) => {
@@ -903,6 +1141,9 @@ mod tests {
             snap,
             channel: 0,
             rows: Vec::new(),
+            shown: Vec::new(),
+            terms: Vec::new(),
+            hay: None,
             layout: None,
             busy: false,
             pending: false,
@@ -937,12 +1178,37 @@ mod tests {
         assert_eq!((ctx.channel, ctx.snap.channels[2].0.as_str()), (2, "one"));
         assert_eq!(ids(&ctx), [4]);
         assert!(dlg::raw_text(hwnd, IDC_ORG_CLIPS_LABEL).contains("one"));
+        // Back to channel 0 ("b", "a"): Find filters on the full text.
+        ctx.channel = 0;
+        fill_clips(hwnd, &mut ctx, None);
+        dlg::set_text(hwnd, IDC_ORG_FIND, "FULL a");
+        find_changed(hwnd, &mut ctx);
+        assert_eq!(ctx.shown, [1]);
+        assert_eq!(selected_id(hwnd, &ctx), Some(1));
+        assert!(dlg::raw_text(hwnd, IDC_ORG_CLIPS_LABEL).contains("1 of 2 clips"));
+        dlg::set_text(hwnd, IDC_ORG_FIND, "");
+        find_changed(hwnd, &mut ctx);
+        assert_eq!(ctx.shown, [0, 1]);
+        // Several selected: one-clip commands are off, Join takes them oldest first.
+        select_all(hwnd);
+        assert_eq!(selected_all(hwnd, &ctx), [0, 1]);
+        assert_eq!(selected(hwnd, &ctx), None);
+        assert!(!dlg::is_enabled(hwnd, IDC_ORG_PASTE));
+        join_clips(hwnd, &mut ctx);
         unsafe {
             let _ = DestroyWindow(hwnd);
         }
         OPEN.store(0, Ordering::Relaxed);
         dlg::destroy_icons(&mut ctx.icons);
         drop(ctx);
-        assert_eq!(fake.log, [Request::SetOrder(0, vec![2, 3, 1]), Request::Delete(3), Request::SwapChannels(1, 2)]);
+        assert_eq!(
+            fake.log,
+            [
+                Request::SetOrder(0, vec![2, 3, 1]),
+                Request::Delete(3),
+                Request::SwapChannels(1, 2),
+                Request::Join(0, vec![1, 2])
+            ]
+        );
     }
 }

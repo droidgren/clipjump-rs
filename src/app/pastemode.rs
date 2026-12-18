@@ -6,30 +6,7 @@ impl App {
     pub(super) fn on_hook(&mut self, hwnd: HWND, ev: usize, arg: isize) -> Option<Deferred> {
         match ev {
             EV_TRIGGER => {
-                self.pm.abort();
-                // Paste mode takes the popup: a prompt closes as with Esc.
-                if self.prompt.is_some() {
-                    self.answer_prompt(hwnd, VK_ESCAPE);
-                }
-                // Something unrecorded, unless there is nothing to paste at all.
-                let live = clipboard::sequence_number() != self.synced_seq && clipboard::offered() != Offered::Nothing;
-                let view = self.pm.start(self.active, self.clips().len(), live);
-                dlog!(
-                    "paste mode: open on {:?} of {} clips in channel {}",
-                    view.entry,
-                    self.clips().len(),
-                    self.active
-                );
-                self.pm_anchor = self.preview_anchor();
-                let delay = self.settings.preview_delay_ms;
-                self.pm_shown = delay == 0;
-                self.present(view);
-                unsafe {
-                    SetTimer(Some(hwnd), TIMER_PM_POLL, PM_POLL_MS, None);
-                    if delay > 0 {
-                        SetTimer(Some(hwnd), TIMER_PREVIEW_DELAY, delay, None);
-                    }
-                }
+                self.open_pm(hwnd, None);
                 None
             }
             EV_KEY => {
@@ -63,6 +40,57 @@ impl App {
                 None
             }
             _ => None,
+        }
+    }
+
+    /// Opens paste mode on the active channel, on clip `at` if given (the
+    /// Organizer's Ctrl+O), else where it starts.
+    pub(super) fn open_pm(&mut self, hwnd: HWND, at: Option<usize>) {
+        self.pm.abort();
+        // Paste mode takes the popup: a prompt closes as with Esc.
+        if self.prompt.is_some() {
+            self.answer_prompt(hwnd, VK_ESCAPE);
+        }
+        // Something unrecorded, unless there is nothing to paste at all.
+        let live =
+            at.is_none() && clipboard::sequence_number() != self.synced_seq && clipboard::offered() != Offered::Nothing;
+        let mut view = self.pm.start(self.active, self.clips().len(), live);
+        if let Some(i) = at {
+            view = self.pm.select(i).unwrap_or(view);
+        }
+        dlog!("paste mode: open on {:?} of {} clips in channel {}", view.entry, self.clips().len(), self.active);
+        self.pm_anchor = self.preview_anchor();
+        let delay = self.settings.preview_delay_ms;
+        self.pm_shown = delay == 0;
+        self.present(view);
+        unsafe {
+            SetTimer(Some(hwnd), TIMER_PM_POLL, PM_POLL_MS, None);
+            if delay > 0 {
+                SetTimer(Some(hwnd), TIMER_PREVIEW_DELAY, delay, None);
+            }
+        }
+    }
+
+    /// The Organizer's Open in paste mode: makes the clip's channel active.
+    /// With Ctrl still held (Ctrl+O), paste mode opens on the clip, and
+    /// releasing Ctrl pastes it; otherwise the next paste mode starts there.
+    pub(super) fn open_pm_on(&mut self, hwnd: HWND, id: i64) {
+        let Some((ch, i)) = self.find(id) else { return };
+        if self.pm.is_active() || self.search.is_some() || !self.enabled {
+            return;
+        }
+        if ch != self.active {
+            self.pit_return = None;
+            self.active = ch;
+            self.update_tip();
+        }
+        if unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } < 0 {
+            hook::set_active();
+            self.open_pm(hwnd, Some(i));
+        } else {
+            self.pm.start_at(ch, i);
+            let text = strings::pm_starts_at_toast(self.name(ch), i + 1);
+            self.show_toast(hwnd, &text, ERROR_TOAST_MS);
         }
     }
 
@@ -127,6 +155,20 @@ impl App {
             Effect::Search => {
                 self.start_search(hwnd);
                 view = None;
+            }
+            Effect::Join { from, to } => {
+                let clips = self.clips();
+                let note = if to >= clips.len() {
+                    Some(strings::PM_JOIN_NO_OLDER)
+                } else if clips[from..=to].iter().any(|c| c.kind != Kind::Text) {
+                    Some(strings::PM_JOIN_TEXT_ONLY)
+                } else {
+                    None
+                };
+                match note {
+                    Some(n) => self.show_toast(hwnd, n, ERROR_TOAST_MS),
+                    None => view = self.pm.join(to).or(view),
+                }
             }
         }
         if let Some(v) = view {
@@ -237,6 +279,23 @@ impl App {
                     note = Some(strings::PM_FORMAT_LIVE);
                 }
                 (strings::pm_header_live(&channel_name), body)
+            }
+            Some(Entry::Clip(i)) if v.join.is_some() => {
+                let to = v.join.unwrap_or(i).min(n.saturating_sub(1));
+                let parts: Vec<&str> = self.clips()[i..=to].iter().rev().map(|c| c.preview.as_str()).collect();
+                let more = self.clips()[i..=to].iter().any(|c| c.preview.chars().count() >= capture::PREVIEW_CHARS);
+                let joined = model::join_texts(&parts);
+                let shown = match v.format {
+                    Some(f) if f.previewable() => f.apply(&joined, "", ""),
+                    _ => joined,
+                };
+                details = strings::pm_details(false, "", format_name, None);
+                note = Some(match v.format {
+                    Some(Format::Common) if v.multi => strings::PM_FORMAT_MULTI,
+                    Some(Format::Common) => strings::PM_FORMAT_CHOOSE,
+                    _ => strings::PM_JOINED,
+                });
+                (strings::pm_header_joined(&channel_name, i + 1, to + 1, n), strings::preview_body(&shown, more))
             }
             Some(Entry::Clip(i)) => {
                 let (id, kind, preview, fixed, tags, expires) = match self.clips().get(i) {
@@ -359,6 +418,31 @@ impl App {
         }
     }
 
+    /// Quick paste: clip `n` (1 = newest) of `quick_paste_channel`, pasted
+    /// at once into the window in front. Ignored while paste mode, a search
+    /// or a prompt is open.
+    pub(super) fn quick_paste(&mut self, hwnd: HWND, n: u32) {
+        if self.pm.is_active() || self.search.is_some() || self.prompt.is_some() || self.locked {
+            return;
+        }
+        let channel = self.settings.quick_paste_channel.unwrap_or(self.active);
+        let Some(c) = self.channels.get(channel as usize) else {
+            dlog!("quick paste: no channel {channel}");
+            self.show_toast(hwnd, &strings::quick_paste_no_channel_toast(channel), ERROR_TOAST_MS);
+            return;
+        };
+        let Some(clip) = c.clips.get(n as usize - 1) else {
+            dlog!("quick paste: channel {channel} has no clip {n}");
+            let text = strings::quick_paste_missing_toast(&c.name, n);
+            self.show_toast(hwnd, &text, ERROR_TOAST_MS);
+            return;
+        };
+        let (id, kind) = (clip.id, clip.kind);
+        dlog!("quick paste: clip {n} of channel {channel}");
+        let ctrl_down = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } < 0;
+        self.paste_clip(hwnd, id, quick_format(self.settings.default_format, kind), ctrl_down);
+    }
+
     /// Makes `self.thumb` hold clip `id`'s thumbnail, loading it if needed.
     pub(super) fn load_thumb(&mut self, id: i64) {
         if matches!(self.thumb, Some((tid, _)) if tid == id) {
@@ -423,9 +507,71 @@ impl App {
                     }
                 }
             }
+            // Common Formats on a join: the joined text is kept now, and the
+            // window chooses the format of what is pasted.
+            Outcome::PasteJoined { from, to, format: Some(Format::Common) } if !self.modal => {
+                let joined = self.joined_text(from, to).and_then(|t| self.put_text(hwnd, &t).map(|()| t));
+                match joined.inspect(|t| self.keep_joined(t, self.synced_seq)) {
+                    Ok(text) => {
+                        let target = unsafe { GetForegroundWindow() };
+                        return Some(Deferred::Choose { id: None, text, pop: false, target });
+                    }
+                    Err(e) => {
+                        dlog!("paste: {e}");
+                        self.show_toast(hwnd, &strings::paste_failed_toast(&e), ERROR_TOAST_MS);
+                    }
+                }
+            }
             o => self.paste_outcome(hwnd, o, false),
         }
         None
+    }
+
+    /// The full texts of clips `from` (newer) to `to` of the active channel,
+    /// joined oldest first.
+    pub(super) fn joined_text(&mut self, from: usize, to: usize) -> Result<String, String> {
+        let ids: Vec<i64> =
+            self.clips().get(from..=to).ok_or("the clips are gone")?.iter().rev().map(|c| c.id).collect();
+        let mut parts = Vec::with_capacity(ids.len());
+        for id in ids {
+            parts.push(self.clip_payload(id)?.text.unwrap_or_default());
+        }
+        Ok(model::join_texts(&parts))
+    }
+
+    /// Keeps a joined text as a new clip of the active channel (not in the
+    /// history: nothing was copied). `seq`: the clipboard sequence number at
+    /// which the clipboard holds exactly that text, or 0.
+    pub(super) fn keep_joined(&self, text: &str, seq: u32) {
+        let clip = capture::text_clip(text, worker::now_utc_ms());
+        dlog!("paste mode: joined text of {} characters kept in channel {}", text.chars().count(), self.active);
+        self.worker.store(Box::new(clip), self.active, seq, false);
+    }
+
+    /// Pastes clips `from` to `to` joined, in `format`, and keeps the joined
+    /// text as a new clip.
+    pub(super) fn paste_joined(
+        &mut self,
+        hwnd: HWND,
+        from: usize,
+        to: usize,
+        format: Option<Format>,
+        ctrl_down: bool,
+    ) -> Result<(), String> {
+        let text = self.joined_text(from, to)?;
+        match format.filter(|&f| f != Format::Common) {
+            None => {
+                self.put_text(hwnd, &text)?;
+                self.keep_joined(&text, self.synced_seq);
+            }
+            // The clip keeps the joined text; the clipboard gets it formatted.
+            Some(f) => {
+                self.put_text(hwnd, &f.apply(&text, "", ""))?;
+                self.keep_joined(&text, 0);
+            }
+        }
+        self.send_paste(hwnd, ctrl_down);
+        Ok(())
     }
 
     /// Pastes for `Outcome::Paste` or `PasteLive`. `ctrl_down`: the user
@@ -433,6 +579,12 @@ impl App {
     pub(super) fn paste_outcome(&mut self, hwnd: HWND, outcome: Outcome, ctrl_down: bool) {
         match outcome {
             Outcome::PasteLive => self.send_paste(hwnd, ctrl_down),
+            Outcome::PasteJoined { from, to, format } => {
+                if let Err(e) = self.paste_joined(hwnd, from, to, format, ctrl_down) {
+                    dlog!("paste: {e}");
+                    self.show_toast(hwnd, &strings::paste_failed_toast(&e), ERROR_TOAST_MS);
+                }
+            }
             Outcome::Paste { index, pop, format } => {
                 let Some(c) = self.clips().get(index) else { return };
                 let id = c.id;
@@ -555,4 +707,10 @@ impl App {
             }
         }
     }
+}
+
+/// Quick paste's format: `default_format` on a text clip, unless it is Common
+/// Formats, which would put a window in the way.
+pub(super) fn quick_format(default: Option<Format>, kind: Kind) -> Option<Format> {
+    default.filter(|&f| f != Format::Common && kind == Kind::Text)
 }

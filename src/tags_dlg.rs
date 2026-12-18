@@ -1,5 +1,6 @@
 //! A one-line input window: the Tags dialog (T in paste mode, PLAN.md §1.2)
-//! and Rename channel (Action Mode R).
+//! and Rename channel (Action Mode R); and one for several lines, the
+//! Organizer's New clip.
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Controls::EM_SETSEL;
@@ -10,7 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PCWSTR;
 
 use crate::dlg::{self, set_text};
-use crate::res::{self, IDC_TAGS, IDC_TAGS_PROMPT, IDD_TAGS};
+use crate::res::{self, IDC_TAGS, IDC_TAGS_PROMPT, IDD_TAGS, IDD_TEXT};
 use crate::wide::to_wide;
 use crate::{dlog, foreground, strings};
 
@@ -39,11 +40,21 @@ pub fn show(hinst: HINSTANCE, header: &str, tags: &str) -> Option<String> {
 /// `text`. Returns what was typed, or None if cancelled. Modal: don't hold
 /// app state borrowed across it.
 pub fn ask(hinst: HINSTANCE, title: &str, prompt: &str, text: &str) -> Option<String> {
+    ask_in(IDD_TAGS, hinst, title, prompt, text)
+}
+
+/// As `ask`, for several lines of text (the Organizer's New clip): Enter
+/// starts a new line, so OK is a click, or Tab and Enter.
+pub fn ask_lines(hinst: HINSTANCE, title: &str, prompt: &str, text: &str) -> Option<String> {
+    ask_in(IDD_TEXT, hinst, title, prompt, text)
+}
+
+fn ask_in(template: u16, hinst: HINSTANCE, title: &str, prompt: &str, text: &str) -> Option<String> {
     let mut ctx = Ctx { hinst, title, prompt, tags: text.to_string(), ok: false, icons: Vec::new() };
     let r = unsafe {
         DialogBoxParamW(
             Some(hinst),
-            res::int_resource(IDD_TAGS),
+            res::int_resource(template),
             None,
             Some(dlg_proc),
             LPARAM(&mut ctx as *mut Ctx as isize),

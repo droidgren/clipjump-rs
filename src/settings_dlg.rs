@@ -160,6 +160,18 @@ fn init(hwnd: HWND, ctx: &mut Ctx) {
     for (id, key) in hotkey_fields(s) {
         set_text(hwnd, id, &hotkey::hotkey_text(key));
     }
+    set_text(hwnd, IDC_QUICK_PASTE, &hotkey::modifiers_text(s.quick_paste));
+    // Item data: 0 = the active channel, else 1 + the channel number.
+    let i = combo_add(hwnd, IDC_QUICK_PASTE_CHANNEL, strings::QUICK_PASTE_ACTIVE, 0);
+    combo_select(hwnd, IDC_QUICK_PASTE_CHANNEL, i);
+    let mut channels: Vec<u32> = (0..10).collect();
+    channels.extend(s.quick_paste_channel.filter(|&c| c >= 10));
+    for c in channels {
+        let i = combo_add(hwnd, IDC_QUICK_PASTE_CHANNEL, &strings::quick_paste_channel(c), c as usize + 1);
+        if s.quick_paste_channel == Some(c) {
+            combo_select(hwnd, IDC_QUICK_PASTE_CHANNEL, i);
+        }
+    }
     update_fixed(hwnd);
 
     ctx.icons = dlg::set_icons(hwnd, ctx.hinst);
@@ -244,6 +256,7 @@ fn hotkey_control(name: &str) -> (i32, &'static str) {
         "copy_file_data" => (IDC_COPY_FILE_DATA_KEY, strings::FIELD_COPY_FILE_DATA_KEY),
         "disable" => (IDC_DISABLE_KEY, strings::FIELD_DISABLE_KEY),
         "incognito" => (IDC_INCOGNITO_KEY, strings::FIELD_INCOGNITO_KEY),
+        "quick_paste" => (IDC_QUICK_PASTE, strings::FIELD_QUICK_PASTE),
         _ => (IDC_ONE_TIME_STOP_KEY, strings::FIELD_ONE_TIME_STOP),
     }
 }
@@ -285,6 +298,10 @@ fn read(hwnd: HWND, ctx: &Ctx) -> Result<Settings, Invalid> {
     let copy_file_data_key = hotkey_field(hwnd, "copy_file_data")?;
     let disable_key = hotkey_field(hwnd, "disable")?;
     let incognito_key = hotkey_field(hwnd, "incognito")?;
+    let quick_paste = hotkey::Modifiers::parse(&text(hwnd, IDC_QUICK_PASTE))
+        .map_err(|e| Invalid(IDC_QUICK_PASTE, strings::invalid_field(strings::FIELD_QUICK_PASTE, &e)))?;
+    let quick_paste_channel =
+        combo_value(hwnd, IDC_QUICK_PASTE_CHANNEL).and_then(|d| d.checked_sub(1)).map(|c| c as u32);
     let text_editor = program_field(hwnd, IDC_TEXT_EDITOR, strings::FIELD_TEXT_EDITOR)?;
     let image_editor = program_field(hwnd, IDC_IMAGE_EDITOR, strings::FIELD_IMAGE_EDITOR)?;
     let keep_days = number(hwnd, IDC_KEEP_DAYS, strings::FIELD_KEEP_DAYS, 0, MAX_KEEP_DAYS as i64)? as u32;
@@ -320,6 +337,8 @@ fn read(hwnd: HWND, ctx: &Ctx) -> Result<Settings, Invalid> {
         copy_file_data_key,
         disable_key,
         incognito_key,
+        quick_paste,
+        quick_paste_channel,
         keep_days,
         store_images: checked(hwnd, IDC_STORE_IMAGES),
         close_after_paste: checked(hwnd, IDC_CLOSE_AFTER_PASTE),
@@ -462,6 +481,8 @@ mod tests {
             copy_file_data_key: hotkey::Hotkey::parse("Ctrl+Alt+3").unwrap(),
             disable_key: hotkey::Hotkey::parse("Ctrl+Alt+D").unwrap(),
             incognito_key: hotkey::Hotkey::parse("Ctrl+Alt+I").unwrap(),
+            quick_paste: hotkey::Modifiers::parse("Alt+Shift").unwrap(),
+            quick_paste_channel: Some(12),
             keep_days: 7,
             store_images: true,
             close_after_paste: false,

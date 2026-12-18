@@ -18,6 +18,12 @@
 //! **Channels.** Paste mode shows one channel; Up and Down ask the app to
 //! switch (`Effect::Channel`), and the app calls `switch`. Each channel
 //! remembers where paste mode was in it, as in the original.
+//!
+//! **Joining** (J, an addition): each J adds the next older clip to the one
+//! shown, and releasing Ctrl pastes them as one text, oldest first, which the
+//! app also saves as a new clip. The app checks that they are text clips
+//! (`Effect::Join`) and calls `join`. Any key that moves, X, Up and Down end
+//! the join.
 
 use std::collections::BTreeMap;
 
@@ -62,6 +68,8 @@ pub enum Key {
     ChannelDown,
     /// F: search the clips of every channel (search-paste mode).
     Search,
+    /// J: join the next older clip to the one shown (or to the join).
+    Join,
 }
 
 pub const VK_V: u32 = 0x56;
@@ -95,6 +103,7 @@ pub fn key_for_vk(vk: u32, trigger: u32) -> Option<Key> {
         0x54 => Some(Key::Tag),        // T
         0x48 => Some(Key::Edit),       // H
         0x46 => Some(Key::Search),     // F
+        0x4A => Some(Key::Join),       // J
         VK_RETURN => Some(Key::MultiPaste),
         VK_F1 => Some(Key::Help),
         VK_UP => Some(Key::ChannelUp),
@@ -143,6 +152,8 @@ pub struct View {
     pub help: bool,
     /// Enter has pasted in this paste mode: releasing Ctrl just closes it.
     pub multi: bool,
+    /// J: the clip shown is joined with the older ones down to this index.
+    pub join: Option<usize>,
 }
 
 /// What to do once Ctrl is released.
@@ -168,6 +179,13 @@ pub enum Outcome {
     },
     Copy {
         index: usize,
+    },
+    /// Paste clips `from` (the newer) to `to` joined, oldest first, in
+    /// `format`, and save the text as a new clip.
+    PasteJoined {
+        from: usize,
+        to: usize,
+        format: Option<Format>,
     },
     /// Ask, then delete every clip in the channel.
     DeleteAll,
@@ -197,6 +215,13 @@ pub enum Effect {
     /// F: the app opens the search box. Paste mode stays open meanwhile; the
     /// app ends it with `abort`, or goes back to it with `switch` and `select`.
     Search,
+    /// J: the app checks that clips `from` to `to` are all text, and calls
+    /// `join(to)` if they are. `to` is past the oldest clip when there is no
+    /// older one.
+    Join {
+        from: usize,
+        to: usize,
+    },
 }
 
 /// The result of a key: the new view (None once paste mode has closed) and
@@ -218,6 +243,8 @@ struct Session {
     backwards: bool,
     help: bool,
     multi: bool,
+    /// J: joined down to this clip index.
+    join: Option<usize>,
 }
 
 impl Session {
@@ -265,6 +292,9 @@ pub struct PasteMode {
     /// Back to the default format after each paste mode.
     revert: bool,
     session: Option<Session>,
+    /// The next paste mode in this channel starts at this clip, once (the
+    /// Organizer's Open in paste mode), even without `preserve`.
+    start_next: Option<(u32, usize)>,
 }
 
 impl PasteMode {
@@ -277,6 +307,7 @@ impl PasteMode {
             cycle: Vec::new(),
             revert: false,
             session: None,
+            start_next: None,
         }
     }
 
@@ -320,6 +351,7 @@ impl PasteMode {
             format: self.format,
             help: s.help,
             multi: s.multi,
+            join: s.join,
         }
     }
 
@@ -332,9 +364,23 @@ impl PasteMode {
     /// clipboard holds something that isn't a recorded clip; it comes first
     /// and is selected.
     pub fn start(&mut self, channel: u32, clips: usize, live: bool) -> View {
-        let pos = if live || clips == 0 || !self.preserve { 0 } else { self.saved_in(channel, clips) };
-        let s =
-            Session { channel, clips, live, pos, action: Action::Paste, backwards: false, help: false, multi: false };
+        let next = self.start_next.take().filter(|&(c, i)| c == channel && i < clips).map(|(_, i)| i);
+        let pos = match next {
+            Some(i) => i + live as usize,
+            None if live || clips == 0 || !self.preserve => 0,
+            None => self.saved_in(channel, clips),
+        };
+        let s = Session {
+            channel,
+            clips,
+            live,
+            pos,
+            action: Action::Paste,
+            backwards: false,
+            help: false,
+            multi: false,
+            join: None,
+        };
         self.session = Some(s);
         self.view(&s)
     }
@@ -351,6 +397,7 @@ impl PasteMode {
         s.clips = clips;
         s.pos = if clips == 0 { 0 } else { self.saved_in(channel, clips) + s.live as usize };
         s.help = false;
+        s.join = None;
         self.session = Some(s);
         Some(self.view(&s))
     }
@@ -387,6 +434,10 @@ impl PasteMode {
         let mut close = false;
         if key != Key::Help {
             s.help = false;
+        }
+        // Only these keep a join going.
+        if !matches!(key, Key::Join | Key::NextFormat | Key::Help | Key::MultiPaste) {
+            s.join = None;
         }
         match (s.action, key) {
             (_, Key::Cycle) => {
@@ -440,11 +491,17 @@ impl PasteMode {
                     close = true;
                 }
             }
+            (Action::Paste, Key::Join) => {
+                if let Some(i) = s.clip() {
+                    effect = Effect::Join { from: i, to: s.join.unwrap_or(i) + 1 };
+                }
+            }
             (Action::Paste, Key::MultiPaste) => {
-                let outcome = match s.entry() {
-                    Some(Entry::Live) => Some(Outcome::PasteLive),
-                    Some(Entry::Clip(index)) => Some(Outcome::Paste { index, pop: false, format: self.format }),
-                    None => None,
+                let outcome = match (s.entry(), s.join) {
+                    (Some(Entry::Live), _) => Some(Outcome::PasteLive),
+                    (Some(Entry::Clip(from)), Some(to)) => Some(Outcome::PasteJoined { from, to, format: self.format }),
+                    (Some(Entry::Clip(index)), None) => Some(Outcome::Paste { index, pop: false, format: self.format }),
+                    (None, _) => None,
                 };
                 if let Some(o) = outcome {
                     effect = Effect::Paste(o);
@@ -461,6 +518,19 @@ impl PasteMode {
         }
         self.session = Some(s);
         Some(Step { view: Some(self.view(&s)), effect })
+    }
+
+    /// J was allowed: the clip shown is joined down to clip `to`. None if
+    /// paste mode isn't open or `to` isn't a clip older than the one shown.
+    pub fn join(&mut self, to: usize) -> Option<View> {
+        let mut s = self.session?;
+        let shown = s.clip()?;
+        if to <= shown || to >= s.clips {
+            return None;
+        }
+        s.join = Some(to);
+        self.session = Some(s);
+        Some(self.view(&s))
     }
 
     /// Shows clip `index` (after the app moved it with Q).
@@ -482,6 +552,10 @@ impl PasteMode {
             (_, None) => Outcome::Nothing,
             (Action::Paste, _) if s.multi => Outcome::Closed,
             (Action::Paste, Some(Entry::Live)) => Outcome::PasteLive,
+            // A pop deletes nothing for a join.
+            (Action::Paste, Some(Entry::Clip(from))) if s.join.is_some() => {
+                Outcome::PasteJoined { from, to: s.join.unwrap_or(from), format: self.format }
+            }
             (Action::Paste, Some(Entry::Clip(index))) => Outcome::Paste { index, pop: shift, format: self.format },
             (Action::Delete, Some(Entry::Clip(index))) => Outcome::Delete { index },
             (Action::Move, Some(Entry::Clip(index))) => Outcome::Move { index },
@@ -495,7 +569,7 @@ impl PasteMode {
         // confirmed Delete all with `channel_cleared`.
         let start = match outcome {
             // After a pop the next older clip slides into this index.
-            Outcome::Paste { index, .. } => Some(index),
+            Outcome::Paste { index, .. } | Outcome::PasteJoined { from: index, .. } => Some(index),
             Outcome::PasteLive => Some(0),
             // A clip that leaves this channel shifts the newer ones down.
             Outcome::Delete { index } | Outcome::Move { index } if index < saved => Some(saved - 1),
@@ -517,6 +591,16 @@ impl PasteMode {
     /// clip there.
     pub fn clip_added(&mut self, channel: u32) {
         self.saved.remove(&channel);
+        if let Some((c, i)) = &mut self.start_next
+            && *c == channel
+        {
+            *i += 1;
+        }
+    }
+
+    /// The next paste mode in `channel` starts on clip `index`, once.
+    pub fn start_at(&mut self, channel: u32, index: usize) {
+        self.start_next = Some((channel, index));
     }
 
     /// A clip was moved or copied to the front of `channel`: the clip paste
@@ -622,6 +706,87 @@ mod tests {
             (Some(Entry::Clip(0)), Action::Delete, false, None, false)
         );
         assert_eq!(pm.release(false), Outcome::Delete { index: 0 });
+    }
+
+    #[test]
+    fn j_builds_up_a_join() {
+        let mut pm = fresh();
+        pm.start(0, 5, false);
+        pm.key(Next).unwrap();
+        // J asks the app; nothing is joined until it says yes.
+        assert_eq!(pm.key(Join).unwrap().effect, Effect::Join { from: 1, to: 2 });
+        assert_eq!(pm.join(2).unwrap().join, Some(2));
+        assert_eq!(pm.key(Join).unwrap().effect, Effect::Join { from: 1, to: 3 });
+        assert_eq!(pm.join(3).unwrap().join, Some(3));
+        // Z keeps it, and the format goes with it.
+        pm.set_formats(None, vec![Format::Uppercase], false);
+        assert_eq!(pm.key(NextFormat).unwrap().view.unwrap().join, Some(3));
+        // Shift (pop) deletes nothing for a join.
+        assert_eq!(pm.release(true), Outcome::PasteJoined { from: 1, to: 3, format: Some(Format::Uppercase) });
+    }
+
+    #[test]
+    fn join_refuses_what_isnt_older() {
+        let mut pm = fresh();
+        pm.start(0, 3, false);
+        pm.key(Next).unwrap();
+        assert_eq!(pm.join(1), None);
+        assert_eq!(pm.join(3), None);
+        // At the oldest clip, J names one past it; the app says no.
+        pm.key(Next).unwrap();
+        assert_eq!(pm.key(Join).unwrap().effect, Effect::Join { from: 2, to: 3 });
+        // On Live or with nothing to paste, J does nothing.
+        pm.start(0, 3, true);
+        assert_eq!(pm.key(Join).unwrap().effect, Effect::None);
+        pm.start(0, 0, false);
+        assert_eq!(pm.key(Join).unwrap().effect, Effect::None);
+    }
+
+    #[test]
+    fn moving_or_x_ends_a_join() {
+        let mut pm = fresh();
+        for (k, then) in [(Next, paste(1)), (Prev, paste(4)), (Newest, paste(0)), (Cycle, Outcome::Cancelled)] {
+            pm.start(0, 5, false);
+            pm.key(Join).unwrap();
+            pm.join(1).unwrap();
+            assert_eq!(pm.key(k).unwrap().view.unwrap().join, None, "{k:?}");
+            assert_eq!(pm.release(false), then, "{k:?}");
+            pm.saved.clear();
+        }
+        // Up and Down too.
+        pm.start(0, 5, false);
+        pm.key(Join).unwrap();
+        pm.join(1).unwrap();
+        assert_eq!(pm.switch(1, 4).unwrap().join, None);
+    }
+
+    #[test]
+    fn enter_pastes_a_join_and_keeps_it() {
+        let mut pm = fresh();
+        pm.start(0, 5, false);
+        pm.key(Join).unwrap();
+        pm.join(1).unwrap();
+        let step = pm.key(MultiPaste).unwrap();
+        assert_eq!(step.effect, Effect::Paste(Outcome::PasteJoined { from: 0, to: 1, format: None }));
+        assert_eq!(step.view.unwrap().join, Some(1));
+        assert_eq!(pm.release(false), Outcome::Closed);
+    }
+
+    #[test]
+    fn start_at_is_used_once() {
+        let mut pm = PasteMode::new(false);
+        pm.start_at(1, 3);
+        assert_eq!(pm.start(0, 5, false).entry, Some(Entry::Clip(0)), "another channel");
+        pm.abort();
+        pm.start_at(1, 3);
+        pm.clip_added(1);
+        assert_eq!(pm.start(1, 6, false).entry, Some(Entry::Clip(4)), "moved down by the new clip");
+        pm.abort();
+        assert_eq!(pm.start(1, 6, false).entry, Some(Entry::Clip(0)), "only once");
+        pm.abort();
+        // An unrecorded clipboard comes first, but the clip is still shown.
+        pm.start_at(0, 2);
+        assert_eq!(pm.start(0, 5, true).entry, Some(Entry::Clip(2)));
     }
 
     #[test]

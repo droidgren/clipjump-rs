@@ -212,3 +212,25 @@ impl App {
         self.show_toast(hwnd, &text, TOAST_MS * 2);
     }
 }
+
+impl App {
+    /// The command line's `--clear` (`fixed_too` false) and `--clear-all`:
+    /// no question, it is for scripts.
+    pub(super) fn clear_channel(&mut self, hwnd: HWND, channel: u32, fixed_too: bool) {
+        if fixed_too {
+            self.delete_all(hwnd, channel);
+            return;
+        }
+        let Some(c) = self.channels.get_mut(channel as usize) else { return };
+        let (fixed, gone): (Vec<ClipMeta>, Vec<ClipMeta>) =
+            std::mem::take(&mut c.clips).into_iter().partition(|m| m.fixed);
+        c.clips = fixed;
+        let ids: Vec<i64> = gone.iter().map(|m| m.id).collect();
+        self.worker.clear_unfixed(channel);
+        self.pm.channel_cleared(channel);
+        self.forget(&ids);
+        self.update_tip();
+        let text = strings::all_deleted_toast(self.name(channel), ids.len());
+        self.show_toast(hwnd, &text, TOAST_MS * 2);
+    }
+}

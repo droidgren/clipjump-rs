@@ -85,6 +85,8 @@ enum Job {
     CopyClip(i64, u32),
     /// Delete all clips of a channel.
     Clear(u32),
+    /// The command line's `--clear`: the clips of a channel that aren't fixed.
+    ClearUnfixed(u32),
     /// Delete every clip of every channel.
     ClearAll,
     AddChannel(u32, String),
@@ -259,6 +261,10 @@ impl Worker {
 
     pub fn clear(&self, channel: u32) {
         let _ = self.jobs.send(Job::Clear(channel));
+    }
+
+    pub fn clear_unfixed(&self, channel: u32) {
+        let _ = self.jobs.send(Job::ClearUnfixed(channel));
     }
 
     pub fn add_channel(&self, id: u32, name: String) {
@@ -545,6 +551,16 @@ fn run(store: Store, jobs: Receiver<Job>, events: Sender<Event>, notify: isize, 
                 }
                 Err(e) => {
                     dlog!("clear_channel {channel}: {e}");
+                    out.push(Event::Failed(e.to_string()));
+                }
+            },
+            Job::ClearUnfixed(channel) => match store.clear_unfixed(channel) {
+                Ok(ids) => {
+                    dlog!("channel {channel}: {} clips that weren't fixed deleted", ids.len());
+                    deleted = !ids.is_empty();
+                }
+                Err(e) => {
+                    dlog!("clear_unfixed {channel}: {e}");
                     out.push(Event::Failed(e.to_string()));
                 }
             },

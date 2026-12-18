@@ -74,6 +74,11 @@ pub fn enable(hwnd: HWND, id: i32, on: bool) {
     }
 }
 
+#[cfg(test)]
+pub fn is_enabled(hwnd: HWND, id: i32) -> bool {
+    item(hwnd, id).is_some_and(|h| unsafe { windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(h) }.as_bool())
+}
+
 pub fn combo_add(hwnd: HWND, id: i32, label: &str, data: usize) -> usize {
     let w = to_wide(label);
     unsafe {

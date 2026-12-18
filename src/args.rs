@@ -3,6 +3,8 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use crate::remote::{self, Channel, Command};
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Args {
     /// `--debug`: write a log file.
@@ -15,6 +17,9 @@ pub struct Args {
     pub exit: bool,
     /// `--version`: print the version and build, and exit.
     pub version: bool,
+    /// `--paste`, `--add`, `--channel`, `--clear` or `--clear-all`: a command
+    /// for the running copy.
+    pub remote: Option<Command>,
 }
 
 impl Args {
@@ -31,6 +36,11 @@ impl Args {
                 out.exit = true;
             } else if s == "--version" {
                 out.version = true;
+            } else if let Some(cmd) = remote_command(&s, &mut it)? {
+                if out.remote.is_some() {
+                    return Err("Give one command at a time.".into());
+                }
+                out.remote = Some(cmd);
             } else if s == "--data" {
                 let dir = it.next().ok_or("--data needs a folder")?;
                 out.data_dir = Some(non_empty(dir.into())?);
@@ -40,8 +50,49 @@ impl Args {
                 return Err(format!("Unknown option: {s}"));
             }
         }
+        if out.remote.is_some() && (out.list || out.exit || out.version || out.data_dir.is_some()) {
+            return Err(
+                "A command for the running copy can't be given with --list, --exit, --version or --data.".into()
+            );
+        }
         Ok(out)
     }
+}
+
+/// True for the options of the commands to the running copy.
+pub fn is_remote_option(s: &str) -> bool {
+    matches!(s, "--paste" | "--add" | "--channel" | "--clear" | "--clear-all")
+}
+
+/// `--paste <channel> <n>`, `--add <text>` (`-` = stdin), `--channel <n>`,
+/// `--clear <channel>`, `--clear-all <channel>`; Ok(None) for other options.
+fn remote_command(opt: &str, it: &mut impl Iterator<Item = OsString>) -> Result<Option<Command>, String> {
+    let mut next = |what: &str| -> Result<String, String> {
+        it.next().map(|a| a.to_string_lossy().into_owned()).ok_or_else(|| format!("{opt} needs {what}"))
+    };
+    let channel =
+        |s: String| Channel::parse(&s).ok_or_else(|| format!("{opt}: {s:?} isn't a channel number or \"active\""));
+    Ok(Some(match opt {
+        "--paste" => {
+            let c = channel(next("a channel and a clip number")?)?;
+            let n = next("a clip number after the channel")?;
+            let n = remote::number(&n)
+                .filter(|&n| n > 0)
+                .ok_or_else(|| format!("--paste: {n:?} isn't a clip number (1 = the newest)"))?;
+            Command::Paste { channel: c, n }
+        }
+        "--add" => {
+            let t = next("a text, or - to read it from the input")?;
+            Command::Add((t != "-").then_some(t))
+        }
+        "--channel" => {
+            let c = next("a channel number")?;
+            Command::SwitchTo(remote::number(&c).ok_or_else(|| format!("--channel: {c:?} isn't a channel number"))?)
+        }
+        "--clear" => Command::Clear { channel: channel(next("a channel")?)?, fixed_too: false },
+        "--clear-all" => Command::Clear { channel: channel(next("a channel")?)?, fixed_too: true },
+        _ => return Ok(None),
+    }))
 }
 
 fn non_empty(p: PathBuf) -> Result<PathBuf, String> {
@@ -72,6 +123,36 @@ mod tests {
         assert!(parse(&["--exit"]).unwrap().exit);
         let v = parse(&["--version"]).unwrap();
         assert!(v.version && !v.list && !v.exit);
+    }
+
+    #[test]
+    fn remote_commands() {
+        let r = |v: &[&str]| parse(v).map(|a| a.remote);
+        assert_eq!(r(&["--paste", "0", "3"]), Ok(Some(Command::Paste { channel: Channel::Id(0), n: 3 })));
+        assert_eq!(r(&["--paste", "active", "1"]), Ok(Some(Command::Paste { channel: Channel::Active, n: 1 })));
+        assert_eq!(r(&["--add", "hi there"]), Ok(Some(Command::Add(Some("hi there".into())))));
+        assert_eq!(r(&["--add", "-"]), Ok(Some(Command::Add(None))));
+        assert_eq!(r(&["--channel", "2"]), Ok(Some(Command::SwitchTo(2))));
+        assert_eq!(r(&["--clear", "1"]), Ok(Some(Command::Clear { channel: Channel::Id(1), fixed_too: false })));
+        assert_eq!(
+            r(&["--debug", "--clear-all", "active"]),
+            Ok(Some(Command::Clear { channel: Channel::Active, fixed_too: true }))
+        );
+        assert_eq!(r(&["--debug"]), Ok(None));
+        for bad in [
+            &["--paste", "0"][..],
+            &["--paste", "0", "0"],
+            &["--paste", "x", "1"],
+            &["--paste", "0", "-1"],
+            &["--add"],
+            &["--channel", "active"],
+            &["--clear"],
+            &["--channel", "1", "--channel", "2"],
+            &["--paste", "0", "1", "--list"],
+            &["--data", "x", "--add", "y"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

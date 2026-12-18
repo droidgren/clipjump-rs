@@ -36,6 +36,7 @@ mod paths;
 mod popup;
 mod preview_dlg;
 mod privacy_dlg;
+mod remote;
 mod res;
 mod search;
 mod search_box;
@@ -61,8 +62,14 @@ fn main() {
     let args = match args::Args::parse(std::env::args_os().skip(1)) {
         Ok(a) => a,
         Err(e) => {
-            error_box(&format!("{e}\n\n{}", strings::USAGE));
-            std::process::exit(2);
+            // A script's command for the running copy: no box to click away.
+            if std::env::args_os().skip(1).any(|a| args::is_remote_option(&a.to_string_lossy())) {
+                list::attach_console();
+                eprint_line(&format!("{e}\n\n{}", strings::USAGE));
+            } else {
+                error_box(&format!("{e}\n\n{}", strings::USAGE));
+            }
+            std::process::exit(remote::BAD_ARGS);
         }
     };
 
@@ -72,6 +79,11 @@ fn main() {
         use std::io::Write;
         let _ = writeln!(std::io::stdout(), "{} {} ({})", strings::APP_NAME, strings::VERSION, strings::COMMIT);
         std::process::exit(0);
+    }
+
+    // A command for the running copy: no message boxes, errors to stderr.
+    if let Some(cmd) = args.remote {
+        std::process::exit(run_remote(cmd));
     }
 
     // --exit (for the setup) only talks to the running copy.
@@ -143,6 +155,48 @@ fn main() {
     dlog!("exiting with code {code}");
     drop(instance);
     std::process::exit(code);
+}
+
+/// `--paste`, `--add`, `--channel`, `--clear`, `--clear-all`: sends the
+/// command and returns the exit code (README, "Command line").
+fn run_remote(cmd: remote::Command) -> i32 {
+    list::attach_console();
+    let cmd = match cmd {
+        remote::Command::Add(None) => match read_stdin() {
+            Ok(t) => remote::Command::Add(Some(t)),
+            Err(e) => {
+                eprint_line(&e);
+                return remote::BAD_ARGS;
+            }
+        },
+        c => c,
+    };
+    let (code, message) = remote::send(&cmd);
+    if let Some(m) = message {
+        eprint_line(&m);
+    }
+    code
+}
+
+/// `--add -`: the text on stdin, UTF-8 (a BOM dropped), at most 32 MB. NULs
+/// can't be sent, so they are dropped.
+fn read_stdin() -> Result<String, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .take(edit::MAX_TEXT_FILE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Cannot read the input: {e}"))?;
+    if bytes.len() as u64 > edit::MAX_TEXT_FILE {
+        return Err("The input is larger than 32 MB.".into());
+    }
+    let text = String::from_utf8(bytes).map_err(|_| "The input isn't UTF-8 text.".to_string())?;
+    Ok(text.strip_prefix('\u{FEFF}').unwrap_or(&text).replace('\0', ""))
+}
+
+fn eprint_line(text: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{text}");
 }
 
 fn open_store(paths: &paths::Paths) -> Result<store::Store, String> {
