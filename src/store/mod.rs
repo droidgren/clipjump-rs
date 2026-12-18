@@ -8,11 +8,11 @@ pub mod sqlite;
 
 use std::path::Path;
 
-use crate::model::{self, ClipMeta, Hash, HistoryRow, Kind, NewClip, NewHistory};
+use crate::model::{self, ClipMeta, Hash, HistoryRow, Kind, Limits, NewClip, NewHistory};
 use sqlite::{Access, Db, Error, Result};
 
 /// The schema version this build writes (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// Version 1. `clip.ord` orders a channel: higher is newer. The text of a
 /// clip is kept once, in `clip.text`; `clip_format` holds the other formats.
@@ -67,6 +67,14 @@ CREATE TABLE history(
 CREATE INDEX history_created ON history(created_utc);
 ";
 
+/// Version 3 (M12): a channel's age limit (`max_clips` was there unused since
+/// version 1), and when a copy from a sensitive program is deleted. NULL
+/// means none. Channel 0's limits are the settings, so its columns stay NULL.
+const SCHEMA_V3: &str = "
+ALTER TABLE channel ADD COLUMN max_age_days INTEGER;
+ALTER TABLE clip ADD COLUMN expires_utc INTEGER;
+";
+
 /// What a clip puts back on the clipboard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Payload {
@@ -77,10 +85,12 @@ pub struct Payload {
     pub formats: Vec<(String, Vec<u8>)>,
 }
 
-const META_COLUMNS: &str = "id, channel_id, created_utc, kind, size, preview, fixed, tags, hash, source_exe";
+const META_COLUMNS: &str =
+    "id, channel_id, created_utc, kind, size, preview, fixed, tags, hash, source_exe, expires_utc";
 
 pub struct Store {
     db: Db,
+    secure_delete: bool,
 }
 
 impl Store {
@@ -90,8 +100,25 @@ impl Store {
         let db = Db::open(path, Access::ReadWriteCreate)?;
         // journal_mode can't change inside a transaction; it persists in the file.
         db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;")?;
+        // Deleted clips are overwritten with zeros, not left in free pages
+        // (M12). Read back: an engine built without it says 0.
+        db.exec("PRAGMA secure_delete=ON;")?;
+        let secure_delete = db.query_i64("PRAGMA secure_delete")? == 1;
         migrate(&db)?;
-        Ok(Store { db })
+        Ok(Store { db, secure_delete })
+    }
+
+    /// Whether deleted data is overwritten (`PRAGMA secure_delete`).
+    pub fn secure_delete(&self) -> bool {
+        self.secure_delete
+    }
+
+    /// Copies the write-ahead log into the database and empties it, so the
+    /// pages of deleted clips don't stay in the `-wal` file. Returns false
+    /// if a reader (the History window, `--list`) kept it from finishing;
+    /// the next checkpoint does.
+    pub fn checkpoint(&self) -> Result<bool> {
+        Ok(self.db.query_i64("PRAGMA wal_checkpoint(TRUNCATE)")? == 0)
     }
 
     /// Opens an existing database for reading only.
@@ -104,7 +131,7 @@ impl Store {
         if v < 1 {
             return Err(Error::other("the database has no Clipjump Rust tables"));
         }
-        Ok(Store { db })
+        Ok(Store { db, secure_delete: false })
     }
 
     /// Every channel's id and name, by id. Ids run 0, 1, 2, ... without gaps.
@@ -130,6 +157,28 @@ impl Store {
         let mut s = self.db.prepare("UPDATE channel SET name = ?2 WHERE id = ?1")?;
         s.bind_i64(1, id as i64)?;
         s.bind_text(2, name)?;
+        s.run()?;
+        Ok(self.db.changes() > 0)
+    }
+
+    /// Every channel's limits, by id (channel 0's are the settings: none
+    /// here).
+    pub fn channel_limits(&self) -> Result<Vec<Limits>> {
+        let rows = channel_rows(&self.db, "1")?;
+        let mut out = vec![Limits::default(); rows.iter().map(|r| r.0 as usize + 1).max().unwrap_or(0)];
+        for (id, _, max, age) in rows {
+            out[id as usize] = Limits { max_clips: clamp(max), max_age_days: clamp(age) };
+        }
+        Ok(out)
+    }
+
+    /// Sets a channel's limits. Returns whether it exists.
+    pub fn set_channel_limits(&self, id: u32, l: Limits) -> Result<bool> {
+        let mut s = self.db.prepare("UPDATE channel SET max_clips = ?2, max_age_days = ?3 WHERE id = ?1")?;
+        s.bind_i64(1, id as i64)?;
+        for (i, v) in [(2, l.max_clips), (3, l.max_age_days)] {
+            if v == 0 { s.bind_null(i)? } else { s.bind_i64(i, v as i64)? }
+        }
         s.run()?;
         Ok(self.db.changes() > 0)
     }
@@ -235,11 +284,11 @@ impl Store {
             // Read both first: an UPDATE with a subquery would see the row it
             // changed already.
             let rows = channel_rows(db, &format!("id IN ({a}, {b})"))?;
-            let [(_, name_a, max_a), (_, name_b, max_b)] = rows.as_slice() else {
+            let [row_a, row_b] = rows.as_slice() else {
                 return Err(Error::other(format!("no channels {a} and {b}")));
             };
-            set_channel_row(db, a as i64, name_b, *max_b)?;
-            set_channel_row(db, b as i64, name_a, *max_a)?;
+            set_channel_row(db, a as i64, row_b)?;
+            set_channel_row(db, b as i64, row_a)?;
             let mut s = db.prepare(
                 "UPDATE clip SET channel_id = (CASE channel_id WHEN ?1 THEN ?2 ELSE ?1 END) \
                  WHERE channel_id IN (?1, ?2)",
@@ -261,14 +310,14 @@ impl Store {
             let gone: Vec<i64> = channel_order(db, id)?.into_iter().map(|(x, _)| x).collect();
             delete_ids(db, &gone)?;
             let names = channel_rows(db, &format!("id > {id}"))?;
-            for (ch, name, max) in &names {
-                set_channel_row(db, ch - 1, name, *max)?;
+            for row in &names {
+                set_channel_row(db, row.0 - 1, row)?;
             }
             let mut s = db.prepare("UPDATE clip SET channel_id = channel_id - 1 WHERE channel_id > ?1")?;
             s.bind_i64(1, id as i64)?;
             s.run()?;
             drop(s);
-            let last = names.last().map_or(id as i64, |(ch, _, _)| *ch);
+            let last = names.last().map_or(id as i64, |row| row.0);
             let mut s = db.prepare("DELETE FROM channel WHERE id = ?1")?;
             s.bind_i64(1, last)?;
             s.run()?;
@@ -400,15 +449,57 @@ impl Store {
         })
     }
 
+    /// Deletes the clips of `channel` copied before `cutoff` (ms, UTC) that
+    /// aren't fixed (`max_age_days`). Returns the ids deleted.
+    pub fn trim_age(&self, channel: u32, cutoff: i64) -> Result<Vec<i64>> {
+        self.delete_where("channel_id = ?1 AND created_utc < ?2 AND fixed = 0", &[channel as i64, cutoff])
+    }
+
+    /// Deletes the clips of `channel` that aren't fixed (`keep_session`).
+    pub fn clear_unfixed(&self, channel: u32) -> Result<Vec<i64>> {
+        self.delete_where("channel_id = ?1 AND fixed = 0", &[channel as i64])
+    }
+
+    /// Deletes every clip of every channel, fixed ones too; the channels stay
+    /// (Delete all clips in the tray menu).
+    pub fn clear_all(&self) -> Result<Vec<i64>> {
+        self.delete_where("1", &[])
+    }
+
+    /// Deletes the copies from sensitive programs whose time is up at `now`,
+    /// unless they were fixed since. Returns the ids deleted.
+    pub fn delete_expired(&self, now: i64) -> Result<Vec<i64>> {
+        self.delete_where("expires_utc IS NOT NULL AND expires_utc <= ?1 AND fixed = 0", &[now])
+    }
+
+    /// Deletes the clips matching `filter` (with `params` as ?1, ?2, ...) in
+    /// one transaction; returns their ids.
+    fn delete_where(&self, filter: &str, params: &[i64]) -> Result<Vec<i64>> {
+        self.db.transaction(|db| {
+            let mut s = db.prepare(&format!("SELECT id FROM clip WHERE {filter}"))?;
+            for (i, &p) in params.iter().enumerate() {
+                s.bind_i64(i as i32 + 1, p)?;
+            }
+            let mut ids = Vec::new();
+            while s.step()? {
+                ids.push(s.col_i64(0));
+            }
+            drop(s);
+            delete_ids(db, &ids)?;
+            Ok(ids)
+        })
+    }
+
     /// Copies clip `id`, with its formats, picture, tags and fixed mark, to
     /// the front of channel `to` (fixed clips keep their places). Returns the
     /// new clip's id, or None if there is no such clip.
     pub fn copy_clip(&self, id: i64, to: u32) -> Result<Option<i64>> {
         self.db.transaction(|db| {
             let mut s = db.prepare(
-                "INSERT INTO clip(channel_id, ord, created_utc, kind, size, preview, text, fixed, tags, hash, source_exe) \
+                "INSERT INTO clip(channel_id, ord, created_utc, kind, size, preview, text, fixed, tags, hash, source_exe, \
+                 expires_utc) \
                  SELECT ?2, (SELECT COALESCE(MAX(ord), 0) + 1 FROM clip WHERE channel_id = ?2), \
-                 created_utc, kind, size, preview, text, fixed, tags, hash, source_exe FROM clip WHERE id = ?1",
+                 created_utc, kind, size, preview, text, fixed, tags, hash, source_exe, expires_utc FROM clip WHERE id = ?1",
             )?;
             s.bind_i64(1, id)?;
             s.bind_i64(2, to as i64)?;
@@ -494,8 +585,9 @@ impl Store {
 
     /// Adds a clip as the newest in `channel`, in one transaction. Fixed clips
     /// keep their positions (`model::insert_newest`); when there are any, the
-    /// channel's new order (newest first) comes back too.
-    pub fn add_clip(&self, channel: u32, clip: &NewClip) -> Result<(ClipMeta, Option<Vec<i64>>)> {
+    /// channel's new order (newest first) comes back too. `expires`: when a
+    /// copy from a sensitive program is deleted (ms, UTC).
+    pub fn add_clip(&self, channel: u32, clip: &NewClip, expires: Option<i64>) -> Result<(ClipMeta, Option<Vec<i64>>)> {
         let (id, order) = self.db.transaction(|db| {
             let mut s = db.prepare("SELECT COALESCE(MAX(ord), 0) + 1 FROM clip WHERE channel_id = ?1")?;
             s.bind_i64(1, channel as i64)?;
@@ -504,8 +596,8 @@ impl Store {
             drop(s);
 
             let mut s = db.prepare(
-                "INSERT INTO clip(channel_id, ord, created_utc, kind, size, preview, text, hash, source_exe) \
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO clip(channel_id, ord, created_utc, kind, size, preview, text, hash, source_exe, expires_utc) \
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             )?;
             s.bind_i64(1, channel as i64)?;
             s.bind_i64(2, ord)?;
@@ -516,6 +608,10 @@ impl Store {
             s.bind_opt_text(7, clip.text.as_deref())?;
             s.bind_blob(8, &clip.hash)?;
             s.bind_opt_text(9, clip.source_exe.as_deref())?;
+            match expires {
+                Some(t) => s.bind_i64(10, t)?,
+                None => s.bind_null(10)?,
+            }
             s.run()?;
             drop(s);
             let id = db.last_insert_rowid();
@@ -549,6 +645,7 @@ impl Store {
             tags: String::new(),
             hash: clip.hash,
             source_exe: clip.source_exe.clone(),
+            expires_utc: expires,
         };
         Ok((meta, order))
     }
@@ -716,29 +813,43 @@ fn meta_row(s: &sqlite::Stmt) -> ClipMeta {
         tags: s.col_text(7).unwrap_or_default(),
         hash,
         source_exe: s.col_text(9),
+        expires_utc: (!s.col_is_null(10)).then(|| s.col_i64(10)),
     }
 }
 
 /// Deletes clips with their formats and pictures (inside a transaction).
-/// Channel rows (id, name, max_clips) matching `filter`, by id.
-fn channel_rows(db: &Db, filter: &str) -> Result<Vec<(i64, String, Option<i64>)>> {
-    let mut s = db.prepare(&format!("SELECT id, name, max_clips FROM channel WHERE {filter} ORDER BY id"))?;
+/// A channel row: id, name, max_clips, max_age_days.
+type ChannelRow = (i64, String, Option<i64>, Option<i64>);
+
+/// Channel rows matching `filter`, by id.
+fn channel_rows(db: &Db, filter: &str) -> Result<Vec<ChannelRow>> {
+    let mut s =
+        db.prepare(&format!("SELECT id, name, max_clips, max_age_days FROM channel WHERE {filter} ORDER BY id"))?;
     let mut v = Vec::new();
+    let opt = |s: &sqlite::Stmt, i| (!s.col_is_null(i)).then(|| s.col_i64(i));
     while s.step()? {
-        v.push((s.col_i64(0), s.col_text(1).unwrap_or_default(), (!s.col_is_null(2)).then(|| s.col_i64(2))));
+        v.push((s.col_i64(0), s.col_text(1).unwrap_or_default(), opt(&s, 2), opt(&s, 3)));
     }
     Ok(v)
 }
 
-fn set_channel_row(db: &Db, id: i64, name: &str, max_clips: Option<i64>) -> Result<()> {
-    let mut s = db.prepare("UPDATE channel SET name = ?2, max_clips = ?3 WHERE id = ?1")?;
+/// Writes a channel row's name and limits to channel `id`.
+fn set_channel_row(db: &Db, id: i64, (_, name, max_clips, max_age): &ChannelRow) -> Result<()> {
+    let mut s = db.prepare("UPDATE channel SET name = ?2, max_clips = ?3, max_age_days = ?4 WHERE id = ?1")?;
     s.bind_i64(1, id)?;
     s.bind_text(2, name)?;
-    match max_clips {
-        Some(m) => s.bind_i64(3, m)?,
-        None => s.bind_null(3)?,
+    for (i, v) in [(3, max_clips), (4, max_age)] {
+        match v {
+            Some(m) => s.bind_i64(i, *m)?,
+            None => s.bind_null(i)?,
+        }
     }
     s.run()
+}
+
+/// A stored limit as a number (NULL, 0 or nonsense = none).
+fn clamp(v: Option<i64>) -> u32 {
+    v.unwrap_or(0).clamp(0, u32::MAX as i64) as u32
 }
 
 fn delete_ids(db: &Db, ids: &[i64]) -> Result<()> {
@@ -804,6 +915,12 @@ fn migrate(db: &Db) -> Result<()> {
             db.exec("PRAGMA user_version = 2")
         })?;
     }
+    if v < 3 {
+        db.transaction(|db| {
+            db.exec(SCHEMA_V3)?;
+            db.exec("PRAGMA user_version = 3")
+        })?;
+    }
     Ok(())
 }
 
@@ -843,13 +960,14 @@ mod tests {
             thumb: None,
             hash,
             source_exe: Some("notepad.exe".into()),
+            sensitive: false,
         }
     }
 
     impl Store {
         /// `add_clip` without the order.
         fn add(&self, channel: u32, c: &NewClip) -> Result<ClipMeta> {
-            self.add_clip(channel, c).map(|(m, _)| m)
+            self.add_clip(channel, c, None).map(|(m, _)| m)
         }
 
         fn ids(&self) -> Vec<i64> {
@@ -868,7 +986,7 @@ mod tests {
         // Fix b (second newest): a new clip goes first, b stays second.
         assert!(s.set_fixed(b, true).unwrap());
         assert!(!s.set_fixed(999, true).unwrap());
-        let (d, order) = s.add_clip(0, &clip("d", 4)).unwrap();
+        let (d, order) = s.add_clip(0, &clip("d", 4), None).unwrap();
         assert_eq!(order, Some(vec![d.id, b, c, a]));
         assert_eq!(s.ids(), [d.id, b, c, a]);
         assert!(s.list_channel(0).unwrap()[1].fixed);
@@ -880,7 +998,7 @@ mod tests {
         assert_eq!(s.move_to_front(0, 999).unwrap(), None);
         // Unfixed: the next clip simply goes first.
         s.set_fixed(b, false).unwrap();
-        let (e, order) = s.add_clip(0, &clip("e", 5)).unwrap();
+        let (e, order) = s.add_clip(0, &clip("e", 5), None).unwrap();
         assert_eq!(order, None);
         assert_eq!(s.ids(), [e.id, a, b, d.id, c]);
         // Tags.
@@ -1166,9 +1284,113 @@ mod tests {
                 .unwrap();
         }
         let s = Store::open(&t.db()).unwrap();
-        assert_eq!(s.db.query_i64("PRAGMA user_version").unwrap(), 2);
+        assert_eq!(s.db.query_i64("PRAGMA user_version").unwrap(), SCHEMA_VERSION);
         assert_eq!(s.list_channel(0).unwrap().len(), 1, "clips survive");
         assert_eq!(s.history_stats().unwrap(), (0, 0));
+    }
+
+    #[test]
+    fn version_2_database_gets_limits_and_expiry() {
+        let t = TempDir::new("migrate3");
+        {
+            let db = Db::open(&t.db(), Access::ReadWriteCreate).unwrap();
+            db.exec(SCHEMA_V1).unwrap();
+            db.exec(SCHEMA_V2).unwrap();
+            db.exec("PRAGMA user_version = 2").unwrap();
+            db.exec("INSERT INTO channel(id, name, position, max_clips) VALUES(1, 'work', 1, 7)").unwrap();
+            db.exec("INSERT INTO clip(channel_id, ord, created_utc, kind, size, preview, hash) VALUES(1, 1, 0, 0, 1, 'x', x'00')")
+                .unwrap();
+        }
+        let s = Store::open(&t.db()).unwrap();
+        assert_eq!(s.db.query_i64("PRAGMA user_version").unwrap(), 3);
+        let clips = s.list_channel(1).unwrap();
+        assert_eq!((clips.len(), clips[0].expires_utc), (1, None), "clips survive");
+        assert_eq!(s.channel_limits().unwrap()[1], Limits { max_clips: 7, max_age_days: 0 });
+    }
+
+    #[test]
+    fn secure_delete_and_checkpoint() {
+        let t = TempDir::new("secure");
+        let s = Store::open(&t.db()).unwrap();
+        assert!(s.secure_delete(), "SQLite {} refuses secure_delete", sqlite::version().unwrap());
+        s.add(0, &clip("marker-7f3a", 1)).unwrap();
+        // In the database file itself, not only in the log.
+        assert!(s.checkpoint().unwrap());
+        assert!(std::fs::read(t.db()).unwrap().windows(11).any(|w| w == b"marker-7f3a"));
+        s.clear_all().unwrap();
+        assert!(s.checkpoint().unwrap());
+        assert_eq!(std::fs::metadata(t.0.join("clipjump-rs.db-wal")).map(|m| m.len()).unwrap_or(0), 0);
+        let bytes = std::fs::read(t.db()).unwrap();
+        assert!(!bytes.windows(11).any(|w| w == b"marker-7f3a"), "deleted text is gone from the file");
+    }
+
+    #[test]
+    fn channel_limits_follow_their_channel() {
+        let t = TempDir::new("limits");
+        let s = Store::open(&t.db()).unwrap();
+        for i in 1..=3 {
+            s.add_channel(i, &i.to_string()).unwrap();
+        }
+        assert_eq!(s.channel_limits().unwrap(), vec![Limits::default(); 4]);
+        assert!(s.set_channel_limits(2, Limits { max_clips: 5, max_age_days: 9 }).unwrap());
+        assert!(!s.set_channel_limits(7, Limits { max_clips: 5, max_age_days: 9 }).unwrap());
+        s.swap_channels(1, 2).unwrap();
+        assert_eq!(s.channel_limits().unwrap()[1], Limits { max_clips: 5, max_age_days: 9 });
+        assert!(s.channel_limits().unwrap()[2].is_none());
+        s.delete_channel(2).unwrap();
+        s.delete_channel(1).unwrap();
+        assert_eq!(s.channel_limits().unwrap(), vec![Limits::default(); 2]);
+        // 0 means none and is stored as NULL.
+        s.set_channel_limits(1, Limits { max_clips: 3, max_age_days: 0 }).unwrap();
+        s.set_channel_limits(1, Limits::default()).unwrap();
+        assert_eq!(s.db.query_i64("SELECT count(*) FROM channel WHERE max_clips IS NULL").unwrap(), 2);
+    }
+
+    #[test]
+    fn age_limit_session_and_delete_all() {
+        let t = TempDir::new("age");
+        let s = Store::open(&t.db()).unwrap();
+        s.add_channel(1, "1").unwrap();
+        let ids: Vec<i64> = (0..4).map(|i| s.add(0, &clip(&format!("c{i}"), i * 10)).unwrap().id).collect();
+        let other = s.add(1, &clip("other", 0)).unwrap().id;
+        s.set_fixed(ids[0], true).unwrap();
+        // Older than 25: c0 (fixed, stays), c1, c2; channel 1 isn't touched.
+        let mut gone = s.trim_age(0, 25).unwrap();
+        gone.sort();
+        assert_eq!(gone, [ids[1], ids[2]]);
+        assert_eq!(s.list_channel(1).unwrap().len(), 1);
+        // keep_session = false: channel 0 keeps only its fixed clips.
+        assert_eq!(s.clear_unfixed(0).unwrap(), [ids[3]]);
+        assert_eq!(s.list_channel(0).unwrap().iter().map(|c| c.id).collect::<Vec<_>>(), [ids[0]]);
+        // Delete all clips: fixed ones too, every channel; the channels stay.
+        let mut all = s.clear_all().unwrap();
+        all.sort();
+        assert_eq!(all, [ids[0], other]);
+        assert_eq!(s.channels().unwrap().len(), 2);
+        assert_eq!(s.db.query_i64("SELECT count(*) FROM clip_format").unwrap(), 0);
+    }
+
+    #[test]
+    fn sensitive_clips_expire_unless_fixed() {
+        let t = TempDir::new("expire");
+        let s = Store::open(&t.db()).unwrap();
+        s.add_channel(1, "1").unwrap();
+        let (a, _) = s.add_clip(0, &clip("a", 1), Some(100)).unwrap();
+        let (b, _) = s.add_clip(0, &clip("b", 2), Some(200)).unwrap();
+        let c = s.add(0, &clip("c", 3)).unwrap();
+        assert_eq!(a.expires_utc, Some(100));
+        assert_eq!(s.list_channel(0).unwrap()[2].expires_utc, Some(100), "stored");
+        // A copy keeps the time; a move keeps it too.
+        let copy = s.copy_clip(a.id, 1).unwrap().unwrap();
+        assert_eq!(s.clip_meta(copy).unwrap().unwrap().expires_utc, Some(100));
+        s.set_fixed(b.id, true).unwrap();
+        assert_eq!(s.delete_expired(99).unwrap(), Vec::<i64>::new());
+        let mut gone = s.delete_expired(500).unwrap();
+        gone.sort();
+        assert_eq!(gone, [a.id, copy], "b is fixed, c never expires");
+        s.set_fixed(b.id, false).unwrap();
+        assert_eq!(s.delete_expired(500).unwrap(), [b.id]);
+        assert_eq!(s.list_channel(0).unwrap().iter().map(|m| m.id).collect::<Vec<_>>(), [c.id]);
     }
 
     fn history(text: &str, t: i64) -> NewHistory {
@@ -1253,7 +1475,7 @@ mod tests {
         assert_eq!(r.list_channel(0).unwrap().len(), 1);
         w.add(0, &clip("two", 2)).unwrap();
         assert_eq!(r.list_channel(0).unwrap().len(), 2);
-        assert!(r.add_clip(0, &clip("three", 3)).is_err());
+        assert!(r.add_clip(0, &clip("three", 3), None).is_err());
     }
 
     #[test]
@@ -1278,6 +1500,27 @@ mod tests {
         let t = TempDir::new("foreign");
         Db::open(&t.db(), Access::ReadWriteCreate).unwrap().exec("CREATE TABLE x(y)").unwrap();
         assert!(Store::open_read_only(&t.db()).is_err());
+    }
+
+    /// What `secure_delete` costs: 1,000 captures of 4 KB that each push the
+    /// oldest clip out. Run by hand with `--ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn secure_delete_cost() {
+        let text = "x".repeat(4000);
+        for on in [false, true, false, true] {
+            let t = TempDir::new("cost");
+            let s = Store::open(&t.db()).unwrap();
+            if !on {
+                s.db.exec("PRAGMA secure_delete = OFF").unwrap();
+            }
+            let start = std::time::Instant::now();
+            for i in 0..1000 {
+                s.add(0, &clip(&format!("{i}{text}"), i)).unwrap();
+                s.trim_channel(0, 100).unwrap();
+            }
+            eprintln!("secure_delete {}: {} ms", if on { "on " } else { "off" }, start.elapsed().as_millis());
+        }
     }
 
     /// The child half of `survives_crash_mid_transaction`: does nothing unless

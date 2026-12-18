@@ -32,7 +32,7 @@ impl App {
     /// Returns a note naming the first key that another program has.
     pub(super) fn register_hotkeys(&mut self, hwnd: HWND) -> Option<String> {
         let s = &self.settings;
-        let keys: [(i32, Option<Hotkey>, &str); 9] = [
+        let keys: [(i32, Option<Hotkey>, &str); 11] = [
             (HK_ACTION_MODE, s.action_mode_key, strings::HOTKEY_ACTION_MODE),
             (HK_PITSWAP, s.pitswap_key, strings::HOTKEY_PITSWAP),
             (HK_ONE_TIME_STOP, s.one_time_stop_key, strings::HOTKEY_ONE_TIME_STOP),
@@ -42,6 +42,8 @@ impl App {
             (HK_COPY_FILE_PATH, s.copy_file_path_key, strings::HOTKEY_COPY_FILE_PATH),
             (HK_COPY_FOLDER_PATH, s.copy_folder_path_key, strings::HOTKEY_COPY_FOLDER_PATH),
             (HK_COPY_FILE_DATA, s.copy_file_data_key, strings::HOTKEY_COPY_FILE_DATA),
+            (HK_DISABLE, s.disable_key, strings::HOTKEY_DISABLE),
+            (HK_INCOGNITO, s.incognito_key, strings::HOTKEY_INCOGNITO),
         ];
         let mut failed = Vec::new();
         for (id, key, what) in keys {
@@ -72,10 +74,14 @@ impl App {
         self.pm.set_preserve(s.preserve_position);
         self.pm.set_formats(s.default_format, s.cycle_formats.clone(), s.revert_format);
         let config = |s: &Settings| worker::Config {
-            max_clips: s.max_clips,
+            limits: model::Limits { max_clips: s.max_clips, max_age_days: s.max_age_days },
             store_duplicates: s.store_duplicates,
             ignore_apps: s.ignore_apps.clone(),
             ignore_classes: s.ignore_classes.clone(),
+            never_record: s.never_record.clone(),
+            skip_card_numbers: s.skip_card_numbers,
+            sensitive_apps: s.sensitive_apps.clone(),
+            sensitive_minutes: s.sensitive_minutes,
             keep_days: s.keep_days,
             store_images: s.store_images,
         };
@@ -97,17 +103,25 @@ impl App {
         }
         let s = &self.settings;
         dlog!(
-            "settings: trigger {}, max_clips {}, duplicates {}, toast {}, beep {}, ignore {} / {}, win shortcuts {}, \
-             preserve {}, anchor {}, delay {} ms, format {} (revert {}, Z: {}), hotkeys {}, history {} days (images {}, \
-             close after paste {}), run at login {}, editors {} / {}",
+            "settings: trigger {}, max_clips {}, max_age_days {}, keep_session {}, duplicates {}, toast {}, beep {}, \
+             ignore {} / {}, win shortcuts {}, never_record {} patterns, cards {}, sensitive {} ({} min), preserve {}, \
+             anchor {}, delay {} ms, format {} (revert {}, Z: {}), hotkeys {}, history {} days (images {}, close after \
+             paste {}), run at login {}, editors {} / {}",
             s.trigger,
             s.max_clips,
+            s.max_age_days,
+            s.keep_session,
             s.store_duplicates,
             s.copy_toast,
             s.copy_beep,
             s.ignore_apps.join(","),
             s.ignore_classes.join(","),
             s.win_shortcuts,
+            // The patterns themselves may say what they hide: not logged.
+            s.never_record.len(),
+            s.skip_card_numbers,
+            s.sensitive_apps.join(","),
+            s.sensitive_minutes,
             s.preserve_position,
             s.preview_anchor.name(),
             s.preview_delay_ms,

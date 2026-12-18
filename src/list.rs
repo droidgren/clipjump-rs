@@ -20,8 +20,9 @@ use windows::Win32::System::Console::{
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::core::w;
 
-use crate::model::{self, ClipMeta};
+use crate::model::{self, ClipMeta, Limits};
 use crate::paths::Paths;
+use crate::settings::{self, Settings};
 use crate::store::Store;
 use crate::strings;
 
@@ -42,9 +43,23 @@ pub fn run(paths: &Paths) -> i32 {
             return 1;
         }
     };
+    // Channel 0's limits are the settings; a database older than version 3
+    // (read only, so not migrated) has none for the others.
+    let mut limits = store.channel_limits().unwrap_or_default();
+    if limits.is_empty() {
+        limits.push(Limits::default());
+    }
+    let s = match settings::read_file(&paths.settings_file()) {
+        Ok(Some(text)) => settings::parse(&text, &Settings::default()).settings,
+        _ => Settings::default(),
+    };
+    limits[0] = Limits { max_clips: s.max_clips, max_age_days: s.max_age_days };
     let channels = store.channels().and_then(|chs| {
         chs.into_iter()
-            .map(|(id, name)| Ok((model::channel_name(id, &name), store.list_channel(id)?)))
+            .map(|(id, name)| {
+                let l = limits.get(id as usize).copied().unwrap_or_default();
+                Ok((model::channel_name(id, &name), store.list_channel(id)?, l))
+            })
             .collect::<Result<Vec<_>, _>>()
     });
     let channels = match channels {
@@ -65,15 +80,15 @@ pub fn run(paths: &Paths) -> i32 {
 fn write_list(
     out: &mut impl Write,
     db: &str,
-    channels: &[(String, Vec<ClipMeta>)],
+    channels: &[(String, Vec<ClipMeta>, Limits)],
     time: &dyn Fn(i64) -> String,
 ) -> std::io::Result<()> {
     writeln!(out, "{} {} - {db}", strings::APP_NAME, strings::VERSION)?;
-    for (n, (name, clips)) in channels.iter().enumerate() {
+    for (n, (name, clips, limits)) in channels.iter().enumerate() {
         if n > 0 {
             writeln!(out)?;
         }
-        write_channel(out, n, name, clips, time)?;
+        write_channel(out, n, name, clips, *limits, time)?;
     }
     Ok(())
 }
@@ -83,9 +98,10 @@ fn write_channel(
     id: usize,
     name: &str,
     clips: &[ClipMeta],
+    limits: Limits,
     time: &dyn Fn(i64) -> String,
 ) -> std::io::Result<()> {
-    writeln!(out, "{id} {{{name}}}: {}", strings::clip_count(clips.len()))?;
+    writeln!(out, "{id} {{{name}}}: {}{}", strings::clip_count(clips.len()), strings::limits_suffix(limits))?;
     if clips.is_empty() {
         return Ok(());
     }
@@ -94,7 +110,7 @@ fn write_channel(
     for (i, c) in clips.iter().enumerate() {
         writeln!(
             out,
-            "{:>5}  {:>6}  {:<19}  {:<5}  {:>9}  {}{}{}",
+            "{:>5}  {:>6}  {:<19}  {:<5}  {:>9}  {}{}{}{}",
             i + 1,
             c.id,
             time(c.created_utc),
@@ -102,6 +118,10 @@ fn write_channel(
             human_size(c.size),
             c.source_exe.as_deref().unwrap_or("-"),
             if c.fixed { "  [fixed]" } else { "" },
+            match c.expires_utc.filter(|_| !c.fixed) {
+                Some(t) => format!("  [sensitive: deleted {}]", time(t)),
+                None => String::new(),
+            },
             if c.tags.is_empty() { String::new() } else { format!("  tags: {}", c.tags) }
         )?;
     }
@@ -179,6 +199,7 @@ mod tests {
             tags: String::new(),
             hash: [0; 16],
             source_exe: src.map(Into::into),
+            expires_utc: None,
         }
     }
 
@@ -188,12 +209,15 @@ mod tests {
         fixed.fixed = true;
         fixed.tags = "a b".into();
         let clips = vec![meta(12, Kind::Text, 3000, Some("notepad.exe")), fixed];
-        let channels = [("Default".to_string(), clips), ("work".to_string(), vec![meta(3, Kind::Image, 9, None)])];
+        let channels = [
+            ("Default".to_string(), clips, Limits::default()),
+            ("work".to_string(), vec![meta(3, Kind::Image, 9, None)], Limits { max_clips: 5, max_age_days: 2 }),
+        ];
         let mut out = Vec::new();
         write_list(&mut out, r"C:\d\clipjump-rs.db", &channels, &|ms| format!("t{ms}")).unwrap();
         let s = String::from_utf8(out).unwrap();
-        assert!(s.contains("0 {Default}: 2 clips"), "{s}");
-        assert!(s.contains("\n1 {work}: 1 clip\n"), "{s}");
+        assert!(s.contains("0 {Default}: 2 clips\n"), "{s}");
+        assert!(s.contains("\n1 {work}: 1 clip, at most 5, 2 days\n"), "{s}");
         assert!(s.contains("    1       3  t3000"), "{s}");
         assert!(s.contains("    1      12  t12000"), "{s}");
         assert!(s.contains("2.9 KB  notepad.exe"), "{s}");
@@ -204,7 +228,7 @@ mod tests {
     #[test]
     fn empty_list() {
         let mut out = Vec::new();
-        write_list(&mut out, "x", &[("Default".into(), vec![])], &|_| String::new()).unwrap();
+        write_list(&mut out, "x", &[("Default".into(), vec![], Limits::default())], &|_| String::new()).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.ends_with("0 {Default}: 0 clips\n"), "{s}");
     }

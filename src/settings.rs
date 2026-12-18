@@ -48,6 +48,11 @@ pub struct Settings {
     // [capture]
     /// Most clips kept in channel 0; 0 = no limit.
     pub max_clips: u32,
+    /// Days a clip of channel 0 is kept (fixed clips always); 0 = no limit.
+    pub max_age_days: u32,
+    /// False: channel 0's clips that aren't fixed are deleted at startup (the
+    /// original's `Keep_Session`).
+    pub keep_session: bool,
     pub store_duplicates: bool,
     pub copy_toast: bool,
     pub copy_beep: bool,
@@ -59,6 +64,14 @@ pub struct Settings {
     /// Ctrl+C and Ctrl+X copy without recording; Win+C and Win+X copy and
     /// record (the original's `winClipjump`).
     pub win_shortcuts: bool,
+    /// Regexes: a text copy that matches one is never recorded.
+    pub never_record: Vec<String>,
+    /// A copy that is only a payment card number is never recorded.
+    pub skip_card_numbers: bool,
+    /// Exe file names whose copies are kept only `sensitive_minutes` and
+    /// never go into the history (password managers that don't mark them).
+    pub sensitive_apps: Vec<String>,
+    pub sensitive_minutes: u32,
     // [paste_mode]
     pub trigger: Trigger,
     pub preserve_position: bool,
@@ -92,6 +105,10 @@ pub struct Settings {
     pub copy_folder_path_key: Option<Hotkey>,
     /// Copy the contents of the file selected in File Explorer.
     pub copy_file_data_key: Option<Hotkey>,
+    /// Disable or enable Clipjump Rust.
+    pub disable_key: Option<Hotkey>,
+    /// Incognito on or off.
+    pub incognito_key: Option<Hotkey>,
     // [history]
     /// Days a history entry is kept; 0 = no history.
     pub keep_days: u32,
@@ -112,6 +129,8 @@ impl Default for Settings {
     fn default() -> Settings {
         Settings {
             max_clips: 0,
+            max_age_days: 0,
+            keep_session: true,
             store_duplicates: false,
             copy_toast: true,
             copy_beep: false,
@@ -120,6 +139,10 @@ impl Default for Settings {
             ignore_apps: vec!["Clipjump.exe".into(), "Clipjump_x64.exe".into()],
             ignore_classes: Vec::new(),
             win_shortcuts: false,
+            never_record: Vec::new(),
+            skip_card_numbers: false,
+            sensitive_apps: Vec::new(),
+            sensitive_minutes: 5,
             trigger: Trigger::DEFAULT,
             preserve_position: true,
             preview_delay_ms: 0,
@@ -140,6 +163,8 @@ impl Default for Settings {
             copy_file_path_key: None,
             copy_folder_path_key: None,
             copy_file_data_key: None,
+            disable_key: None,
+            incognito_key: None,
             // As in the original (Days_to_store, Store_Images, HisCloseOnInstaPaste).
             keep_days: 30,
             store_images: false,
@@ -166,6 +191,8 @@ impl Settings {
             copy_file_path_key: None,
             copy_folder_path_key: None,
             copy_file_data_key: None,
+            disable_key: None,
+            incognito_key: None,
             ..Settings::default()
         }
     }
@@ -175,6 +202,9 @@ pub const MAX_CLIPS_LIMIT: u32 = 1_000_000;
 pub const MAX_DELAY_MS: u32 = 5000;
 pub const MAX_COORD: i32 = 100_000;
 pub const MAX_KEEP_DAYS: u32 = 36_500;
+pub const MAX_SENSITIVE_MINUTES: u32 = 1440;
+/// The longest `never_record` pattern, in characters.
+pub const MAX_PATTERN_CHARS: usize = 1000;
 
 /// Written on the first run. Parses to `Settings::default()` (tested).
 pub const DEFAULT_FILE: &str = r#"# Clipjump Rust settings.
@@ -185,8 +215,15 @@ pub const DEFAULT_FILE: &str = r#"# Clipjump Rust settings.
 # and keeps the settings it had. Delete a line to get its default back.
 
 [capture]
-# The most clips to keep; the oldest are deleted first. 0 = no limit.
+# The most clips to keep in channel 0 (Default); the oldest are deleted
+# first. 0 = no limit. Fixed clips are never deleted, but they count. Other
+# channels have their own limits (Channel Organizer, Limits...).
 max_clips = 0
+# Days to keep a clip of channel 0; older ones are deleted. 0 = no limit.
+max_age_days = 0
+# Keep channel 0's clips when Clipjump Rust restarts. false = start with
+# only its fixed clips.
+keep_session = true
 # Record a copy that is identical to the newest clip.
 store_duplicates = false
 # Show "Transferred to Clipjump Rust" by the mouse after each copy.
@@ -204,6 +241,18 @@ ignore_classes = []
 # record, as the original's "Win-based shortcuts". Win+C and Win+X then no
 # longer reach Windows.
 win_shortcuts = false
+# Text copies that match one of these patterns (regular expressions, such
+# as "^sk-[A-Za-z0-9]{20,}") are never recorded, nor kept in the history.
+# Case matters unless a pattern starts with (?i).
+never_record = []
+# Never record a copy that is only a payment card number (13 to 19 digits
+# that pass the card checksum, perhaps in groups).
+skip_card_numbers = false
+# Copies made in these programs (by exe file name) are deleted after
+# sensitive_minutes and never kept in the history: for password managers
+# that don't ask clipboard tools to skip their copies.
+sensitive_apps = []
+sensitive_minutes = 5
 
 [paste_mode]
 # Hold Ctrl and tap this key to open paste mode: "Ctrl+" and a letter, a
@@ -256,6 +305,10 @@ copy_folder_path = ""
 # Copy the contents of the file selected in File Explorer: an image file as
 # an image, any other file as text.
 copy_file_data = ""
+# Disable Clipjump Rust, or enable it again (it works while disabled).
+disable = ""
+# Incognito: copies aren't kept in the history while it is on.
+incognito = ""
 
 [history]
 # Days to keep each copy in the history. 0 = no history: nothing is added,
@@ -327,6 +380,18 @@ const FIELDS: &[Field] = &[
     },
     Field {
         section: "capture",
+        key: "max_age_days",
+        read: |s, i| int(i, 0, MAX_KEEP_DAYS as i64).map(|v| s.max_age_days = v as u32),
+        write: |s| Value::from(s.max_age_days as i64),
+    },
+    Field {
+        section: "capture",
+        key: "keep_session",
+        read: |s, i| boolean(i).map(|v| s.keep_session = v),
+        write: |s| Value::from(s.keep_session),
+    },
+    Field {
+        section: "capture",
         key: "store_duplicates",
         read: |s, i| boolean(i).map(|v| s.store_duplicates = v),
         write: |s| Value::from(s.store_duplicates),
@@ -374,6 +439,47 @@ const FIELDS: &[Field] = &[
         key: "win_shortcuts",
         read: |s, i| boolean(i).map(|v| s.win_shortcuts = v),
         write: |s| Value::from(s.win_shortcuts),
+    },
+    Field {
+        section: "capture",
+        key: "never_record",
+        read: |s, i| {
+            let bad = || "must be a list of patterns in quotes, such as [\"^secret\"]".to_string();
+            let a = i.as_array().ok_or_else(bad)?;
+            let list: Vec<String> =
+                a.iter().map(|v| v.as_str().map(str::to_string).ok_or_else(bad)).collect::<Result<_, _>>()?;
+            for (n, p) in list.iter().enumerate() {
+                check_pattern(p).map_err(|e| format!("pattern {}: {e}", n + 1))?;
+            }
+            s.never_record = list;
+            Ok(())
+        },
+        write: |s| Value::Array(s.never_record.iter().map(String::as_str).collect::<Array>()),
+    },
+    Field {
+        section: "capture",
+        key: "skip_card_numbers",
+        read: |s, i| boolean(i).map(|v| s.skip_card_numbers = v),
+        write: |s| Value::from(s.skip_card_numbers),
+    },
+    Field {
+        section: "capture",
+        key: "sensitive_apps",
+        read: |s, i| {
+            let list = string_list(i)?;
+            for app in &list {
+                check_app_name(app)?;
+            }
+            s.sensitive_apps = list;
+            Ok(())
+        },
+        write: |s| Value::Array(s.sensitive_apps.iter().map(String::as_str).collect::<Array>()),
+    },
+    Field {
+        section: "capture",
+        key: "sensitive_minutes",
+        read: |s, i| int(i, 1, MAX_SENSITIVE_MINUTES as i64).map(|v| s.sensitive_minutes = v as u32),
+        write: |s| Value::from(s.sensitive_minutes as i64),
     },
     Field {
         section: "paste_mode",
@@ -504,6 +610,18 @@ const FIELDS: &[Field] = &[
         write: |s| Value::from(hotkey::hotkey_text(s.copy_file_data_key)),
     },
     Field {
+        section: "hotkeys",
+        key: "disable",
+        read: |s, i| check_hotkey(string(i)?).map(|v| s.disable_key = v),
+        write: |s| Value::from(hotkey::hotkey_text(s.disable_key)),
+    },
+    Field {
+        section: "hotkeys",
+        key: "incognito",
+        read: |s, i| check_hotkey(string(i)?).map(|v| s.incognito_key = v),
+        write: |s| Value::from(hotkey::hotkey_text(s.incognito_key)),
+    },
+    Field {
         section: "history",
         key: "keep_days",
         read: |s, i| int(i, 0, MAX_KEEP_DAYS as i64).map(|v| s.keep_days = v as u32),
@@ -590,6 +708,20 @@ pub fn check_class_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A `never_record` pattern: a regular expression `regex-lite` accepts.
+pub fn check_pattern(p: &str) -> Result<(), String> {
+    if p.is_empty() {
+        return Err("is empty, which would match every copy".into());
+    }
+    if p.chars().count() > MAX_PATTERN_CHARS {
+        return Err(format!("is longer than {MAX_PATTERN_CHARS} characters"));
+    }
+    regex_lite::Regex::new(p).map(drop).map_err(|e| {
+        let e = e.to_string();
+        format!("is not a valid regular expression ({})", e.lines().last().unwrap_or("").trim())
+    })
+}
+
 /// An editor: a program name or path, without quotes.
 pub fn check_program(name: &str) -> Result<String, String> {
     let n = name.trim();
@@ -620,7 +752,7 @@ pub fn check_hotkey(s: &str) -> Result<Option<Hotkey>, String> {
 }
 
 /// The `[hotkeys]` keys with their values, in file order.
-pub fn hotkeys(s: &Settings) -> [(&'static str, Option<Hotkey>); 9] {
+pub fn hotkeys(s: &Settings) -> [(&'static str, Option<Hotkey>); 11] {
     [
         ("action_mode", s.action_mode_key),
         ("pitswap", s.pitswap_key),
@@ -631,6 +763,8 @@ pub fn hotkeys(s: &Settings) -> [(&'static str, Option<Hotkey>); 9] {
         ("copy_file_path", s.copy_file_path_key),
         ("copy_folder_path", s.copy_folder_path_key),
         ("copy_file_data", s.copy_file_data_key),
+        ("disable", s.disable_key),
+        ("incognito", s.incognito_key),
     ]
 }
 
@@ -663,6 +797,8 @@ fn clear_hotkey(s: &mut Settings, name: &str, base: &Settings) {
         "copy_file_path" => s.copy_file_path_key = base.copy_file_path_key,
         "copy_folder_path" => s.copy_folder_path_key = base.copy_folder_path_key,
         "copy_file_data" => s.copy_file_data_key = base.copy_file_data_key,
+        "disable" => s.disable_key = base.disable_key,
+        "incognito" => s.incognito_key = base.incognito_key,
         _ => s.one_time_stop_key = base.one_time_stop_key,
     }
 }
@@ -849,12 +985,18 @@ mod tests {
         let text = r#"
 [capture]
 max_clips = 50
+max_age_days = 14
+keep_session = false
 store_duplicates = true
 copy_toast = false
 copy_beep = true
 ignore_apps = ["KeePass.exe", " a.EXE "]
 ignore_classes = ["Notepad", "Chrome_WidgetWin_1"]
 win_shortcuts = true
+never_record = ["^secret", "(?i)password:"]
+skip_card_numbers = true
+sensitive_apps = ["KeePassXC.exe"]
+sensitive_minutes = 2
 [paste_mode]
 trigger = "ctrl+b"
 preserve_position = false
@@ -875,6 +1017,8 @@ hold_clip = "Ctrl+Alt+B"
 copy_file_path = "Ctrl+Shift+C"
 copy_folder_path = "Ctrl+Shift+X"
 copy_file_data = "Ctrl+Shift+F"
+disable = "Ctrl+Alt+D"
+incognito = "Ctrl+Alt+I"
 [history]
 keep_days = 7
 store_images = true
@@ -892,12 +1036,18 @@ run_at_login = true
             s,
             Settings {
                 max_clips: 50,
+                max_age_days: 14,
+                keep_session: false,
                 store_duplicates: true,
                 copy_toast: false,
                 copy_beep: true,
                 ignore_apps: vec!["KeePass.exe".into(), "a.EXE".into()],
                 ignore_classes: vec!["Notepad".into(), "Chrome_WidgetWin_1".into()],
                 win_shortcuts: true,
+                never_record: vec!["^secret".into(), "(?i)password:".into()],
+                skip_card_numbers: true,
+                sensitive_apps: vec!["KeePassXC.exe".into()],
+                sensitive_minutes: 2,
                 trigger: Trigger { vk: 0x42 },
                 preserve_position: false,
                 preview_delay_ms: 250,
@@ -916,6 +1066,8 @@ run_at_login = true
                 copy_file_path_key: Some(Hotkey { mods: hotkey::MOD_CONTROL | hotkey::MOD_SHIFT, vk: 0x43 }),
                 copy_folder_path_key: Some(Hotkey { mods: hotkey::MOD_CONTROL | hotkey::MOD_SHIFT, vk: 0x58 }),
                 copy_file_data_key: Some(Hotkey { mods: hotkey::MOD_CONTROL | hotkey::MOD_SHIFT, vk: 0x46 }),
+                disable_key: Some(Hotkey { mods: hotkey::MOD_CONTROL | hotkey::MOD_ALT, vk: 0x44 }),
+                incognito_key: Some(Hotkey { mods: hotkey::MOD_CONTROL | hotkey::MOD_ALT, vk: 0x49 }),
                 keep_days: 7,
                 store_images: true,
                 close_after_paste: false,
@@ -969,6 +1121,15 @@ run_at_login = true
         assert!(err("[edit]\ntext_editor = \"\"").contains("program name"));
         assert!(err("[edit]\nimage_editor = \"\\\"a b\\\" c\"").contains("without quotes"));
         assert!(err("[history]\nkeep_days = -1").contains("0 to 36500"));
+        assert!(err("[capture]\nmax_age_days = 36501").contains("0 to 36500"));
+        assert!(err("[capture]\nsensitive_minutes = 0").contains("1 to 1440"));
+        assert!(err("[capture]\nsensitive_apps = [\"KeePass\"]").contains("exe file names"));
+        assert!(err("[capture]\nnever_record = \"x\"").contains("list of patterns"));
+        assert!(
+            err("[capture]\nnever_record = [\"ok\", \"(\"]").contains("pattern 2: is not a valid regular expression")
+        );
+        assert!(err("[capture]\nnever_record = [\"\"]").contains("pattern 1: is empty"));
+        assert!(err("[capture]\nkeep_session = 0").contains("true or false"));
         assert!(err("[history]\nstore_images = \"yes\"").contains("true or false"));
         assert!(err("[paste_mode]\npreview_delay_ms = 6000").contains("0 to 5000"));
         assert!(err("[paste_mode]\ndefault_format = \"bold\"").contains("unknown format \"bold\""));

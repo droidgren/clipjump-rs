@@ -82,6 +82,8 @@ pub struct ClipMeta {
     pub hash: Hash,
     /// File name of the process that owned the clipboard, if known.
     pub source_exe: Option<String>,
+    /// When a copy from a sensitive program is deleted (ms, UTC); None = kept.
+    pub expires_utc: Option<i64>,
 }
 
 /// A clip read from the clipboard, ready to be stored.
@@ -101,6 +103,9 @@ pub struct NewClip {
     pub thumb: Option<Vec<u8>>,
     pub hash: Hash,
     pub source_exe: Option<String>,
+    /// Copied in a program on the `sensitive_apps` list: kept only for
+    /// `sensitive_minutes`, and never added to the history.
+    pub sensitive: bool,
 }
 
 /// What the history keeps of a recorded clip (PLAN.md §1.6): plain text, a
@@ -138,6 +143,21 @@ pub struct HistoryRow {
     pub source_exe: Option<String>,
 }
 
+/// How many clips a channel keeps, and for how long (0 = no limit). Channel
+/// 0's are the `max_clips` and `max_age_days` settings; the other channels'
+/// are in the database. Fixed clips are never deleted by them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Limits {
+    pub max_clips: u32,
+    pub max_age_days: u32,
+}
+
+impl Limits {
+    pub fn is_none(&self) -> bool {
+        self.max_clips == 0 && self.max_age_days == 0
+    }
+}
+
 /// Milliseconds in a day, for `keep_days`.
 pub const DAY_MS: i64 = 86_400_000;
 
@@ -146,6 +166,28 @@ pub const DAY_MS: i64 = 86_400_000;
 /// history: everything goes.
 pub fn history_cutoff(now: i64, keep_days: u32) -> i64 {
     if keep_days == 0 { i64::MAX } else { now.saturating_sub(keep_days as i64 * DAY_MS) }
+}
+
+/// The oldest time a clip may have in a channel that keeps clips
+/// `max_age_days` (ms, UTC); None for no age limit.
+pub fn age_cutoff(now: i64, max_age_days: u32) -> Option<i64> {
+    (max_age_days > 0).then(|| now.saturating_sub(max_age_days as i64 * DAY_MS))
+}
+
+/// How many of a channel's clips (newest first) `limits` would delete at
+/// `now`: those past `max_clips` and those older than `max_age_days`, fixed
+/// clips never. The store's trims delete the same ones.
+pub fn over_limits(clips: &[ClipMeta], limits: Limits, now: i64) -> usize {
+    let cutoff = age_cutoff(now, limits.max_age_days);
+    clips
+        .iter()
+        .enumerate()
+        .filter(|&(i, c)| {
+            !c.fixed
+                && ((limits.max_clips > 0 && i >= limits.max_clips as usize)
+                    || cutoff.is_some_and(|t| c.created_utc < t))
+        })
+        .count()
 }
 
 // Fixed clips (PLAN.md §1.2): a fixed clip keeps its position counted from
@@ -304,6 +346,10 @@ mod tests {
         assert_eq!(history_cutoff(10 * DAY_MS, 3), 7 * DAY_MS);
         assert_eq!(history_cutoff(DAY_MS, 30), -29 * DAY_MS);
         assert_eq!(history_cutoff(5, 0), i64::MAX);
+        assert_eq!(age_cutoff(10 * DAY_MS, 3), Some(7 * DAY_MS));
+        assert_eq!(age_cutoff(10 * DAY_MS, 0), None);
+        assert!(Limits::default().is_none());
+        assert!(!Limits { max_clips: 0, max_age_days: 1 }.is_none());
         let h = NewHistory {
             created_utc: 0,
             kind: Kind::Files,
@@ -328,9 +374,23 @@ mod tests {
             tags: String::new(),
             hash: [0; 16],
             source_exe: None,
+            expires_utc: None,
         };
         let mut clips: Vec<ClipMeta> = [1, 2, 3, 4, 5].into_iter().map(meta).collect();
         sort_by_ids(&mut clips, &[3, 1, 9, 2]);
         assert_eq!(clips.iter().map(|c| c.id).collect::<Vec<_>>(), [3, 1, 2, 4, 5]);
+
+        // Limits: newest first, created at id days; clip 4 (index 3) fixed.
+        let mut clips: Vec<ClipMeta> =
+            [5, 4, 3, 2, 1].into_iter().map(|id| ClipMeta { created_utc: id * DAY_MS, ..meta(id) }).collect();
+        clips[1].fixed = true;
+        let l = |max_clips, max_age_days| Limits { max_clips, max_age_days };
+        assert_eq!(over_limits(&clips, l(0, 0), 10 * DAY_MS), 0);
+        assert_eq!(over_limits(&clips, l(2, 0), 10 * DAY_MS), 3);
+        assert_eq!(over_limits(&clips, l(5, 0), 10 * DAY_MS), 0);
+        // Older than day 3.5: clips 3, 2, 1; 4 would be too, but it's fixed.
+        assert_eq!(over_limits(&clips, l(0, 6), 10 * DAY_MS - DAY_MS / 2), 3);
+        // Both: the union.
+        assert_eq!(over_limits(&clips, l(3, 9), 12 * DAY_MS), 2);
     }
 }

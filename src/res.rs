@@ -45,6 +45,13 @@ pub const IDC_ORGANIZER_KEY: i32 = 1033;
 /// The formats Z steps through: a summary, and the button that changes them.
 pub const IDC_CYCLE_SUMMARY: i32 = 1034;
 pub const IDC_CYCLE_FORMATS: i32 = 1035;
+/// Channel 0's age limit (`max_age_days`).
+pub const IDC_MAX_AGE: i32 = 1036;
+pub const IDC_DISABLE_KEY: i32 = 1037;
+pub const IDC_INCOGNITO_KEY: i32 = 1038;
+/// Opens the Privacy dialog; and its summary.
+pub const IDC_PRIVACY: i32 = 1039;
+pub const IDC_PRIVACY_SUMMARY: i32 = 1040;
 
 /// The one-line input dialog (Tags, Rename channel).
 pub const IDD_TAGS: u16 = 102;
@@ -127,3 +134,18 @@ pub fn int_resource(id: u16) -> PCWSTR {
 pub fn load_app_icon(hinst: HINSTANCE, large: bool) -> windows::core::Result<HICON> {
     unsafe { LoadIconMetric(Some(hinst), int_resource(IDI_APP), if large { LIM_LARGE } else { LIM_SMALL }) }
 }
+
+/// A channel's limits (the Organizer).
+pub const IDD_LIMITS: u16 = 110;
+pub const IDC_LIM_PROMPT: i32 = 1901;
+pub const IDC_LIM_CLIPS: i32 = 1902;
+pub const IDC_LIM_DAYS: i32 = 1903;
+pub const IDC_LIM_NOTE: i32 = 1904;
+
+/// The Privacy dialog (from Settings).
+pub const IDD_PRIVACY: u16 = 111;
+pub const IDC_PRV_KEEP_SESSION: i32 = 2001;
+pub const IDC_PRV_PATTERNS: i32 = 2002;
+pub const IDC_PRV_CARDS: i32 = 2003;
+pub const IDC_PRV_SENSITIVE: i32 = 2004;
+pub const IDC_PRV_MINUTES: i32 = 2005;

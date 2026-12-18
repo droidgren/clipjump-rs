@@ -135,8 +135,8 @@ pub fn read(ctx: &Ctx, now_utc_ms: i64) -> Result<(Read, u32), String> {
             }
         }
     }
-    // Only needed for the ignore list.
-    if !ctx.ignore_exes.is_empty() || !ctx.ignore_classes.is_empty() {
+    // Only needed for the ignore list and the sensitive programs.
+    if !ctx.ignore_exes.is_empty() || !ctx.ignore_classes.is_empty() || !ctx.sensitive_exes.is_empty() {
         let (exe, class) = crate::foreground::window_program(unsafe { GetForegroundWindow() });
         h.window_exe = exe;
         h.window_class = class;
@@ -171,6 +171,7 @@ pub fn read(ctx: &Ctx, now_utc_ms: i64) -> Result<(Read, u32), String> {
         Ok(w) => w,
         Err(skip) => return Ok((Read::Skipped(skip), seq)),
     };
+    h.sensitive = capture::is_sensitive(&h, ctx);
     let skipped = |s| Ok((Read::Skipped(s), seq));
 
     let body = if wanted.files {
@@ -405,7 +406,14 @@ mod tests {
     use crate::capture::tests::default_ignore;
 
     fn ctx() -> Ctx<'static> {
-        Ctx { own_seq: own_seq(), our_pid: 1, last_seq: 0, ignore_exes: default_ignore(), ignore_classes: &[] }
+        Ctx {
+            own_seq: own_seq(),
+            our_pid: 1,
+            last_seq: 0,
+            ignore_exes: default_ignore(),
+            ignore_classes: &[],
+            sensitive_exes: &[],
+        }
     }
 
     /// Saves the clipboard text and puts it back afterwards.

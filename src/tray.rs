@@ -44,10 +44,12 @@ pub enum Command {
     ToggleIncognito = 11,
     Organizer = 12,
     CheckUpdates = 13,
+    ClearHistory = 14,
+    DeleteAllClips = 15,
 }
 
 impl Command {
-    const ALL: [Command; 11] = [
+    const ALL: [Command; 13] = [
         Command::About,
         Command::Exit,
         Command::Settings,
@@ -59,6 +61,8 @@ impl Command {
         Command::ToggleIncognito,
         Command::Organizer,
         Command::CheckUpdates,
+        Command::ClearHistory,
+        Command::DeleteAllClips,
     ];
 
     pub fn from_id(id: u32) -> Option<Command> {
@@ -66,12 +70,17 @@ impl Command {
     }
 }
 
-/// What the menu shows checked.
-#[derive(Debug, Clone, Copy)]
+/// What the menu shows checked, and the hotkeys that do what its items do.
+#[derive(Debug, Clone, Default)]
 pub struct MenuState {
     pub enabled: bool,
     pub run_at_login: bool,
     pub incognito: bool,
+    pub action_mode_key: Option<String>,
+    pub history_key: Option<String>,
+    pub organizer_key: Option<String>,
+    pub incognito_key: Option<String>,
+    pub disable_key: Option<String>,
 }
 
 pub struct Tray {
@@ -198,29 +207,41 @@ impl Tray {
     /// command. Runs a modal loop: don't hold app state borrowed across it.
     pub fn show_menu(hwnd: HWND, pt: POINT, state: MenuState) -> Option<Command> {
         let check = |on: bool| if on { MF_CHECKED } else { MENU_ITEM_FLAGS(0) };
-        let items: [Option<(Command, &str, MENU_ITEM_FLAGS)>; 15] = [
-            Some((Command::ActionMode, strings::MENU_ACTION_MODE, MENU_ITEM_FLAGS(0))),
-            Some((Command::History, strings::MENU_HISTORY, MENU_ITEM_FLAGS(0))),
-            Some((Command::Organizer, strings::MENU_ORGANIZER, MENU_ITEM_FLAGS(0))),
+        let with_key = |item: &str, key: &Option<String>| strings::menu_with_key(item, key.as_deref());
+        let items: [Option<(Command, String, MENU_ITEM_FLAGS)>; 18] = [
+            Some((
+                Command::ActionMode,
+                with_key(strings::MENU_ACTION_MODE, &state.action_mode_key),
+                MENU_ITEM_FLAGS(0),
+            )),
+            Some((Command::History, with_key(strings::MENU_HISTORY, &state.history_key), MENU_ITEM_FLAGS(0))),
+            Some((Command::Organizer, with_key(strings::MENU_ORGANIZER, &state.organizer_key), MENU_ITEM_FLAGS(0))),
             None,
-            Some((Command::Settings, strings::MENU_SETTINGS, MENU_ITEM_FLAGS(0))),
-            Some((Command::OpenDataFolder, strings::MENU_OPEN_DATA_FOLDER, MENU_ITEM_FLAGS(0))),
+            Some((Command::Settings, strings::MENU_SETTINGS.into(), MENU_ITEM_FLAGS(0))),
+            Some((Command::OpenDataFolder, strings::MENU_OPEN_DATA_FOLDER.into(), MENU_ITEM_FLAGS(0))),
             None,
-            Some((Command::RunAtStartup, strings::MENU_RUN_AT_STARTUP, check(state.run_at_login))),
-            Some((Command::ToggleIncognito, strings::MENU_INCOGNITO, check(state.incognito))),
-            Some((Command::ToggleEnabled, strings::MENU_DISABLE, check(!state.enabled))),
+            Some((Command::RunAtStartup, strings::MENU_RUN_AT_STARTUP.into(), check(state.run_at_login))),
+            Some((
+                Command::ToggleIncognito,
+                with_key(strings::MENU_INCOGNITO, &state.incognito_key),
+                check(state.incognito),
+            )),
+            Some((Command::ToggleEnabled, with_key(strings::MENU_DISABLE, &state.disable_key), check(!state.enabled))),
             None,
-            Some((Command::CheckUpdates, strings::MENU_CHECK_UPDATES, MENU_ITEM_FLAGS(0))),
-            Some((Command::About, strings::MENU_ABOUT, MENU_ITEM_FLAGS(0))),
+            Some((Command::ClearHistory, strings::MENU_CLEAR_HISTORY.into(), MENU_ITEM_FLAGS(0))),
+            Some((Command::DeleteAllClips, strings::MENU_DELETE_ALL_CLIPS.into(), MENU_ITEM_FLAGS(0))),
             None,
-            Some((Command::Exit, strings::MENU_EXIT, MENU_ITEM_FLAGS(0))),
+            Some((Command::CheckUpdates, strings::MENU_CHECK_UPDATES.into(), MENU_ITEM_FLAGS(0))),
+            Some((Command::About, strings::MENU_ABOUT.into(), MENU_ITEM_FLAGS(0))),
+            None,
+            Some((Command::Exit, strings::MENU_EXIT.into(), MENU_ITEM_FLAGS(0))),
         ];
         unsafe {
             let menu = CreatePopupMenu().ok()?;
             for item in items {
                 match item {
                     Some((cmd, text, flags)) => {
-                        let text = to_wide(text);
+                        let text = to_wide(&text);
                         let _ = AppendMenuW(menu, MF_STRING | flags, cmd as usize, PCWSTR(text.as_ptr()));
                     }
                     None => {

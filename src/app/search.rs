@@ -122,7 +122,7 @@ impl App {
             None => (strings::SEARCH_CUE.to_string(), popup::ACCENT, None, strings::SEARCH_START.to_string(), None),
             Some((ch, i, n, id, kind, preview, fixed, tags)) => {
                 let format = format_name.filter(|_| kind == Kind::Text);
-                let details = match (counter, strings::pm_details(fixed, &tags, format)) {
+                let details = match (counter, strings::pm_details(fixed, &tags, format, None)) {
                     (Some(c), Some(d)) => Some(format!("{c} \u{00B7} {d}")),
                     (c, d) => c.or(d),
                 };

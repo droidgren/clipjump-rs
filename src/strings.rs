@@ -118,9 +118,13 @@ pub fn paste_failed_toast(err: &str) -> String {
 }
 
 /// The line under the paste-mode header, if any: "Fixed · Tags: a b ·
-/// Format: Sentence case".
-pub fn pm_details(fixed: bool, tags: &str, format: Option<&str>) -> Option<String> {
+/// Format: Sentence case", or "Deleted in 4 min" first for a copy from a
+/// sensitive program.
+pub fn pm_details(fixed: bool, tags: &str, format: Option<&str>, expires_min: Option<i64>) -> Option<String> {
     let mut parts = Vec::new();
+    if let Some(m) = expires_min {
+        parts.push(format!("Deleted in {} min", m.max(1)));
+    }
     if fixed {
         parts.push("Fixed".to_string());
     }
@@ -318,12 +322,13 @@ pub const TAGS_TITLE: &str = "Tags - Clipjump Rust";
 
 pub const ACTION_TITLE: &str = "Action Mode";
 /// The keys, one per line: a tab between key and action.
-pub fn action_menu(enabled: bool, once: bool) -> String {
+pub fn action_menu(enabled: bool, once: bool, incognito: bool) -> String {
     format!(
         "0\u{2013}9\tSwitch to that channel; one past the last makes a new one\n\
          P\tPitSwap: to the pit channel and back\n\
          T\tOne-time stop{}\n\
          D\t{} Clipjump Rust\n\
+         I\tIncognito {}\n\
          R\tRename this channel\n\
          E\tSettings\n\
          H\tHistory\n\
@@ -336,7 +341,8 @@ pub fn action_menu(enabled: bool, once: bool) -> String {
          F2\tPaste-mode keys\n\
          Esc\tClose",
         if once { " (on: T cancels it)" } else { ": don't record the next copy" },
-        if enabled { "Disable" } else { "Enable" }
+        if enabled { "Disable" } else { "Enable" },
+        if incognito { "off (it is on)" } else { "on: copies stay out of the history" }
     )
 }
 /// The channel line: "Channels: 0 Default · [1 pit] · 2 _secret", the active one in brackets.
@@ -363,6 +369,16 @@ pub const HOTKEY_HOLD_CLIP: &str = "hold";
 pub const HOTKEY_COPY_FILE_PATH: &str = "copy file paths";
 pub const HOTKEY_COPY_FOLDER_PATH: &str = "copy folder path";
 pub const HOTKEY_COPY_FILE_DATA: &str = "copy file contents";
+pub const HOTKEY_DISABLE: &str = "disable";
+pub const HOTKEY_INCOGNITO: &str = "incognito";
+
+/// A tray menu item with the hotkey that does the same: "&Disable\tCtrl+Alt+D".
+pub fn menu_with_key(item: &str, key: Option<&str>) -> String {
+    match key {
+        Some(k) => format!("{item}\t{k}"),
+        None => item.to_string(),
+    }
+}
 
 pub const MENU_ACTION_MODE: &str = "Action &Mode";
 pub const MENU_ABOUT: &str = "&About Clipjump Rust";
@@ -374,6 +390,42 @@ pub const MENU_DISABLE: &str = "&Disable";
 pub const MENU_HISTORY: &str = "&History...";
 pub const MENU_INCOGNITO: &str = "&Incognito";
 pub const MENU_ORGANIZER: &str = "Channel &Organizer...";
+pub const MENU_CLEAR_HISTORY: &str = "&Clear history...";
+pub const MENU_DELETE_ALL_CLIPS: &str = "Delete a&ll clips...";
+
+// Clear history and Delete all clips (tray menu).
+
+pub const CLEAR_TITLE: &str = "Clipjump Rust";
+pub fn confirm_clear_history(n: u64) -> String {
+    format!("Delete all {} from the history?\n\nThis can't be undone.", entry_count(n as usize))
+}
+pub const TOAST_HISTORY_EMPTY: &str = "The history is empty.";
+pub const TOAST_HISTORY_CLEARED: &str = "The history is cleared.";
+/// `fixed` of the `clips` are fixed.
+pub fn confirm_delete_all(clips: usize, channels: usize, fixed: usize) -> String {
+    let fixed = match fixed {
+        0 => String::new(),
+        1 => ", the fixed one too".to_string(),
+        _ => ", fixed ones too".to_string(),
+    };
+    let where_ = if channels == 1 { "the channel".to_string() } else { format!("all {channels} channels") };
+    format!("Delete all {} in {where_}{fixed}?\n\nThe channels stay. This can't be undone.", clip_count(clips))
+}
+pub const TOAST_NO_CLIPS: &str = "There are no clips to delete.";
+pub fn all_clips_deleted_toast(n: usize) -> String {
+    format!("All {} deleted", clip_count(n))
+}
+
+/// A copy that `never_record` or the card-number check keeps out (only said
+/// when it was asked for: Insert on a held copy).
+pub fn not_recorded_toast(why: crate::capture::NeverRecord) -> String {
+    match why {
+        crate::capture::NeverRecord::Pattern(n) => {
+            format!("Not recorded: it matches pattern {n} of the copies never to record.")
+        }
+        crate::capture::NeverRecord::CardNumber => "Not recorded: it is a payment card number.".into(),
+    }
+}
 
 /// The tray tooltip while disabled.
 pub fn tray_tip_disabled(channel: &str, n: usize) -> String {
@@ -570,17 +622,39 @@ pub const ORG_NEW_TITLE: &str = "New channel - Clipjump Rust";
 pub fn org_new_prompt(id: u32) -> String {
     format!("Channel {id}: name (start it with _ to protect it):")
 }
-/// A channel in the list: "1 - pit (3 clips)", "active" on the active one.
-pub fn org_channel_label(id: u32, name: &str, n: usize, active: bool) -> String {
-    format!("{id} - {name} ({}){}", clip_count(n), if active { ", active" } else { "" })
+/// A channel in the list: "1 - pit (3 clips)", "active" on the active one,
+/// and its limits if it has any: "(3 clips, at most 10, 7 days)".
+pub fn org_channel_label(id: u32, name: &str, n: usize, active: bool, limits: crate::model::Limits) -> String {
+    format!("{id} - {name} ({}{}){}", clip_count(n), limits_suffix(limits), if active { ", active" } else { "" })
+}
+/// ", at most 10, 1 day" for a channel's limits; "" for none.
+pub fn limits_suffix(limits: crate::model::Limits) -> String {
+    let mut l = String::new();
+    if limits.max_clips > 0 {
+        l.push_str(&format!(", at most {}", limits.max_clips));
+    }
+    if limits.max_age_days > 0 {
+        l.push_str(&format!(", {}", day_count(limits.max_age_days)));
+    }
+    l
+}
+fn day_count(n: u32) -> String {
+    if n == 1 { "1 day".into() } else { format!("{n} days") }
 }
 /// The label over the clips; `&` is its access key.
 pub fn org_clips_label(id: u32, name: &str, n: usize) -> String {
     format!("&Clips of channel {id} {{{}}}: {}", name.replace('&', "&&"), clip_count(n))
 }
-/// The position column: "3", or "3, fixed".
-pub fn org_position(k: usize, fixed: bool) -> String {
-    if fixed { format!("{k}, fixed") } else { k.to_string() }
+/// The position column: "3", "3, fixed", or "3, sensitive" for a copy from
+/// a sensitive program that will be deleted.
+pub fn org_position(k: usize, fixed: bool, expires: bool) -> String {
+    if fixed {
+        format!("{k}, fixed")
+    } else if expires {
+        format!("{k}, sensitive")
+    } else {
+        k.to_string()
+    }
 }
 pub fn org_delete_channel_prompt(id: u32, name: &str, n: usize) -> String {
     format!(
@@ -597,6 +671,19 @@ pub const ORG_MENU_NEW: &str = "&New channel...\tCtrl+Shift+N";
 pub const ORG_MENU_EDIT: &str = "&Edit\tCtrl+H";
 pub const ORG_MENU_MOVE: &str = "&Move to a channel...\tAlt+X";
 pub const ORG_MENU_COPY: &str = "&Copy to a channel...\tAlt+C";
+pub const ORG_MENU_LIMITS: &str = "&Limits...\tAlt+Enter";
+
+// Channel limits (the Organizer's Limits...).
+
+pub const LIMITS_TITLE: &str = "Limits - Clipjump Rust";
+pub fn limits_prompt(id: u32, name: &str) -> String {
+    format!("Channel {id} {{{name}}}")
+}
+pub const LIMITS_CHANNEL0: &str =
+    "Fixed clips are never deleted, but count toward the number. Channel 0's limits are in the Settings too.";
+pub const LIMITS_OTHER: &str = "Fixed clips are never deleted, but count toward the number.";
+pub const FIELD_LIMIT_CLIPS: &str = "The number of clips to keep";
+pub const FIELD_LIMIT_DAYS: &str = "The days to keep clips";
 
 // Settings.
 
@@ -649,15 +736,16 @@ pub const ANCHOR_MOUSE: &str = "By the mouse";
 pub const ANCHOR_CARET: &str = "Below the text cursor";
 pub const ANCHOR_FIXED: &str = "At a fixed position";
 
-/// The dialog asks before a lower limit deletes clips.
-pub fn confirm_trim(clips: usize, limit: u32) -> String {
-    let n = clips - limit as usize;
-    let which = if n == 1 { "the oldest clip".to_string() } else { format!("the {n} oldest clips") };
+/// The Settings dialog and the Organizer ask before new limits delete clips.
+pub fn confirm_limits(gone: usize, clips: usize, then: &str) -> String {
+    let which = if gone == 1 { "1 clip".to_string() } else { format!("{gone} clips") };
     format!(
-        "There are {} now. Keeping at most {limit} deletes {which}.\n\nDelete them and save the settings?",
+        "There are {} now. These limits delete {which} (the oldest; fixed clips stay).\n\nDelete them and {then}?",
         clip_count(clips)
     )
 }
+pub const THEN_SAVE_SETTINGS: &str = "save the settings";
+pub const THEN_SET_LIMITS: &str = "set the limits";
 
 /// A value in the dialog that isn't allowed; `what` names the field.
 pub fn invalid_field(what: &str, err: &str) -> String {
@@ -678,6 +766,10 @@ pub const FIELD_HOLD_CLIP_KEY: &str = "The Hold key";
 pub const FIELD_COPY_FILE_PATH_KEY: &str = "The Copy file paths key";
 pub const FIELD_COPY_FOLDER_PATH_KEY: &str = "The Copy folder path key";
 pub const FIELD_COPY_FILE_DATA_KEY: &str = "The Copy file contents key";
+pub const FIELD_MAX_AGE: &str = "The days to keep clips";
+pub const FIELD_DISABLE_KEY: &str = "The Disable key";
+pub const FIELD_INCOGNITO_KEY: &str = "The Incognito key";
+pub const FIELD_SENSITIVE_MINUTES: &str = "The minutes to keep copies from sensitive programs";
 pub const FIELD_TEXT_EDITOR: &str = "The text editor";
 pub const FIELD_IMAGE_EDITOR: &str = "The image editor";
 
@@ -711,6 +803,47 @@ pub fn ignore_summary(programs: usize, classes: usize) -> String {
     }
 }
 
+// Privacy (the Settings dialog's Privacy...).
+
+pub const PRIVACY_TITLE: &str = "Privacy - Clipjump Rust";
+/// The Settings dialog's line about the privacy settings.
+pub fn privacy_summary(keep_session: bool, patterns: usize, cards: bool, sensitive: usize) -> String {
+    let mut parts = Vec::new();
+    if !keep_session {
+        parts.push("channel 0 starts empty".to_string());
+    }
+    match patterns {
+        0 => {}
+        1 => parts.push("1 pattern never recorded".into()),
+        n => parts.push(format!("{n} patterns never recorded")),
+    }
+    if cards {
+        parts.push("card numbers skipped".into());
+    }
+    match sensitive {
+        0 => {}
+        1 => parts.push("1 sensitive program".into()),
+        n => parts.push(format!("{n} sensitive programs")),
+    }
+    if parts.is_empty() {
+        return "Clips are kept across restarts; every copy is recorded.".into();
+    }
+    let mut first = parts.remove(0);
+    if let Some(c) = first.get(..1) {
+        first = c.to_uppercase() + &first[1..];
+    }
+    parts.insert(0, first);
+    format!("{}.", parts.join("; "))
+}
+/// A `never_record` line that isn't a valid pattern.
+pub fn invalid_pattern(line: usize, err: &str) -> String {
+    format!("Line {line} of the patterns {err}.")
+}
+/// A sensitive program line that isn't an exe name.
+pub fn invalid_sensitive(line: usize, err: &str) -> String {
+    format!("Line {line} of the sensitive programs {err}.")
+}
+
 /// The dialog asks before fewer days delete history entries.
 pub fn confirm_history_trim(n: usize, days: u32) -> String {
     let keep = if days == 0 { "Turning the history off".to_string() } else { format!("Keeping {days} days") };
@@ -725,13 +858,12 @@ pub const ALREADY_RUNNING: &str =
 pub const ABOUT_TITLE: &str = "About Clipjump Rust";
 pub const ABOUT_TAGLINE: &str = "A clipboard manager for Windows.";
 /// Who made it (decision 22): the author, and the original's author with its
-/// links. README and NOTICE say the same.
-pub const ABOUT_ATTRIBUTION: &str = "Clipjump Rust by droidgren \u{00B7} \
-<a href=\"https://github.com/droidgren\">github.com/droidgren</a>\n\
+/// link. README and NOTICE say the same.
+pub const ABOUT_ATTRIBUTION: &str = "Made by droidgren\n\
+<a href=\"https://droidgren.github.io\">droidgren.github.io</a> \u{2022} \
 <a href=\"https://github.com/droidgren/clipjump-rs\">github.com/droidgren/clipjump-rs</a>\n\n\
-Originally made by Avi Aryan in AutoHotkey:\n\
-<a href=\"https://github.com/aviaryan/Clipjump\">github.com/aviaryan/Clipjump</a> \u{00B7} \
-<a href=\"http://clipjump.sourceforge.net\">clipjump.sourceforge.net</a>";
+Originally made by Avi Aryan\n\
+<a href=\"https://github.com/aviaryan/Clipjump\">github.com/aviaryan/Clipjump</a>";
 pub const ABOUT_LICENSE: &str = "Licensed under the Apache License 2.0.";
 /// About's link to "Check for updates..." (`about::UPDATE_LINK`).
 pub const ABOUT_CHECK_UPDATES: &str = "<a href=\"clipjump-rs:check-updates\">Check for updates...</a>";
@@ -848,12 +980,13 @@ mod tests {
 
     #[test]
     fn paste_mode_details() {
-        assert_eq!(pm_details(false, "", None), None);
-        assert_eq!(pm_details(true, "", None).as_deref(), Some("Fixed"));
+        assert_eq!(pm_details(false, "", None, None), None);
+        assert_eq!(pm_details(true, "", None, None).as_deref(), Some("Fixed"));
         assert_eq!(
-            pm_details(true, "a b", Some("UPPERCASE")).as_deref(),
+            pm_details(true, "a b", Some("UPPERCASE"), None).as_deref(),
             Some("Fixed \u{00B7} Tags: a b \u{00B7} Format: UPPERCASE")
         );
+        assert_eq!(pm_details(false, "", None, Some(0)).as_deref(), Some("Deleted in 1 min"));
         assert_eq!(on_clipboard_toast("Default", 3), "{Default} Clip 3 is on the clipboard");
         assert_eq!(export_name(2), "Clipjump Rust export 2");
     }
@@ -866,8 +999,10 @@ mod tests {
         assert_eq!(choose_prompt("{Default} Clip 3 of 9", false), "{Default} Clip 3 of 9: move it to");
         assert_eq!(channel_label(1, "pit"), "1 - pit");
         assert_eq!(action_channels(["Default", "pit", "_x"], 1), "Channels: 0 Default \u{00B7} [1 pit] \u{00B7} 2 _x");
-        assert!(action_menu(true, false).contains("D\tDisable"));
-        assert!(action_menu(false, true).contains("D\tEnable"));
+        assert!(action_menu(true, false, false).contains("D\tDisable"));
+        assert!(action_menu(false, true, true).contains("D\tEnable"));
+        assert!(action_menu(false, true, true).contains("I\tIncognito off"));
+        assert!(action_menu(true, false, false).contains("I\tIncognito on"));
         assert!(tray_tip_once("Default", 2).ends_with("(one-time stop)"));
         assert!(tray_tip_once("Default", usize::MAX).encode_utf16().count() < 128);
     }
@@ -883,8 +1018,8 @@ mod tests {
         assert_eq!(history_status(1, 3, "1 KB").lines().next(), Some("1 of 3 entries, 1 KB in all"));
         assert!(confirm_history_trim(1, 0).starts_with("Turning the history off deletes 1 entry"));
         assert!(PM_HELP.contains("F: search"));
-        assert!(action_menu(true, false).contains("H\tHistory"));
-        assert!(action_menu(true, false).contains("O\tChannel Organizer"));
+        assert!(action_menu(true, false, false).contains("H\tHistory"));
+        assert!(action_menu(true, false, false).contains("O\tChannel Organizer"));
         assert!(PM_HELP.contains("H: edit"));
     }
 
@@ -892,9 +1027,12 @@ mod tests {
     fn m8_strings() {
         assert_eq!(ignore_summary(0, 0), "Copies are recorded in every program.");
         assert_eq!(ignore_summary(1, 2), "Copies aren't recorded in 1 program and 2 kinds of window.");
-        assert_eq!(org_channel_label(1, "pit", 1, true), "1 - pit (1 clip), active");
+        assert_eq!(org_channel_label(1, "pit", 1, true, Default::default()), "1 - pit (1 clip), active");
+        let l = crate::model::Limits { max_clips: 10, max_age_days: 1 };
+        assert_eq!(org_channel_label(2, "w", 3, false, l), "2 - w (3 clips, at most 10, 1 day)");
         assert_eq!(org_clips_label(0, "a&b", 2), "&Clips of channel 0 {a&&b}: 2 clips");
-        assert_eq!(org_position(3, true), "3, fixed");
+        assert_eq!(org_position(3, true, true), "3, fixed");
+        assert_eq!(org_position(3, false, true), "3, sensitive");
         assert!(hold_keys("Ctrl+V", "Default").starts_with("Ctrl+V: paste it \u{00B7} Insert: record it in {Default}"));
     }
 
@@ -934,5 +1072,24 @@ mod tests {
         // A cut right after spaces doesn't leave them before the ellipsis.
         let spaced = format!("{}{}", "x".repeat(PREVIEW_CHARS - 2), "     tail");
         assert!(preview_body(&spaced, false).ends_with("x\u{2026}"));
+    }
+
+    #[test]
+    fn m12_strings() {
+        assert_eq!(privacy_summary(true, 0, false, 0), "Clips are kept across restarts; every copy is recorded.");
+        assert_eq!(
+            privacy_summary(false, 2, true, 1),
+            "Channel 0 starts empty; 2 patterns never recorded; card numbers skipped; 1 sensitive program."
+        );
+        assert_eq!(privacy_summary(true, 1, false, 0), "1 pattern never recorded.");
+        assert_eq!(
+            confirm_delete_all(3, 1, 0),
+            "Delete all 3 clips in the channel?\n\nThe channels stay. This can't be undone."
+        );
+        assert!(confirm_delete_all(5, 2, 2).starts_with("Delete all 5 clips in all 2 channels, fixed ones too?"));
+        assert!(confirm_limits(1, 4, THEN_SET_LIMITS).contains("delete 1 clip (the oldest"));
+        assert_eq!(menu_with_key("&Disable", Some("Ctrl+Alt+D")), "&Disable\tCtrl+Alt+D");
+        assert_eq!(menu_with_key("&Disable", None), "&Disable");
+        assert!(not_recorded_toast(crate::capture::NeverRecord::Pattern(2)).contains("pattern 2"));
     }
 }

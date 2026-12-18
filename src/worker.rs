@@ -12,21 +12,29 @@ use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
-use crate::capture::{self, Ctx, Header, ImageClip, Skip};
+use crate::capture::{self, Ctx, Header, ImageClip, NeverRecord, Skip};
 use crate::clipboard::{self, Read};
 use crate::dlog;
 use crate::imaging::{self, Pixels};
-use crate::model::{ClipMeta, DEFAULT_CHANNEL, Hash, Kind, NewClip};
+use crate::model::{self, ClipMeta, DEFAULT_CHANNEL, Hash, Kind, Limits, NewClip};
 use crate::store::Store;
 
 /// The settings the worker uses (the `[capture]` section).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
-    /// Most clips kept in channel 0; 0 = no limit.
-    pub max_clips: u32,
+    /// Channel 0's limits (`max_clips`, `max_age_days`); 0 = none.
+    pub limits: Limits,
     pub store_duplicates: bool,
     pub ignore_apps: Vec<String>,
     pub ignore_classes: Vec<String>,
+    /// Text copies matching one of these regexes aren't recorded; they were
+    /// checked when the settings were read.
+    pub never_record: Vec<String>,
+    pub skip_card_numbers: bool,
+    /// Copies made in these programs are deleted after `sensitive_minutes`
+    /// and never go into the history.
+    pub sensitive_apps: Vec<String>,
+    pub sensitive_minutes: u32,
     /// Days history entries are kept; 0 = none (`[history]`).
     pub keep_days: u32,
     pub store_images: bool,
@@ -51,8 +59,10 @@ pub struct Target {
 }
 
 enum Job {
-    /// New settings; also trims channel 0 to the new limit.
+    /// New settings; also applies every channel's limits.
     Configure(Config),
+    /// A channel's limits (not channel 0's, which are in `Config`).
+    SetLimits(u32, Limits),
     /// Read the clipboard and record it.
     Capture(Target),
     /// Read the clipboard only to learn whether it holds the newest clip of
@@ -75,6 +85,8 @@ enum Job {
     CopyClip(i64, u32),
     /// Delete all clips of a channel.
     Clear(u32),
+    /// Delete every clip of every channel.
+    ClearAll,
     AddChannel(u32, String),
     RenameChannel(u32, String),
     DeleteHistory(Vec<i64>),
@@ -90,8 +102,12 @@ enum Job {
     SetOrder(u32, Vec<i64>),
     SwapChannels(u32, u32),
     DeleteChannel(u32),
-    /// Delete history entries older than `keep_days`; everything with 0.
-    TrimHistory,
+    /// The hourly tidy-up: history entries older than `keep_days`
+    /// (everything with 0), clips past their channel's age limit, and
+    /// copies from sensitive programs whose time is up.
+    Tidy,
+    /// Delete the copies from sensitive programs whose time is up.
+    Expire,
     ClearHistory,
     Quit,
 }
@@ -129,8 +145,11 @@ pub enum Event {
         seq: u32,
         clip: Option<i64>,
     },
-    /// Clips of channel 0 deleted to stay within `max_clips`.
+    /// Clips deleted by a channel's limits or because their time was up.
     Removed(Vec<i64>),
+    /// A held copy wasn't recorded after all: `never_record` or a card
+    /// number.
+    NotRecorded(NeverRecord),
     /// Hold clip: what was copied, not recorded.
     Held {
         clip: Box<NewClip>,
@@ -210,8 +229,20 @@ impl Worker {
         let _ = self.jobs.send(Job::DeleteChannel(id));
     }
 
-    pub fn trim_history(&self) {
-        let _ = self.jobs.send(Job::TrimHistory);
+    pub fn tidy(&self) {
+        let _ = self.jobs.send(Job::Tidy);
+    }
+
+    pub fn expire(&self) {
+        let _ = self.jobs.send(Job::Expire);
+    }
+
+    pub fn set_limits(&self, channel: u32, limits: Limits) {
+        let _ = self.jobs.send(Job::SetLimits(channel, limits));
+    }
+
+    pub fn clear_all(&self) {
+        let _ = self.jobs.send(Job::ClearAll);
     }
 
     pub fn clear_history(&self) {
@@ -286,50 +317,80 @@ fn run(store: Store, jobs: Receiver<Job>, events: Sender<Event>, notify: isize, 
     let mut last_seq = 0;
     // The last one-time stop token that skipped a copy.
     let mut once_used = 0;
-    let mut config = Config::default();
+    let mut w = State {
+        config: Config::default(),
+        patterns: Vec::new(),
+        limits: store.channel_limits().unwrap_or_else(|e| {
+            dlog!("channel_limits: {e}");
+            Vec::new()
+        }),
+    };
+    dlog!("secure delete {}", if store.secure_delete() { "on" } else { "refused by this SQLite" });
     for job in jobs {
         let mut out = Vec::new();
+        // Something was deleted: empty the log afterwards (secure delete).
+        let mut deleted = false;
         match job {
             Job::Quit => break,
             Job::Configure(c) => {
-                config = c;
-                out.extend(trim(&store, config.max_clips));
-                out.extend(trim_history(&store, &config, false));
+                w.patterns = c
+                    .never_record
+                    .iter()
+                    .filter_map(|p| regex_lite::Regex::new(p).inspect_err(|e| dlog!("never_record: {e}")).ok())
+                    .collect();
+                w.config = c;
+                for ch in 0..w.limits.len().max(1) as u32 {
+                    out.extend(trim(&store, ch, w.limits_of(ch)));
+                }
+                out.extend(expire(&store));
+                out.extend(trim_history(&store, &w.config, false));
+            }
+            Job::SetLimits(ch, l) => {
+                match store.set_channel_limits(ch, l) {
+                    Ok(_) => dlog!("channel {ch}: at most {} clips, {} days", l.max_clips, l.max_age_days),
+                    Err(e) => {
+                        dlog!("set_channel_limits {ch}: {e}");
+                        out.push(Event::Failed(e.to_string()));
+                    }
+                }
+                w.reload_limits(&store);
+                out.extend(trim(&store, ch, w.limits_of(ch)));
             }
             Job::Capture(target) => {
                 let mut history = Vec::new();
                 let event = capture(
                     &store,
-                    &config,
+                    &w,
                     our_pid,
                     &mut last_seq,
                     target.channel,
                     Some((target, &mut once_used)),
                     &mut history,
                 );
-                let trim_now = matches!(&event, Some(Event::Added { meta, .. }) if meta.channel == DEFAULT_CHANNEL);
+                let trim_now = matches!(&event, Some(Event::Added { meta, .. }) if meta.channel == target.channel);
                 out.extend(event);
                 if trim_now {
-                    out.extend(trim(&store, config.max_clips));
+                    out.extend(trim(&store, target.channel, w.limits_of(target.channel)));
                 }
                 out.extend(history);
             }
             Job::Probe(channel) => {
-                out.extend(capture(&store, &config, our_pid, &mut last_seq, channel, None, &mut Vec::new()))
+                out.extend(capture(&store, &w, our_pid, &mut last_seq, channel, None, &mut Vec::new()))
             }
             Job::Store { clip, channel, seq, history } => {
                 let mut added = Vec::new();
-                let event = store_clip(&store, &config, &clip, channel, seq, history, &mut added);
-                let trim_now = matches!(&event, Some(Event::Added { .. })) && channel == DEFAULT_CHANNEL;
+                let event = store_clip(&store, &w, &clip, channel, seq, history, &mut added);
+                let trim_now = matches!(&event, Some(Event::Added { .. }));
                 out.extend(event);
                 if trim_now {
-                    out.extend(trim(&store, config.max_clips));
+                    out.extend(trim(&store, channel, w.limits_of(channel)));
                 }
                 out.extend(added);
             }
             Job::DeleteHistory(ids) => match store.delete_history(&ids) {
                 Ok(n) => {
                     dlog!("history: {n} entries deleted");
+                    deleted = n > 0;
                     out.push(Event::HistoryRemoved);
                 }
                 Err(e) => {
@@ -380,24 +441,53 @@ fn run(store: Store, jobs: Receiver<Job>, events: Sender<Event>, notify: isize, 
                     out.push(Event::Failed(e.to_string()));
                 }
             },
-            Job::SwapChannels(a, b) => match store.swap_channels(a, b) {
-                Ok(()) => dlog!("channels {a} and {b} swapped"),
+            Job::SwapChannels(a, b) => {
+                match store.swap_channels(a, b) {
+                    Ok(()) => dlog!("channels {a} and {b} swapped"),
+                    Err(e) => {
+                        dlog!("swap_channels {a} {b}: {e}");
+                        out.push(Event::Failed(e.to_string()));
+                    }
+                }
+                w.reload_limits(&store);
+            }
+            Job::DeleteChannel(id) => {
+                match store.delete_channel(id) {
+                    Ok(ids) => {
+                        dlog!("channel {id} deleted with {} clips", ids.len());
+                        deleted = !ids.is_empty();
+                    }
+                    Err(e) => {
+                        dlog!("delete_channel {id}: {e}");
+                        out.push(Event::Failed(e.to_string()));
+                    }
+                }
+                w.reload_limits(&store);
+            }
+            Job::Tidy => {
+                for ch in 0..w.limits.len().max(1) as u32 {
+                    out.extend(trim(&store, ch, w.limits_of(ch)));
+                }
+                out.extend(expire(&store));
+                out.extend(trim_history(&store, &w.config, false));
+            }
+            Job::Expire => out.extend(expire(&store)),
+            Job::ClearHistory => out.extend(trim_history(&store, &w.config, true)),
+            Job::ClearAll => match store.clear_all() {
+                Ok(ids) => {
+                    dlog!("all {} clips deleted", ids.len());
+                    deleted = true;
+                }
                 Err(e) => {
-                    dlog!("swap_channels {a} {b}: {e}");
+                    dlog!("clear_all: {e}");
                     out.push(Event::Failed(e.to_string()));
                 }
             },
-            Job::DeleteChannel(id) => match store.delete_channel(id) {
-                Ok(ids) => dlog!("channel {id} deleted with {} clips", ids.len()),
-                Err(e) => {
-                    dlog!("delete_channel {id}: {e}");
-                    out.push(Event::Failed(e.to_string()));
-                }
-            },
-            Job::TrimHistory => out.extend(trim_history(&store, &config, false)),
-            Job::ClearHistory => out.extend(trim_history(&store, &config, true)),
             Job::Delete(id) => match store.delete_clip(id) {
-                Ok(found) => dlog!("clip {id} deleted{}", if found { "" } else { " (was already gone)" }),
+                Ok(found) => {
+                    dlog!("clip {id} deleted{}", if found { "" } else { " (was already gone)" });
+                    deleted = found;
+                }
                 Err(e) => {
                     dlog!("delete_clip {id}: {e}");
                     out.push(Event::Failed(e.to_string()));
@@ -449,20 +539,26 @@ fn run(store: Store, jobs: Receiver<Job>, events: Sender<Event>, notify: isize, 
                 }
             }
             Job::Clear(channel) => match store.clear_channel(channel) {
-                Ok(ids) => dlog!("channel {channel}: all {} clips deleted", ids.len()),
+                Ok(ids) => {
+                    dlog!("channel {channel}: all {} clips deleted", ids.len());
+                    deleted = !ids.is_empty();
+                }
                 Err(e) => {
                     dlog!("clear_channel {channel}: {e}");
                     out.push(Event::Failed(e.to_string()));
                 }
             },
             // Channel names are the user's words: not logged.
-            Job::AddChannel(id, name) => match store.add_channel(id, &name) {
-                Ok(()) => dlog!("channel {id} added"),
-                Err(e) => {
-                    dlog!("add_channel {id}: {e}");
-                    out.push(Event::Failed(e.to_string()));
+            Job::AddChannel(id, name) => {
+                match store.add_channel(id, &name) {
+                    Ok(()) => dlog!("channel {id} added"),
+                    Err(e) => {
+                        dlog!("add_channel {id}: {e}");
+                        out.push(Event::Failed(e.to_string()));
+                    }
                 }
-            },
+                w.reload_limits(&store);
+            }
             Job::RenameChannel(id, name) => match store.rename_channel(id, &name) {
                 Ok(_) => dlog!("channel {id} renamed"),
                 Err(e) => {
@@ -470,6 +566,10 @@ fn run(store: Store, jobs: Receiver<Job>, events: Sender<Event>, notify: isize, 
                     out.push(Event::Failed(e.to_string()));
                 }
             },
+        }
+        // Trims and expiries report what they deleted; so does Clear history.
+        if deleted || out.iter().any(|e| matches!(e, Event::Removed(_) | Event::HistoryRemoved)) {
+            checkpoint(&store);
         }
         if out.is_empty() {
             continue;
@@ -482,6 +582,69 @@ fn run(store: Store, jobs: Receiver<Job>, events: Sender<Event>, notify: isize, 
         }
     }
     dlog!("worker stopped");
+}
+
+/// The worker's settings and what it derives from them.
+struct State {
+    config: Config,
+    /// `config.never_record`, compiled.
+    patterns: Vec<regex_lite::Regex>,
+    /// Every channel's limits as stored, by id (channel 0's are unused).
+    limits: Vec<Limits>,
+}
+
+impl State {
+    fn limits_of(&self, channel: u32) -> Limits {
+        if channel == DEFAULT_CHANNEL {
+            self.config.limits
+        } else {
+            self.limits.get(channel as usize).copied().unwrap_or_default()
+        }
+    }
+
+    /// After channels were added, moved or deleted.
+    fn reload_limits(&mut self, store: &Store) {
+        match store.channel_limits() {
+            Ok(l) => self.limits = l,
+            Err(e) => dlog!("channel_limits: {e}"),
+        }
+    }
+
+    /// When a copy made now in a sensitive program is deleted.
+    fn expiry(&self, clip: &NewClip, now: i64) -> Option<i64> {
+        clip.sensitive.then(|| now.saturating_add(self.config.sensitive_minutes as i64 * 60_000))
+    }
+
+    /// Why a copy isn't recorded at all, if it isn't.
+    fn never_record(&self, clip: &NewClip) -> Option<NeverRecord> {
+        let text = clip.text.as_deref().filter(|_| clip.kind == Kind::Text)?;
+        capture::never_record(text, &self.patterns, self.config.skip_card_numbers)
+    }
+}
+
+/// Empties the write-ahead log after a delete, so deleted clips don't stay
+/// readable in it (secure delete, M12).
+fn checkpoint(store: &Store) {
+    match store.checkpoint() {
+        Ok(true) => {}
+        Ok(false) => dlog!("checkpoint: a reader is open; the next one finishes it"),
+        Err(e) => dlog!("checkpoint: {e}"),
+    }
+}
+
+/// Deletes the copies from sensitive programs whose time is up.
+fn expire(store: &Store) -> Option<Event> {
+    match store.delete_expired(now_utc_ms()) {
+        Ok(ids) if ids.is_empty() => None,
+        Ok(ids) => {
+            dlog!("clips from sensitive programs deleted, their time was up: {}", ids.len());
+            Some(Event::Removed(ids))
+        }
+        Err(e) => {
+            dlog!("delete_expired: {e}");
+            Some(Event::Failed(e.to_string()))
+        }
+    }
 }
 
 /// A channel's clips as stored, to put the app's list right.
@@ -518,22 +681,40 @@ fn trim_history(store: &Store, config: &Config, all: bool) -> Option<Event> {
     }
 }
 
-/// Deletes the oldest clips beyond `max_clips` (0 = no limit).
-fn trim(store: &Store, max_clips: u32) -> Option<Event> {
-    if max_clips == 0 {
+/// Deletes the clips of `channel` beyond its limits: the oldest beyond
+/// `max_clips`, and those older than `max_age_days`. Fixed clips stay.
+fn trim(store: &Store, channel: u32, limits: Limits) -> Option<Event> {
+    if limits.is_none() {
         return None;
     }
-    match store.trim_channel(DEFAULT_CHANNEL, max_clips) {
-        Ok(ids) if ids.is_empty() => None,
-        Ok(ids) => {
-            dlog!("{} oldest clips deleted to keep at most {max_clips}", ids.len());
-            Some(Event::Removed(ids))
-        }
-        Err(e) => {
-            dlog!("trim_channel: {e}");
-            Some(Event::Failed(e.to_string()))
+    let mut ids = Vec::new();
+    if limits.max_clips > 0 {
+        match store.trim_channel(channel, limits.max_clips) {
+            Ok(gone) if !gone.is_empty() => {
+                dlog!("channel {channel}: oldest clips deleted to keep at most {}: {}", limits.max_clips, gone.len());
+                ids.extend(gone);
+            }
+            Ok(_) => {}
+            Err(e) => {
+                dlog!("trim_channel {channel}: {e}");
+                return Some(Event::Failed(e.to_string()));
+            }
         }
     }
+    if let Some(cutoff) = model::age_cutoff(now_utc_ms(), limits.max_age_days) {
+        match store.trim_age(channel, cutoff) {
+            Ok(gone) if !gone.is_empty() => {
+                dlog!("channel {channel}: clips older than {} days deleted: {}", limits.max_age_days, gone.len());
+                ids.extend(gone);
+            }
+            Ok(_) => {}
+            Err(e) => {
+                dlog!("trim_age {channel}: {e}");
+                return Some(Event::Failed(e.to_string()));
+            }
+        }
+    }
+    (!ids.is_empty()).then_some(Event::Removed(ids))
 }
 
 /// A clip read from the clipboard, before the dedupe check.
@@ -555,7 +736,7 @@ enum Pending {
 /// startup probe).
 fn capture(
     store: &Store,
-    config: &Config,
+    w: &State,
     our_pid: u32,
     last_seq: &mut u32,
     channel: u32,
@@ -566,6 +747,7 @@ fn capture(
     let own = target.as_ref().is_some_and(|(t, _)| t.own);
     let hold = target.as_ref().is_some_and(|(t, _)| t.hold);
     let history = target.as_ref().is_some_and(|(t, _)| t.history);
+    let config = &w.config;
     // A copy from the History window: our own write, recorded all the same.
     let ctx = Ctx {
         own_seq: if own { 0 } else { clipboard::own_seq() },
@@ -573,6 +755,7 @@ fn capture(
         last_seq: *last_seq,
         ignore_exes: &config.ignore_apps,
         ignore_classes: &config.ignore_classes,
+        sensitive_exes: &config.sensitive_apps,
     };
     let now = now_utc_ms();
     let (read, seq) = match clipboard::read(&ctx, now) {
@@ -584,6 +767,17 @@ fn capture(
     };
     if record {
         *last_seq = seq;
+    }
+    // Never recorded, and it doesn't use up a one-time stop. A held copy is
+    // still shown: holding records nothing.
+    if let Read::Clip(c) = &read
+        && !hold
+        && let Some(why) = w.never_record(c)
+    {
+        if record {
+            dlog!("capture seq {seq}: skipped ({})", never_label(why));
+        }
+        return None;
     }
     let mut protected = false;
     if let Some((t, once_used)) = target.filter(|_| !hold) {
@@ -670,51 +864,68 @@ fn capture(
         dlog!("capture seq {seq}: channel {channel} is protected; asking first");
         return Some(Event::Confirm { clip: Box::new(clip), channel, seq });
     }
-    add(store, config, &clip, channel, seq, history, added)
+    add(store, w, &clip, channel, seq, history, added)
+}
+
+/// What the log says about a copy that is never recorded: the pattern's
+/// number, never the text.
+fn never_label(why: NeverRecord) -> String {
+    match why {
+        NeverRecord::Pattern(n) => format!("never_record #{n}"),
+        NeverRecord::CardNumber => "card number".into(),
+    }
 }
 
 /// Records a clip that was asked about, unless the channel's newest clip is
 /// the same (and duplicates aren't stored).
 fn store_clip(
     store: &Store,
-    config: &Config,
+    w: &State,
     clip: &NewClip,
     channel: u32,
     seq: u32,
     history: bool,
     added: &mut Vec<Event>,
 ) -> Option<Event> {
+    // A held copy (a protected channel's question comes after the check).
+    if let Some(why) = w.never_record(clip) {
+        dlog!("capture seq {seq}: not recorded ({})", never_label(why));
+        return Some(Event::NotRecorded(why));
+    }
     match store.newest(channel) {
-        Ok(Some((id, h))) if h == clip.hash && !config.store_duplicates => {
+        Ok(Some((id, h))) if h == clip.hash && !w.config.store_duplicates => {
             dlog!("capture seq {seq}: skipped ({:?})", Skip::Duplicate);
             return Some(Event::Synced { seq, clip: Some(id) });
         }
         Ok(_) => {}
         Err(e) => dlog!("newest: {e}"),
     }
-    add(store, config, clip, channel, seq, history, added)
+    add(store, w, clip, channel, seq, history, added)
 }
 
 /// Records `clip` in `channel`, and with `history` in the history too, which
-/// adds `Event::HistoryAdded` (and maybe `HistoryRemoved`) to `added`.
+/// adds `Event::HistoryAdded` (and maybe `HistoryRemoved`) to `added`. A copy
+/// from a sensitive program gets its expiry and stays out of the history.
 fn add(
     store: &Store,
-    config: &Config,
+    w: &State,
     clip: &NewClip,
     channel: u32,
     seq: u32,
     history: bool,
     added: &mut Vec<Event>,
 ) -> Option<Event> {
-    let event = match store.add_clip(channel, clip) {
+    let config = &w.config;
+    let event = match store.add_clip(channel, clip, w.expiry(clip, now_utc_ms())) {
         Ok((meta, order)) => {
             // Metadata only: clip contents never go to the log.
             dlog!(
-                "capture seq {seq}: clip {} {} {} B from {} in channel {channel}",
+                "capture seq {seq}: clip {} {} {} B from {} in channel {channel}{}",
                 meta.id,
                 meta.kind.label(),
                 meta.size,
-                meta.source_exe.as_deref().unwrap_or("?")
+                meta.source_exe.as_deref().unwrap_or("?"),
+                if meta.expires_utc.is_some() { " (sensitive: expires, no history)" } else { "" }
             );
             Event::Added { meta, seq, order }
         }
@@ -724,6 +935,7 @@ fn add(
         }
     };
     if history
+        && !clip.sensitive
         && config.keep_days > 0
         && let Some(h) = capture::history_entry(clip, config.store_images)
     {

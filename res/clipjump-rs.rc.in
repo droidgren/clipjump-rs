@@ -40,47 +40,51 @@ END
 #include <windows.h>
 #include <commctrl.h>
 
-101 DIALOGEX 0, 0, 560, 338
+101 DIALOGEX 0, 0, 560, 342
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 EXSTYLE WS_EX_APPWINDOW
 CAPTION "Clipjump Rust Settings"
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
-    GROUPBOX        "Copying", -1, 7, 4, 272, 114
+    GROUPBOX        "Copying", -1, 7, 4, 272, 147
     LTEXT           "&Keep at most", -1, 15, 19, 48, 8
     EDITTEXT        1001, 64, 17, 38, 12, ES_NUMBER | ES_AUTOHSCROLL
-    LTEXT           "clips; the oldest are deleted first (0 = no limit)", -1, 107, 19, 166, 8
-    AUTOCHECKBOX    "Record a copy that is &identical to the newest clip", 1002, 15, 34, 256, 10
-    AUTOCHECKBOX    "Show a &note after each copy", 1003, 15, 47, 256, 10
-    AUTOCHECKBOX    "Play a &sound after each copy", 1004, 15, 60, 256, 10
-    AUTOCHECKBOX    "Record only copies made with Win+C and Win+X; Ctrl+C and Ctrl+X copy &just to the clipboard", 1026, 15, 73, 256, 18, BS_MULTILINE | BS_TOP
-    LTEXT           "", 1025, 15, 97, 168, 16, SS_NOPREFIX
-    PUSHBUTTON      "&Programs to ignore...", 1005, 187, 95, 84, 14
+    LTEXT           "clips in channel 0, the oldest first (0 = no limit)", -1, 107, 19, 166, 8
+    LTEXT           "Delete aft&er", -1, 15, 34, 48, 8
+    EDITTEXT        1036, 64, 32, 38, 12, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "days (0 = never); fixed clips always stay", -1, 107, 34, 166, 8
+    AUTOCHECKBOX    "Record a copy that is &identical to the newest clip", 1002, 15, 49, 256, 10
+    AUTOCHECKBOX    "Show a &note after each copy", 1003, 15, 62, 256, 10
+    AUTOCHECKBOX    "Play a &sound after each copy", 1004, 15, 75, 256, 10
+    AUTOCHECKBOX    "Record only copies made with Win+C and Win+X; Ctrl+C and Ctrl+X copy &just to the clipboard", 1026, 15, 88, 256, 18, BS_MULTILINE | BS_TOP
+    LTEXT           "", 1025, 15, 112, 168, 16, SS_NOPREFIX
+    PUSHBUTTON      "&Programs to ignore...", 1005, 187, 110, 84, 14
+    LTEXT           "", 1040, 15, 130, 168, 16, SS_NOPREFIX
+    PUSHBUTTON      "Pri&vacy...", 1039, 187, 128, 84, 14
 
-    GROUPBOX        "Paste mode", -1, 7, 122, 272, 152
-    LTEXT           "&Open paste mode with", -1, 15, 137, 78, 8
-    LTEXT           "Ctrl +", -1, 95, 137, 20, 8
-    COMBOBOX        1006, 117, 135, 52, 160, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    AUTOCHECKBOX    "S&tart on the clip pasted last, until something new is copied", 1007, 15, 153, 256, 10
-    LTEXT           "Show the p&review", -1, 15, 170, 62, 8
-    COMBOBOX        1008, 79, 168, 96, 60, CBS_DROPDOWNLIST | WS_TABSTOP
-    LTEXT           "&X", 1014, 183, 170, 8, 8
-    EDITTEXT        1009, 193, 168, 32, 12, ES_AUTOHSCROLL
-    LTEXT           "&Y", 1015, 231, 170, 8, 8
-    EDITTEXT        1010, 241, 168, 30, 12, ES_AUTOHSCROLL
-    LTEXT           "Preview &delay", -1, 15, 187, 62, 8
-    EDITTEXT        1011, 79, 185, 38, 12, ES_NUMBER | ES_AUTOHSCROLL
-    LTEXT           "milliseconds (0 = at once)", -1, 122, 187, 150, 8
-    LTEXT           "A fixed position is in screen pixels, from the top-left corner of the main monitor.", -1, 15, 203, 256, 16
-    LTEXT           "Paste &format", -1, 15, 223, 62, 8
-    COMBOBOX        1016, 79, 221, 96, 160, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "(Z changes it in paste mode)", -1, 180, 223, 94, 8
-    AUTOCHECKBOX    "&Go back to this format after each paste", 1017, 15, 238, 256, 10
-    LTEXT           "", 1034, 15, 254, 186, 16, SS_NOPREFIX
-    PUSHBUTTON      "Formats for &Z...", 1035, 205, 252, 66, 14
+    GROUPBOX        "Paste mode", -1, 7, 155, 272, 152
+    LTEXT           "&Open paste mode with", -1, 15, 170, 78, 8
+    LTEXT           "Ctrl +", -1, 95, 170, 20, 8
+    COMBOBOX        1006, 117, 168, 52, 160, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    AUTOCHECKBOX    "S&tart on the clip pasted last, until something new is copied", 1007, 15, 186, 256, 10
+    LTEXT           "Show the p&review", -1, 15, 203, 62, 8
+    COMBOBOX        1008, 79, 201, 96, 60, CBS_DROPDOWNLIST | WS_TABSTOP
+    LTEXT           "&X", 1014, 183, 203, 8, 8
+    EDITTEXT        1009, 193, 201, 32, 12, ES_AUTOHSCROLL
+    LTEXT           "&Y", 1015, 231, 203, 8, 8
+    EDITTEXT        1010, 241, 201, 30, 12, ES_AUTOHSCROLL
+    LTEXT           "Preview &delay", -1, 15, 220, 62, 8
+    EDITTEXT        1011, 79, 218, 38, 12, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "milliseconds (0 = at once)", -1, 122, 220, 150, 8
+    LTEXT           "A fixed position is in screen pixels, from the top-left corner of the main monitor.", -1, 15, 236, 256, 16
+    LTEXT           "Paste &format", -1, 15, 256, 62, 8
+    COMBOBOX        1016, 79, 254, 96, 160, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "(Z changes it in paste mode)", -1, 180, 256, 94, 8
+    AUTOCHECKBOX    "&Go back to this format after each paste", 1017, 15, 271, 256, 10
+    LTEXT           "", 1034, 15, 287, 186, 16, SS_NOPREFIX
+    PUSHBUTTON      "Formats for &Z...", 1035, 205, 285, 66, 14
 
-    GROUPBOX        "Startup", -1, 7, 278, 272, 26
-    AUTOCHECKBOX    "R&un Clipjump Rust when you log on to Windows", 1012, 15, 289, 256, 10
+    AUTOCHECKBOX    "R&un Clipjump Rust when you log on to Windows", 1012, 9, 324, 260, 10
 
     GROUPBOX        "History", -1, 286, 4, 267, 76
     LTEXT           "Remem&ber copies for", -1, 294, 19, 72, 8
@@ -88,38 +92,41 @@ BEGIN
     LTEXT           "days (0 = keep no history)", -1, 411, 19, 136, 8
     AUTOCHECKBOX    "Also keep copied images (&larger database)", 1022, 294, 34, 252, 10
     AUTOCHECKBOX    "&Close the History window after pasting", 1023, 294, 47, 252, 10
-    LTEXT           "Copies to the pit channel and while incognito are never kept.", -1, 294, 62, 252, 8
+    LTEXT           "Copies to the pit channel, from sensitive programs and while incognito are never kept.", -1, 294, 60, 252, 16
 
-    GROUPBOX        "Keys that work in any program", -1, 286, 84, 267, 162
+    GROUPBOX        "Keys that work in any program", -1, 286, 84, 267, 172
     LTEXT           "&Action Mode", -1, 294, 99, 72, 8
     EDITTEXT        1018, 368, 97, 88, 12, ES_AUTOHSCROLL
-    LTEXT           "PitS&wap", -1, 294, 115, 72, 8
-    EDITTEXT        1019, 368, 113, 88, 12, ES_AUTOHSCROLL
-    LTEXT           "One-ti&me stop", -1, 294, 131, 72, 8
-    EDITTEXT        1020, 368, 129, 88, 12, ES_AUTOHSCROLL
-    LTEXT           "&History", -1, 294, 147, 72, 8
-    EDITTEXT        1024, 368, 145, 88, 12, ES_AUTOHSCROLL
-    LTEXT           "Channel Organizer", -1, 294, 163, 72, 8
-    EDITTEXT        1033, 368, 161, 88, 12, ES_AUTOHSCROLL
-    LTEXT           "Hold (copy, don't record)", -1, 294, 179, 72, 8
-    EDITTEXT        1032, 368, 177, 88, 12, ES_AUTOHSCROLL
-    LTEXT           "Copy file paths", -1, 294, 195, 72, 8
-    EDITTEXT        1029, 368, 193, 88, 12, ES_AUTOHSCROLL
-    LTEXT           "Copy folder path", -1, 294, 211, 72, 8
-    EDITTEXT        1030, 368, 209, 88, 12, ES_AUTOHSCROLL
-    LTEXT           "Copy file contents", -1, 294, 227, 72, 8
-    EDITTEXT        1031, 368, 225, 88, 12, ES_AUTOHSCROLL
+    LTEXT           "PitS&wap", -1, 294, 113, 72, 8
+    EDITTEXT        1019, 368, 111, 88, 12, ES_AUTOHSCROLL
+    LTEXT           "One-ti&me stop", -1, 294, 127, 72, 8
+    EDITTEXT        1020, 368, 125, 88, 12, ES_AUTOHSCROLL
+    LTEXT           "&History", -1, 294, 141, 72, 8
+    EDITTEXT        1024, 368, 139, 88, 12, ES_AUTOHSCROLL
+    LTEXT           "Channel Organizer", -1, 294, 155, 72, 8
+    EDITTEXT        1033, 368, 153, 88, 12, ES_AUTOHSCROLL
+    LTEXT           "Hold (copy, don't record)", -1, 294, 169, 72, 8
+    EDITTEXT        1032, 368, 167, 88, 12, ES_AUTOHSCROLL
+    LTEXT           "Copy file paths", -1, 294, 183, 72, 8
+    EDITTEXT        1029, 368, 181, 88, 12, ES_AUTOHSCROLL
+    LTEXT           "Copy folder path", -1, 294, 197, 72, 8
+    EDITTEXT        1030, 368, 195, 88, 12, ES_AUTOHSCROLL
+    LTEXT           "Copy file contents", -1, 294, 211, 72, 8
+    EDITTEXT        1031, 368, 209, 88, 12, ES_AUTOHSCROLL
+    LTEXT           "Disable / enable", -1, 294, 225, 72, 8
+    EDITTEXT        1037, 368, 223, 88, 12, ES_AUTOHSCROLL
+    LTEXT           "Incognito", -1, 294, 239, 72, 8
+    EDITTEXT        1038, 368, 237, 88, 12, ES_AUTOHSCROLL
     LTEXT           "Such as Ctrl+Shift+A: Ctrl, Alt or Win, and a letter, a digit, F1 to F24 or Insert. Empty = no key.", -1, 461, 97, 86, 60
 
-    GROUPBOX        "Editing clips", -1, 286, 250, 267, 62
-    LTEXT           "H in paste mode opens a clip in one of these. Each save changes the clip.", -1, 294, 263, 252, 8
-    LTEXT           "Te&xt editor", -1, 294, 279, 62, 8
-    EDITTEXT        1027, 358, 277, 188, 12, ES_AUTOHSCROLL
-    LTEXT           "Ima&ge editor", -1, 294, 295, 62, 8
-    EDITTEXT        1028, 358, 293, 188, 12, ES_AUTOHSCROLL
+    GROUPBOX        "Editing clips (H in paste mode; each save changes the clip)", -1, 286, 260, 267, 46
+    LTEXT           "Te&xt editor", -1, 294, 275, 62, 8
+    EDITTEXT        1027, 358, 273, 188, 12, ES_AUTOHSCROLL
+    LTEXT           "Ima&ge editor", -1, 294, 291, 62, 8
+    EDITTEXT        1028, 358, 289, 188, 12, ES_AUTOHSCROLL
 
-    DEFPUSHBUTTON   "OK", IDOK, 449, 318, 50, 14
-    PUSHBUTTON      "Cancel", IDCANCEL, 503, 318, 50, 14
+    DEFPUSHBUTTON   "OK", IDOK, 449, 322, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 503, 322, 50, 14
 END
 
 // One line of text: Tags (T in paste mode) and Rename channel (Action Mode R);
@@ -265,4 +272,43 @@ BEGIN
     LTEXT           "", 1804, 7, 162, 236, 24, SS_NOPREFIX
     DEFPUSHBUTTON   "OK", IDOK, 139, 189, 50, 14
     PUSHBUTTON      "Cancel", IDCANCEL, 193, 189, 50, 14
+END
+
+// A channel's limits (the Organizer's Limits..., src/limits_dlg.rs).
+110 DIALOGEX 0, 0, 250, 100
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "Limits - Clipjump Rust"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "", 1901, 7, 7, 236, 8, SS_NOPREFIX | SS_ENDELLIPSIS
+    LTEXT           "Keep at &most", -1, 7, 24, 80, 8
+    EDITTEXT        1902, 88, 22, 40, 12, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "clips (0 = no limit)", -1, 133, 24, 110, 8
+    LTEXT           "Delete clips &older than", -1, 7, 40, 80, 8
+    EDITTEXT        1903, 88, 38, 40, 12, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "days (0 = never)", -1, 133, 40, 110, 8
+    LTEXT           "", 1904, 7, 56, 236, 18, SS_NOPREFIX
+    DEFPUSHBUTTON   "OK", IDOK, 139, 80, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 193, 80, 50, 14
+END
+
+// Privacy (the Settings dialog's Privacy..., src/privacy_dlg.rs).
+111 DIALOGEX 0, 0, 300, 236
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "Privacy - Clipjump Rust"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    AUTOCHECKBOX    "&Keep channel 0's clips when Clipjump Rust restarts (off: it starts with only its fixed clips)", 2001, 7, 7, 286, 18, BS_MULTILINE | BS_TOP
+    LTEXT           "&Never record text copies that match one of these patterns, one per line. They are regular expressions, such as ^sk-[A-Za-z0-9]{20,}; case matters unless a pattern starts with (?i).", -1, 7, 29, 286, 24
+    EDITTEXT        2002, 7, 55, 286, 50, ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | ES_WANTRETURN | WS_VSCROLL | WS_HSCROLL
+    AUTOCHECKBOX    "Never record a copy that is only a payment &card number", 2003, 7, 110, 286, 10
+    LTEXT           "&Sensitive programs, one exe file name per line, such as KeePassXC.exe: their copies are deleted after a while and never kept in the history.", -1, 7, 127, 286, 16
+    EDITTEXT        2004, 7, 145, 286, 40, ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | ES_WANTRETURN | WS_VSCROLL
+    LTEXT           "&Delete their copies after", -1, 7, 194, 90, 8
+    EDITTEXT        2005, 98, 192, 30, 12, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "minutes (1 to 1440)", -1, 133, 194, 100, 8
+    DEFPUSHBUTTON   "OK", IDOK, 189, 215, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 243, 215, 50, 14
 END

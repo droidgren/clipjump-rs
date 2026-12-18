@@ -64,6 +64,8 @@ pub struct Header {
     /// The DWORD in `CanIncludeInClipboardHistory`, if that format is present.
     pub can_include_in_history: Option<u32>,
     pub reg: Registered,
+    /// The clipboard owner or the window in front is on `sensitive_apps`.
+    pub sensitive: bool,
 }
 
 /// What the reader knows about us.
@@ -81,6 +83,66 @@ pub struct Ctx<'a> {
     /// Window classes in front of which copies aren't recorded
     /// (case-insensitive): the `ignore_classes` setting.
     pub ignore_classes: &'a [String],
+    /// Programs whose copies are kept only briefly and never go into the
+    /// history (case-insensitive): the `sensitive_apps` setting. Matched as
+    /// `ignore_exes` is.
+    pub sensitive_exes: &'a [String],
+}
+
+/// Whether the copy was made in a program on `sensitive_apps`: the clipboard
+/// owner or the window in front.
+pub fn is_sensitive(h: &Header, ctx: &Ctx) -> bool {
+    h.owner_exe.iter().chain(&h.window_exe).any(|exe| ctx.sensitive_exes.iter().any(|s| s.eq_ignore_ascii_case(exe)))
+}
+
+/// Why a text copy isn't recorded (`never_record`, `skip_card_numbers`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NeverRecord {
+    /// It matches the `never_record` pattern with this index (from 1, as the
+    /// log and the messages count).
+    Pattern(usize),
+    CardNumber,
+}
+
+/// Whether a copy with this text is never recorded. The log may name the
+/// result, never the text.
+pub fn never_record(text: &str, patterns: &[regex_lite::Regex], cards: bool) -> Option<NeverRecord> {
+    if let Some(i) = patterns.iter().position(|p| p.is_match(text)) {
+        return Some(NeverRecord::Pattern(i + 1));
+    }
+    (cards && is_card_number(text)).then_some(NeverRecord::CardNumber)
+}
+
+/// A copy that is only a payment card number: trimmed, 13 to 19 digits, in
+/// groups split by single spaces or dashes, passing the Luhn check. Numbers
+/// inside a longer text don't count, so order numbers there aren't lost.
+pub fn is_card_number(text: &str) -> bool {
+    let t = text.trim();
+    let mut digits = Vec::with_capacity(19);
+    let mut last_sep = true;
+    for c in t.chars() {
+        match c {
+            '0'..='9' => {
+                digits.push(c as u32 - '0' as u32);
+                last_sep = false;
+            }
+            ' ' | '-' if !last_sep => last_sep = true,
+            _ => return false,
+        }
+        if digits.len() > 19 {
+            return false;
+        }
+    }
+    if last_sep || !(13..=19).contains(&digits.len()) {
+        return false;
+    }
+    let sum: u32 = digits
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(i, &d)| if i % 2 == 1 { if d * 2 > 9 { d * 2 - 9 } else { d * 2 } } else { d })
+        .sum();
+    sum.is_multiple_of(10)
 }
 
 /// Why a change wasn't recorded.
@@ -220,6 +282,7 @@ fn build_text(h: &Header, t: TextBody, now_utc_ms: i64) -> Result<NewClip, Skip>
         formats,
         thumb: None,
         source_exe: h.owner_exe.clone(),
+        sensitive: h.sensitive,
     })
 }
 
@@ -241,6 +304,7 @@ fn build_files(h: &Header, hdrop: Vec<u8>, now_utc_ms: i64) -> Result<NewClip, S
         ],
         thumb: None,
         source_exe: h.owner_exe.clone(),
+        sensitive: h.sensitive,
     })
 }
 
@@ -256,6 +320,7 @@ pub fn text_clip(text: &str, now_utc_ms: i64) -> NewClip {
         formats: Vec::new(),
         thumb: None,
         source_exe: None,
+        sensitive: false,
     }
 }
 
@@ -333,6 +398,7 @@ pub fn build_image(h: &Header, img: ImageClip, now_utc_ms: i64) -> NewClip {
         formats: vec![(FMT_PNG.to_string(), img.png)],
         thumb: img.thumb,
         source_exe: h.owner_exe.clone(),
+        sensitive: h.sensitive,
     }
 }
 
@@ -498,7 +564,14 @@ pub(crate) mod tests {
     }
 
     fn ctx() -> Ctx<'static> {
-        Ctx { own_seq: 0, our_pid: ME, last_seq: 0, ignore_exes: default_ignore(), ignore_classes: &[] }
+        Ctx {
+            own_seq: 0,
+            our_pid: ME,
+            last_seq: 0,
+            ignore_exes: default_ignore(),
+            ignore_classes: &[],
+            sensitive_exes: &[],
+        }
     }
 
     fn header(formats: &[u32]) -> Header {
@@ -796,6 +869,7 @@ pub(crate) mod tests {
             thumb: None,
             hash: [0; 16],
             source_exe: Some("notepad.exe".into()),
+            sensitive: false,
         };
         let h = history_entry(&text, false).unwrap();
         assert_eq!(
@@ -834,5 +908,53 @@ pub(crate) mod tests {
         assert_eq!(p.formats, [(FMT_PNG.to_string(), b"png".to_vec())]);
         let p = history_payload(Kind::Text, Some("t".into()), None);
         assert_eq!((p.text.as_deref(), p.formats.len()), (Some("t"), 0));
+    }
+
+    #[test]
+    fn sensitive_programs() {
+        let apps = vec!["KeePassXC.exe".to_string()];
+        let c = Ctx { sensitive_exes: &apps, ..ctx() };
+        let mut h = header(&[CF_UNICODETEXT]);
+        assert!(!is_sensitive(&h, &c));
+        h.owner_exe = Some("keepassxc.EXE".into());
+        assert!(is_sensitive(&h, &c));
+        h.owner_exe = None;
+        h.window_exe = Some("KeePassXC.exe".into());
+        assert!(is_sensitive(&h, &c));
+        assert!(!is_sensitive(&h, &ctx()));
+    }
+
+    #[test]
+    fn card_numbers() {
+        // Test numbers of the card networks; Luhn-valid.
+        for n in
+            ["4111111111111111", "4111 1111 1111 1111", " 5500-0000-0000-0004\r\n", "378282246310005", "4222222222222"]
+        {
+            assert!(is_card_number(n), "{n}");
+        }
+        for n in [
+            "4111111111111112",       // Luhn fails
+            "411111111111",           // 12 digits
+            "41111111111111111111",   // 20 digits
+            "4111  1111 1111 1111",   // two spaces
+            "4111 1111 1111 1111-",   // ends with a dash
+            "-4111111111111111",      // starts with one
+            "Order 4111111111111111", // inside a text
+            "4111.1111.1111.1111",
+            "",
+        ] {
+            assert!(!is_card_number(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn never_record_patterns() {
+        let p = vec![regex_lite::Regex::new("^secret").unwrap(), regex_lite::Regex::new("(?i)password:").unwrap()];
+        assert_eq!(never_record("secret 1", &p, false), Some(NeverRecord::Pattern(1)));
+        assert_eq!(never_record("my PASSWORD: x", &p, false), Some(NeverRecord::Pattern(2)));
+        assert_eq!(never_record("no secret here", &p, false), None);
+        assert_eq!(never_record("4111111111111111", &p, false), None);
+        assert_eq!(never_record("4111111111111111", &p, true), Some(NeverRecord::CardNumber));
+        assert_eq!(never_record("anything", &[], true), None);
     }
 }

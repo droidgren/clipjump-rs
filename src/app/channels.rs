@@ -76,7 +76,7 @@ impl App {
     pub(super) fn new_channel(&mut self) -> u32 {
         let id = self.count();
         let name = id.to_string();
-        self.channels.push(Channel { name: name.clone(), clips: Vec::new() });
+        self.channels.push(Channel { name: name.clone(), clips: Vec::new(), limits: Default::default() });
         self.worker.add_channel(id, name);
         id
     }

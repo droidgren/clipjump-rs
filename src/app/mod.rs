@@ -169,8 +169,13 @@ const TIMER_PREVIEW_DELAY: usize = 7;
 const TIMER_SEARCH_SHOW: usize = 8;
 const SEARCH_SHOW_MS: u32 = 250;
 /// Deletes history entries past `keep_days` while the app runs for days.
-const TIMER_HISTORY_TRIM: usize = 9;
-const HISTORY_TRIM_MS: u32 = 60 * 60 * 1000;
+/// The hourly tidy-up: old history entries, clips past their channel's age
+/// limit, expired copies from sensitive programs.
+const TIMER_TIDY: usize = 9;
+const TIDY_MS: u32 = 60 * 60 * 1000;
+/// Copies from sensitive programs are looked at this often.
+const TIMER_EXPIRE: usize = 13;
+const EXPIRE_MS: u32 = 30_000;
 /// While edits are watched: looks for saved files.
 const TIMER_EDIT: usize = 10;
 const EDIT_POLL_MS: u32 = 1000;
@@ -198,7 +203,9 @@ const HK_HOLD_CLIP: i32 = 6;
 const HK_COPY_FILE_PATH: i32 = 7;
 const HK_COPY_FOLDER_PATH: i32 = 8;
 const HK_COPY_FILE_DATA: i32 = 9;
-const HK_ALL: [i32; 9] = [
+const HK_DISABLE: i32 = 10;
+const HK_INCOGNITO: i32 = 11;
+const HK_ALL: [i32; 11] = [
     HK_ACTION_MODE,
     HK_PITSWAP,
     HK_ONE_TIME_STOP,
@@ -208,6 +215,8 @@ const HK_ALL: [i32; 9] = [
     HK_COPY_FILE_PATH,
     HK_COPY_FOLDER_PATH,
     HK_COPY_FILE_DATA,
+    HK_DISABLE,
+    HK_INCOGNITO,
 ];
 
 /// Virtual-key codes the prompts wait for.
@@ -222,6 +231,8 @@ const VK_NUMPAD0: u32 = 0x60;
 struct Channel {
     name: String,
     clips: Vec<ClipMeta>,
+    /// As stored; channel 0's are the settings instead (`App::limits`).
+    limits: model::Limits,
 }
 
 /// Watches for input that the keyboard hook didn't see.
@@ -397,6 +408,15 @@ impl App {
         organizer_dlg::notify();
     }
 
+    /// A channel's limits; channel 0's are the settings.
+    fn limits(&self, channel: u32) -> model::Limits {
+        if channel == DEFAULT_CHANNEL {
+            model::Limits { max_clips: self.settings.max_clips, max_age_days: self.settings.max_age_days }
+        } else {
+            self.channels.get(channel as usize).map(|c| c.limits).unwrap_or_default()
+        }
+    }
+
     /// Whether a copy recorded in `channel` goes into the history too.
     fn history_on(&self, channel: u32) -> bool {
         !self.incognito && self.settings.keep_days > 0 && !self.name(channel).trim().eq_ignore_ascii_case(model::PIT)
@@ -523,11 +543,24 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 /// Creates the window and tray icon, starts capturing into `store`, and runs
 /// the message loop until Exit.
 pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
+    let (settings, settings_stamp, settings_note) = load_settings(&paths);
+    if !settings.keep_session {
+        // The original's Keep_Session=0: a new session starts with only the
+        // fixed clips of channel 0.
+        match store.clear_unfixed(DEFAULT_CHANNEL) {
+            Ok(ids) => {
+                dlog!("keep_session is off: {} clips of channel 0 deleted", ids.len());
+                if !ids.is_empty() {
+                    let _ = store.checkpoint().inspect_err(|e| dlog!("checkpoint: {e}"));
+                }
+            }
+            Err(e) => dlog!("keep_session: {e}"),
+        }
+    }
     let channels = load_channels(&store).map_err(|e| format!("cannot read the clips: {e}"))?;
     for (i, c) in channels.iter().enumerate() {
         dlog!("channel {i}: {} clips", c.clips.len());
     }
-    let (settings, settings_stamp, settings_note) = load_settings(&paths);
     // Files of edits from a run that didn't end cleanly.
     edit::clean();
     unsafe {
@@ -597,7 +630,8 @@ pub fn run(paths: Paths, store: Store) -> Result<i32, String> {
             SetTimer(Some(hwnd), TIMER_TRAY_RETRY, TRAY_RETRY_MS, None);
         }
         SetTimer(Some(hwnd), TIMER_SETTINGS_POLL, SETTINGS_POLL_MS, None);
-        SetTimer(Some(hwnd), TIMER_HISTORY_TRIM, HISTORY_TRIM_MS, None);
+        SetTimer(Some(hwnd), TIMER_TIDY, TIDY_MS, None);
+        SetTimer(Some(hwnd), TIMER_EXPIRE, EXPIRE_MS, None);
 
         let listening = match AddClipboardFormatListener(hwnd) {
             Ok(()) => true,
@@ -736,6 +770,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 HK_PITSWAP if !a.pm.is_active() => a.pitswap(hwnd),
                 HK_ONE_TIME_STOP => a.toggle_once(hwnd),
                 HK_HOLD_CLIP => a.hold(hwnd),
+                // Works while disabled too: RegisterHotKey doesn't care.
+                HK_DISABLE => a.set_enabled(hwnd, !a.enabled),
+                HK_INCOGNITO => a.toggle_incognito(hwnd),
                 _ => {}
             });
             LRESULT(0)
@@ -936,8 +973,11 @@ fn on_timer(hwnd: HWND, id: usize) {
                 }
             });
         }
-        TIMER_HISTORY_TRIM => {
-            with_app(|a| a.worker.trim_history());
+        TIMER_TIDY => {
+            with_app(|a| a.worker.tidy());
+        }
+        TIMER_EXPIRE => {
+            with_app(|a| a.worker.expire());
         }
         TIMER_TRAY_RETRY => {
             let done = with_app(|a| {
@@ -999,6 +1039,9 @@ fn on_worker(hwnd: HWND) {
                     a.update_tip();
                 }
                 Event::Removed(ids) => a.removed(&ids),
+                Event::NotRecorded(why) => {
+                    a.show_toast(hwnd, &strings::not_recorded_toast(why), ERROR_TOAST_MS);
+                }
                 Event::Confirm { clip, channel, seq } => {
                     a.open_prompt(Prompt::Protected { clip, channel, seq }, false);
                 }
@@ -1029,6 +1072,7 @@ fn on_worker(hwnd: HWND) {
 /// the table (it shouldn't be) is added, so clips can go into it.
 fn load_channels(store: &Store) -> crate::store::sqlite::Result<Vec<Channel>> {
     let stored = store.channels()?;
+    let limits = store.channel_limits()?;
     let last = stored.iter().map(|&(id, _)| id).max().unwrap_or(0);
     let mut out = Vec::new();
     for id in 0..=last {
@@ -1040,7 +1084,8 @@ fn load_channels(store: &Store) -> crate::store::sqlite::Result<Vec<Channel>> {
                 n
             }
         };
-        out.push(Channel { name, clips: store.list_channel(id)? });
+        let limits = limits.get(id as usize).copied().unwrap_or_default();
+        out.push(Channel { name, clips: store.list_channel(id)?, limits });
     }
     Ok(out)
 }

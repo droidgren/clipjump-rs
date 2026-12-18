@@ -213,6 +213,16 @@ impl App {
                 self.active = ch;
                 dlog!("organizer: channel {ch} is active");
             }
+            R::SetLimits(ch, l) if ch == DEFAULT_CHANNEL => {
+                // Channel 0's limits are the settings: saved, and the worker
+                // applies them.
+                let new = Settings { max_clips: l.max_clips, max_age_days: l.max_age_days, ..self.settings.clone() };
+                self.save_settings(hwnd, new);
+            }
+            R::SetLimits(ch, l) if ch < n => {
+                self.channels[ch as usize].limits = l;
+                self.worker.set_limits(ch, l);
+            }
             R::SetOrder(ch, ids) if ch < n => {
                 model::sort_by_ids(&mut self.channels[ch as usize].clips, &ids);
                 self.worker.set_order(ch, ids);
@@ -270,6 +280,7 @@ impl organizer_dlg::Host for OrgHost {
     fn snapshot(&mut self) -> organizer_dlg::Snapshot {
         with_app(|a| organizer_dlg::Snapshot {
             channels: a.channels.iter().map(|c| (c.name.clone(), c.clips.clone())).collect(),
+            limits: (0..a.count()).map(|ch| a.limits(ch)).collect(),
             active: a.active,
         })
         .unwrap_or_default()
@@ -347,10 +358,19 @@ pub(super) fn on_tray(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
     let pt = POINT { x: (wparam.0 & 0xFFFF) as u16 as i16 as i32, y: ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32 };
     match event {
         WM_CONTEXTMENU => {
-            let state = with_app(|a| MenuState {
-                enabled: a.enabled,
-                run_at_login: a.settings.run_at_login,
-                incognito: a.incognito,
+            let state = with_app(|a| {
+                let key = |h: Option<Hotkey>| h.map(|h| h.to_string());
+                let s = &a.settings;
+                MenuState {
+                    enabled: a.enabled,
+                    run_at_login: s.run_at_login,
+                    incognito: a.incognito,
+                    action_mode_key: key(s.action_mode_key),
+                    history_key: key(s.history_key),
+                    organizer_key: key(s.organizer_key),
+                    incognito_key: key(s.incognito_key),
+                    disable_key: key(s.disable_key),
+                }
             });
             if let Some(cmd) = state.and_then(|state| Tray::show_menu(hwnd, pt, state)) {
                 run_command(hwnd, cmd);
@@ -383,18 +403,19 @@ pub(super) fn run_command(hwnd: HWND, cmd: Command) {
             if settings_dlg::focus_if_open() {
                 return;
             }
-            // max_clips limits channel 0; fewer days delete history entries.
+            // max_clips and max_age_days limit channel 0; fewer days delete
+            // history entries.
             let Some((hinst, current, clips, history)) = with_app(|a| {
                 let history = a
                     .reader()
                     .and_then(|r| r.history_times().map_err(|e| e.to_string()))
                     .inspect_err(|e| dlog!("history: {e}"))
                     .unwrap_or_default();
-                (a.hinst, a.settings.clone(), a.channels[DEFAULT_CHANNEL as usize].clips.len(), history)
+                (a.hinst, a.settings.clone(), a.channels[DEFAULT_CHANNEL as usize].clips.clone(), history)
             }) else {
                 return;
             };
-            if let Choice::Save(new) = settings_dlg::show(hinst, &current, clips, &history) {
+            if let Choice::Save(new) = settings_dlg::show(hinst, &current, &clips, &history) {
                 with_app(|a| a.save_settings(hwnd, *new));
             }
         }
@@ -452,6 +473,8 @@ pub(super) fn run_command(hwnd: HWND, cmd: Command) {
         Command::ToggleIncognito => {
             with_app(|a| a.toggle_incognito(hwnd));
         }
+        Command::ClearHistory => clear_history(hwnd),
+        Command::DeleteAllClips => delete_all_clips(hwnd),
         Command::Organizer => {
             if organizer_dlg::focus_if_open() {
                 return;
@@ -467,6 +490,71 @@ pub(super) fn run_command(hwnd: HWND, cmd: Command) {
             let _ = DestroyWindow(hwnd);
         },
     }
+}
+
+/// The tray menu's "Clear history...": asks first, with the count.
+fn clear_history(hwnd: HWND) {
+    let n = with_app(|a| {
+        a.reader()
+            .and_then(|r| r.history_stats().map_err(|e| e.to_string()))
+            .inspect_err(|e| dlog!("history: {e}"))
+            .map_or(0, |(n, _)| n)
+    })
+    .unwrap_or(0);
+    if n == 0 {
+        with_app(|a| a.show_toast(hwnd, strings::TOAST_HISTORY_EMPTY, TOAST_MS * 3));
+        return;
+    }
+    // A modal loop: the app state stays released.
+    if !ask_yes(hwnd, &strings::confirm_clear_history(n)) {
+        return;
+    }
+    with_app(|a| {
+        a.worker.clear_history();
+        a.show_toast(hwnd, strings::TOAST_HISTORY_CLEARED, TOAST_MS * 3);
+    });
+}
+
+/// The tray menu's "Delete all clips...": every clip of every channel,
+/// fixed ones too, after asking. The channels stay.
+fn delete_all_clips(hwnd: HWND) {
+    let Some((clips, channels, fixed)) = with_app(|a| {
+        let all = || a.channels.iter().flat_map(|c| &c.clips);
+        (all().count(), a.channels.iter().filter(|c| !c.clips.is_empty()).count(), all().filter(|m| m.fixed).count())
+    }) else {
+        return;
+    };
+    if clips == 0 {
+        with_app(|a| a.show_toast(hwnd, strings::TOAST_NO_CLIPS, TOAST_MS * 3));
+        return;
+    }
+    if !ask_yes(hwnd, &strings::confirm_delete_all(clips, channels, fixed)) {
+        return;
+    }
+    with_app(|a| {
+        if a.pm.is_active() {
+            a.abort_pm(hwnd, "all clips deleted");
+        }
+        let mut ids = Vec::new();
+        for ch in 0..a.count() {
+            ids.extend(a.channels[ch as usize].clips.drain(..).map(|m| m.id));
+            a.pm.channel_cleared(ch);
+        }
+        a.worker.clear_all();
+        a.forget(&ids);
+        a.update_tip();
+        dlog!("all {} clips deleted (tray menu)", ids.len());
+        a.show_toast(hwnd, &strings::all_clips_deleted_toast(ids.len()), TOAST_MS * 3);
+    });
+}
+
+/// A Yes/No question (No is the default) in front of everything.
+fn ask_yes(hwnd: HWND, text: &str) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
+    };
+    let flags = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST;
+    crate::dlg::message(hwnd, text, strings::CLEAR_TITLE, flags) == IDYES.0
 }
 
 /// What the History window asks for. Runs while the window's modal loop

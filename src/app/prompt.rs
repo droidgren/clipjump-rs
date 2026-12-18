@@ -21,7 +21,7 @@ impl Prompt {
         match self {
             Prompt::Action { .. } => {
                 let mut k: Vec<u32> = (0x30..=0x39).chain(VK_NUMPAD0..=VK_NUMPAD0 + 9).collect();
-                k.extend(b"PTDREHOCXFBL".iter().map(|&c| u32::from(c)));
+                k.extend(b"PTDIREHOCXFBL".iter().map(|&c| u32::from(c)));
                 k.extend([VK_F2, VK_ESCAPE]);
                 k
             }
@@ -59,7 +59,7 @@ impl App {
         match prompt {
             Prompt::Action { keys: false } => {
                 title = strings::ACTION_TITLE.to_string();
-                body = strings::action_menu(self.enabled, self.once != 0);
+                body = strings::action_menu(self.enabled, self.once != 0, self.incognito);
                 let names = self.channels.iter().map(|c| c.name.as_str());
                 lines.push((strings::action_channels(names, self.active), popup::DIM));
             }
@@ -131,6 +131,7 @@ impl App {
                     0x50 => self.pitswap(hwnd),
                     0x54 => self.toggle_once(hwnd),
                     0x44 => self.set_enabled(hwnd, !self.enabled),
+                    0x49 => self.toggle_incognito(hwnd),
                     0x52 if self.modal => self.show_toast(hwnd, strings::TOAST_BUSY, ERROR_TOAST_MS),
                     0x52 => {
                         return Some(Deferred::Rename {

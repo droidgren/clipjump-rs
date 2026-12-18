@@ -18,7 +18,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::dlg::{self, checked, combo_add, combo_select, combo_value, set_check, set_text, text};
 use crate::formats::Format;
 use crate::hotkey::{self, Trigger};
-use crate::model::history_cutoff;
+use crate::model::{ClipMeta, Limits, history_cutoff, over_limits};
+use crate::privacy_dlg::{self, Privacy};
 use crate::res::{self, *};
 use crate::settings::{self, Anchor, MAX_CLIPS_LIMIT, MAX_COORD, MAX_DELAY_MS, MAX_KEEP_DAYS, Settings};
 use crate::{cycle_dlg, dlog, ignore_dlg, strings};
@@ -33,8 +34,8 @@ pub enum Choice {
 struct Ctx<'a> {
     hinst: HINSTANCE,
     initial: Settings,
-    /// Clips in the channel now, to warn before a lower limit deletes some.
-    clips: usize,
+    /// Channel 0's clips now, to warn before new limits delete some.
+    clips: &'a [ClipMeta],
     /// When each history entry was copied, to warn before fewer days delete
     /// some.
     history: &'a [i64],
@@ -42,6 +43,8 @@ struct Ctx<'a> {
     ignore: ignore_dlg::Lists,
     /// The formats Z steps through, as the dialog has them.
     cycle: Vec<Format>,
+    /// The Privacy dialog's settings, as the dialog has them.
+    privacy: Privacy,
     choice: Choice,
     /// Set on the dialog; destroyed when it closes.
     icons: Vec<HICON>,
@@ -62,7 +65,7 @@ pub fn focus_if_open() -> bool {
 }
 
 /// Modal; returns when the dialog closes. Don't hold app state borrowed across it.
-pub fn show(hinst: HINSTANCE, current: &Settings, clips: usize, history: &[i64]) -> Choice {
+pub fn show(hinst: HINSTANCE, current: &Settings, clips: &[ClipMeta], history: &[i64]) -> Choice {
     let mut ctx = Ctx {
         hinst,
         initial: current.clone(),
@@ -70,6 +73,7 @@ pub fn show(hinst: HINSTANCE, current: &Settings, clips: usize, history: &[i64])
         history,
         ignore: (current.ignore_apps.clone(), current.ignore_classes.clone()),
         cycle: current.cycle_formats.clone(),
+        privacy: Privacy::of(current),
         choice: Choice::Cancel,
         icons: Vec::new(),
     };
@@ -107,6 +111,8 @@ fn anchor_label(a: Anchor) -> &'static str {
 fn init(hwnd: HWND, ctx: &mut Ctx) {
     let s = &ctx.initial;
     set_text(hwnd, IDC_MAX_CLIPS, &s.max_clips.to_string());
+    set_text(hwnd, IDC_MAX_AGE, &s.max_age_days.to_string());
+    set_text(hwnd, IDC_PRIVACY_SUMMARY, &ctx.privacy.summary());
     set_check(hwnd, IDC_STORE_DUPLICATES, s.store_duplicates);
     set_check(hwnd, IDC_COPY_TOAST, s.copy_toast);
     set_check(hwnd, IDC_COPY_BEEP, s.copy_beep);
@@ -174,6 +180,14 @@ fn edit_ignore(hwnd: HWND, ctx: &mut Ctx) {
     }
 }
 
+/// "Privacy...": the Privacy dialog, on top of this dialog.
+fn edit_privacy(hwnd: HWND, ctx: &mut Ctx) {
+    if let Some(p) = privacy_dlg::show(ctx.hinst, Some(hwnd), &ctx.privacy) {
+        ctx.privacy = p;
+        set_text(hwnd, IDC_PRIVACY_SUMMARY, &ctx.privacy.summary());
+    }
+}
+
 fn show_cycle(hwnd: HWND, cycle: &[Format]) {
     let names: Vec<&str> = cycle.iter().map(|f| f.name()).collect();
     set_text(hwnd, IDC_CYCLE_SUMMARY, &strings::cycle_summary(&names));
@@ -211,7 +225,7 @@ fn number(hwnd: HWND, id: i32, what: &str, lo: i64, hi: i64) -> Result<i64, Inva
 }
 
 /// The global hotkey edits and their values.
-fn hotkey_fields(s: &Settings) -> [(i32, Option<hotkey::Hotkey>); 9] {
+fn hotkey_fields(s: &Settings) -> [(i32, Option<hotkey::Hotkey>); 11] {
     let keys = settings::hotkeys(s);
     std::array::from_fn(|i| (hotkey_control(keys[i].0).0, keys[i].1))
 }
@@ -228,6 +242,8 @@ fn hotkey_control(name: &str) -> (i32, &'static str) {
         "copy_file_path" => (IDC_COPY_FILE_PATH_KEY, strings::FIELD_COPY_FILE_PATH_KEY),
         "copy_folder_path" => (IDC_COPY_FOLDER_PATH_KEY, strings::FIELD_COPY_FOLDER_PATH_KEY),
         "copy_file_data" => (IDC_COPY_FILE_DATA_KEY, strings::FIELD_COPY_FILE_DATA_KEY),
+        "disable" => (IDC_DISABLE_KEY, strings::FIELD_DISABLE_KEY),
+        "incognito" => (IDC_INCOGNITO_KEY, strings::FIELD_INCOGNITO_KEY),
         _ => (IDC_ONE_TIME_STOP_KEY, strings::FIELD_ONE_TIME_STOP),
     }
 }
@@ -245,6 +261,7 @@ fn program_field(hwnd: HWND, id: i32, what: &str) -> Result<String, Invalid> {
 fn read(hwnd: HWND, ctx: &Ctx) -> Result<Settings, Invalid> {
     let (initial, ignore) = (&ctx.initial, &ctx.ignore);
     let max_clips = number(hwnd, IDC_MAX_CLIPS, strings::FIELD_MAX_CLIPS, 0, MAX_CLIPS_LIMIT as i64)? as u32;
+    let max_age_days = number(hwnd, IDC_MAX_AGE, strings::FIELD_MAX_AGE, 0, MAX_KEEP_DAYS as i64)? as u32;
     let trigger = combo_value(hwnd, IDC_TRIGGER).map(|vk| Trigger { vk: vk as u32 }).unwrap_or(initial.trigger);
     let preview_anchor = selected_anchor(hwnd);
     let (preview_x, preview_y) = if preview_anchor == Anchor::Fixed {
@@ -266,11 +283,14 @@ fn read(hwnd: HWND, ctx: &Ctx) -> Result<Settings, Invalid> {
     let copy_file_path_key = hotkey_field(hwnd, "copy_file_path")?;
     let copy_folder_path_key = hotkey_field(hwnd, "copy_folder_path")?;
     let copy_file_data_key = hotkey_field(hwnd, "copy_file_data")?;
+    let disable_key = hotkey_field(hwnd, "disable")?;
+    let incognito_key = hotkey_field(hwnd, "incognito")?;
     let text_editor = program_field(hwnd, IDC_TEXT_EDITOR, strings::FIELD_TEXT_EDITOR)?;
     let image_editor = program_field(hwnd, IDC_IMAGE_EDITOR, strings::FIELD_IMAGE_EDITOR)?;
     let keep_days = number(hwnd, IDC_KEEP_DAYS, strings::FIELD_KEEP_DAYS, 0, MAX_KEEP_DAYS as i64)? as u32;
-    let s = Settings {
+    let mut s = Settings {
         max_clips,
+        max_age_days,
         store_duplicates: checked(hwnd, IDC_STORE_DUPLICATES),
         copy_toast: checked(hwnd, IDC_COPY_TOAST),
         copy_beep: checked(hwnd, IDC_COPY_BEEP),
@@ -298,12 +318,16 @@ fn read(hwnd: HWND, ctx: &Ctx) -> Result<Settings, Invalid> {
         copy_file_path_key,
         copy_folder_path_key,
         copy_file_data_key,
+        disable_key,
+        incognito_key,
         keep_days,
         store_images: checked(hwnd, IDC_STORE_IMAGES),
         close_after_paste: checked(hwnd, IDC_CLOSE_AFTER_PASTE),
         text_editor,
         image_editor,
+        ..initial.clone()
     };
+    ctx.privacy.clone().apply(&mut s);
     if let Some((name, e)) = settings::hotkey_clash(&s) {
         let (id, what) = hotkey_control(name);
         return Err(Invalid(id, strings::invalid_field(what, &e)));
@@ -330,10 +354,14 @@ fn on_ok(hwnd: HWND, ctx: &mut Ctx) {
             return;
         }
     };
-    if s.max_clips > 0 && s.max_clips != ctx.initial.max_clips && ctx.clips > s.max_clips as usize {
-        let r = message(hwnd, &strings::confirm_trim(ctx.clips, s.max_clips), MB_YESNO | MB_ICONQUESTION);
-        if r != IDYES.0 {
-            return;
+    let limits = |s: &Settings| Limits { max_clips: s.max_clips, max_age_days: s.max_age_days };
+    if limits(&s) != limits(&ctx.initial) {
+        let gone = over_limits(ctx.clips, limits(&s), crate::worker::now_utc_ms());
+        if gone > 0 {
+            let text = strings::confirm_limits(gone, ctx.clips.len(), strings::THEN_SAVE_SETTINGS);
+            if message(hwnd, &text, MB_YESNO | MB_ICONQUESTION) != IDYES.0 {
+                return;
+            }
         }
     }
     if s.keep_days < ctx.initial.keep_days {
@@ -377,6 +405,7 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     IDC_ANCHOR if code == CBN_SELCHANGE => update_fixed(hwnd),
                     IDC_IGNORE_LIST => edit_ignore(hwnd, ctx),
                     IDC_CYCLE_FORMATS => edit_cycle(hwnd, ctx),
+                    IDC_PRIVACY => edit_privacy(hwnd, ctx),
                     _ => return 0,
                 }
                 1
@@ -400,6 +429,12 @@ mod tests {
         let hinst = HINSTANCE(unsafe { GetModuleHandleW(PCWSTR::null()) }.unwrap().0);
         let initial = Settings {
             max_clips: 40,
+            max_age_days: 9,
+            keep_session: false,
+            never_record: vec!["^x".into()],
+            skip_card_numbers: true,
+            sensitive_apps: vec!["KeePassXC.exe".into()],
+            sensitive_minutes: 3,
             store_duplicates: true,
             copy_toast: false,
             copy_beep: true,
@@ -425,6 +460,8 @@ mod tests {
             copy_file_path_key: hotkey::Hotkey::parse("Ctrl+Alt+1").unwrap(),
             copy_folder_path_key: hotkey::Hotkey::parse("Ctrl+Alt+2").unwrap(),
             copy_file_data_key: hotkey::Hotkey::parse("Ctrl+Alt+3").unwrap(),
+            disable_key: hotkey::Hotkey::parse("Ctrl+Alt+D").unwrap(),
+            incognito_key: hotkey::Hotkey::parse("Ctrl+Alt+I").unwrap(),
             keep_days: 7,
             store_images: true,
             close_after_paste: false,
@@ -435,10 +472,11 @@ mod tests {
             let mut ctx = Ctx {
                 hinst,
                 initial: s.clone(),
-                clips: 0,
+                clips: &[],
                 history: &[],
                 ignore: (s.ignore_apps.clone(), s.ignore_classes.clone()),
                 cycle: s.cycle_formats.clone(),
+                privacy: Privacy::of(&s),
                 choice: Choice::Cancel,
                 icons: Vec::new(),
             };

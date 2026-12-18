@@ -9,7 +9,7 @@
 //! refresh (`notify`) when clips change elsewhere.
 //!
 //! Keys in the channel list: Enter makes the channel active, F2 renames, Del
-//! deletes, Alt+Up and Alt+Down move it. In the clip list: Enter previews,
+//! deletes, Alt+Up and Alt+Down move it, Alt+Enter sets its limits. In the clip list: Enter previews,
 //! Space pastes into the window that was in front before, Ctrl+H edits,
 //! Alt+Up and Alt+Down move the clip, Alt+X and Alt+C move or copy it to a
 //! channel, Del deletes. Ctrl+Shift+N makes a new channel, F5 refreshes.
@@ -27,7 +27,7 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_DELETE, VK_DOWN, VK_F2, VK_F5, VK_SHIFT, VK_SPACE, VK_UP,
+    GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_DELETE, VK_DOWN, VK_F2, VK_F5, VK_RETURN, VK_SHIFT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -41,16 +41,19 @@ use windows::core::{PCWSTR, PWSTR};
 
 use crate::dlg::{self, GROW_X, GROW_Y, Layout, MOVE_X, MOVE_Y};
 use crate::history_dlg;
-use crate::model::{ClipMeta, Kind};
+use crate::model::{ClipMeta, Kind, Limits};
 use crate::res::{self, *};
 use crate::store::Payload;
 use crate::wide::to_wide;
-use crate::{channel_dlg, foreground, list, strings, tags_dlg};
+use crate::{channel_dlg, foreground, limits_dlg, list, model, strings, tags_dlg};
 
-/// The channels and their clips (newest first), and the active channel.
+/// The channels and their clips (newest first), their limits, and the
+/// active channel.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub channels: Vec<(String, Vec<ClipMeta>)>,
+    /// By channel; channel 0's are the settings.
+    pub limits: Vec<Limits>,
     pub active: u32,
 }
 
@@ -66,6 +69,8 @@ pub enum Request {
     SetActive(u32),
     /// A channel's clips in a new order, newest first.
     SetOrder(u32, Vec<i64>),
+    /// A channel's limits (channel 0's are saved as the settings).
+    SetLimits(u32, Limits),
     /// Move or copy a clip to a channel (None = a new one).
     MoveClip {
         id: i64,
@@ -95,6 +100,7 @@ const WM_ORG_REFRESH: u32 = WM_APP + 2;
 const CMD_SET_ACTIVE: i32 = 1;
 const CMD_CH_UP: i32 = 2;
 const CMD_CH_DOWN: i32 = 3;
+const CMD_LIMITS: i32 = 4;
 
 /// Clip columns: position, clip, size, copied, from, tags.
 const COL_WIDTHS: [i32; 6] = [44, 0, 64, 120, 96, 90];
@@ -274,7 +280,8 @@ fn fill_channels(hwnd: HWND, ctx: &mut Ctx) {
     ctx.channel = ctx.channel.min(ctx.snap.channels.len().saturating_sub(1));
     lb(hwnd, LB_RESETCONTENT, 0, 0);
     for (i, (name, clips)) in ctx.snap.channels.iter().enumerate() {
-        let label = strings::org_channel_label(i as u32, name, clips.len(), i as u32 == ctx.snap.active);
+        let limits = ctx.snap.limits.get(i).copied().unwrap_or_default();
+        let label = strings::org_channel_label(i as u32, name, clips.len(), i as u32 == ctx.snap.active, limits);
         let w = to_wide(&label);
         lb(hwnd, LB_ADDSTRING, 0, w.as_ptr() as isize);
     }
@@ -292,7 +299,7 @@ fn fill_clips(hwnd: HWND, ctx: &mut Ctx, select: Option<i64>) {
         .enumerate()
         .map(|(i, c)| {
             [
-                wide(&strings::org_position(i + 1, c.fixed)),
+                wide(&strings::org_position(i + 1, c.fixed, c.expires_utc.is_some())),
                 wide(&strings::history_label(c.kind, &c.preview)),
                 wide(&list::human_size(c.size)),
                 wide(&list::local_time(c.created_utc)),
@@ -409,6 +416,33 @@ fn rename_channel(hwnd: HWND, ctx: &mut Ctx) {
     if let Some(n) = new
         && act(hwnd, ctx, Request::RenameChannel(ch, n))
     {
+        refresh(hwnd, ctx, None);
+    }
+}
+
+/// Alt+Enter: the channel's limits, then (asking first if they delete clips)
+/// set them.
+fn channel_limits(hwnd: HWND, ctx: &mut Ctx) {
+    let ch = ctx.channel;
+    let Some((name, clips)) = ctx.snap.channels.get(ch).cloned() else { return };
+    let current = ctx.snap.limits.get(ch).copied().unwrap_or_default();
+    let hinst = ctx.hinst;
+    let prompt = strings::limits_prompt(ch as u32, &name);
+    let note = if ch == 0 { strings::LIMITS_CHANNEL0 } else { strings::LIMITS_OTHER };
+    let Some(new) = modal(hwnd, ctx, |_| limits_dlg::show(hinst, Some(hwnd), &prompt, note, current)) else {
+        return;
+    };
+    if new == current {
+        return;
+    }
+    let gone = model::over_limits(&clips, new, crate::worker::now_utc_ms());
+    if gone > 0 {
+        let text = strings::confirm_limits(gone, clips.len(), strings::THEN_SET_LIMITS);
+        if message(hwnd, &text, MB_YESNO | MB_ICONWARNING) != IDYES.0 {
+            return;
+        }
+    }
+    if act(hwnd, ctx, Request::SetLimits(ch as u32, new)) {
         refresh(hwnd, ctx, None);
     }
 }
@@ -566,6 +600,7 @@ fn channel_menu(hwnd: HWND, ctx: &mut Ctx) {
         (IDC_ORG_RENAME, strings::ORG_MENU_RENAME, true),
         (CMD_CH_UP, strings::ORG_MENU_UP, ch > 1),
         (CMD_CH_DOWN, strings::ORG_MENU_DOWN, ch > 0 && ch + 1 < n),
+        (CMD_LIMITS, strings::ORG_MENU_LIMITS, true),
         (0, "", true),
         (IDC_ORG_DELETE_CHANNEL, strings::ORG_MENU_DELETE_CHANNEL, ch > 0),
         (0, "", true),
@@ -575,6 +610,7 @@ fn channel_menu(hwnd: HWND, ctx: &mut Ctx) {
         CMD_SET_ACTIVE => set_active(hwnd, ctx),
         CMD_CH_UP => move_channel(hwnd, ctx, true),
         CMD_CH_DOWN => move_channel(hwnd, ctx, false),
+        CMD_LIMITS => channel_limits(hwnd, ctx),
         0 => {}
         id => on_command(hwnd, ctx, id, 0),
     }
@@ -650,6 +686,7 @@ fn on_key(hwnd: HWND, ctx: &mut Ctx, list: usize, vk: u16, alt: bool) -> bool {
         (SUB_CHANNELS, _) if alt && vk == VK_DOWN.0 => move_channel(hwnd, ctx, false),
         (SUB_CHANNELS, _) if vk == VK_F2.0 && !alt => rename_channel(hwnd, ctx),
         (SUB_CHANNELS, _) if vk == VK_DELETE.0 && !alt => delete_channel(hwnd, ctx),
+        (SUB_CHANNELS, _) if alt && vk == VK_RETURN.0 => channel_limits(hwnd, ctx),
         (SUB_CLIPS, _) if alt && vk == VK_UP.0 => move_clip(hwnd, ctx, true),
         (SUB_CLIPS, _) if alt && vk == VK_DOWN.0 => move_clip(hwnd, ctx, false),
         (SUB_CLIPS, 0x58) if alt => move_to(hwnd, ctx, false),
@@ -771,7 +808,9 @@ unsafe extern "system" fn key_proc(
         let ctx = unsafe { GetWindowLongPtrW(dlg_hwnd, GWLP_USERDATA) } as *mut Ctx;
         // Alt+X and Alt+C open a dialog: drop their WM_SYSCHAR first, or its
         // loop gets it (and beeps).
-        if msg == WM_SYSKEYDOWN && id == SUB_CLIPS && matches!(wparam.0, 0x43 | 0x58) {
+        if msg == WM_SYSKEYDOWN
+            && ((id == SUB_CLIPS && matches!(wparam.0, 0x43 | 0x58)) || (id == SUB_CHANNELS && wparam.0 == 0x0D))
+        {
             dlg::drop_syschar(h);
         }
         if !ctx.is_null() && on_key(dlg_hwnd, unsafe { &mut *ctx }, id, wparam.0 as u16, msg == WM_SYSKEYDOWN) {
@@ -805,6 +844,7 @@ mod tests {
             tags: String::new(),
             hash: Hash::default(),
             source_exe: None,
+            expires_utc: None,
         }
     }
 
@@ -851,6 +891,7 @@ mod tests {
                     ("one".into(), vec![meta(4, 1, "x")]),
                     ("two".into(), vec![]),
                 ],
+                limits: vec![],
                 active: 0,
             },
             log: Vec::new(),

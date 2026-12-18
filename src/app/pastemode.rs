@@ -232,18 +232,20 @@ impl App {
                     Offered::Other => Some(strings::PM_LIVE_OTHER),
                 };
                 let body = what.map_or_else(|| strings::PM_LIVE_EMPTY.to_string(), strings::pm_live_body);
-                details = strings::pm_details(false, "", format_name);
+                details = strings::pm_details(false, "", format_name, None);
                 if v.format.is_some() {
                     note = Some(strings::PM_FORMAT_LIVE);
                 }
                 (strings::pm_header_live(&channel_name), body)
             }
             Some(Entry::Clip(i)) => {
-                let (id, kind, preview, fixed, tags) = match self.clips().get(i) {
-                    Some(c) => (c.id, c.kind, c.preview.clone(), c.fixed, c.tags.clone()),
-                    None => (0, Kind::Text, String::new(), false, String::new()),
+                let (id, kind, preview, fixed, tags, expires) = match self.clips().get(i) {
+                    Some(c) => (c.id, c.kind, c.preview.clone(), c.fixed, c.tags.clone(), c.expires_utc),
+                    None => (0, Kind::Text, String::new(), false, String::new(), None),
                 };
-                details = strings::pm_details(fixed, &tags, format_name);
+                // A copy from a sensitive program: when it goes (a fixed one stays).
+                let left = expires.filter(|_| !fixed).map(|t| ((t - worker::now_utc_ms()).max(0) + 59_999) / 60_000);
+                details = strings::pm_details(fixed, &tags, format_name, left);
                 note = match v.format {
                     None => None,
                     Some(_) if kind != Kind::Text => Some(strings::PM_FORMAT_TEXT_ONLY),
