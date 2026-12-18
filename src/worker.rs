@@ -111,6 +111,10 @@ enum Job {
     /// Delete the copies from sensitive programs whose time is up.
     Expire,
     ClearHistory,
+    /// Maintenance: `VACUUM` (Compact database).
+    Compact,
+    /// Maintenance: a copy of the database at this path (Back up...).
+    Backup(PathBuf),
     Quit,
 }
 
@@ -165,6 +169,10 @@ pub enum Event {
     HistoryAdded,
     /// History entries were deleted by `keep_days` or Clear all, or edited.
     HistoryRemoved,
+    /// Compact database finished, or why it didn't.
+    Compacted(Result<(), String>),
+    /// Back up finished: where, or why it didn't.
+    BackedUp(PathBuf, Result<(), String>),
     Failed(String),
 }
 
@@ -249,6 +257,14 @@ impl Worker {
 
     pub fn clear_history(&self) {
         let _ = self.jobs.send(Job::ClearHistory);
+    }
+
+    pub fn compact(&self) {
+        let _ = self.jobs.send(Job::Compact);
+    }
+
+    pub fn backup(&self, to: PathBuf) {
+        let _ = self.jobs.send(Job::Backup(to));
     }
 
     pub fn move_clip(&self, id: i64, to: u32) {
@@ -479,6 +495,20 @@ fn run(store: Store, jobs: Receiver<Job>, events: Sender<Event>, notify: isize, 
             }
             Job::Expire => out.extend(expire(&store)),
             Job::ClearHistory => out.extend(trim_history(&store, &w.config, true)),
+            Job::Compact => {
+                let r = store.compact().map_err(|e| e.to_string());
+                dlog!("compact: {}", r.as_ref().err().map_or("done", String::as_str));
+                out.push(Event::Compacted(r));
+            }
+            Job::Backup(to) => {
+                // A file the user chose to replace: VACUUM INTO wants none.
+                let r = match std::fs::remove_file(&to) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                    _ => store.backup_to(&to).map_err(|e| e.to_string()),
+                };
+                dlog!("backup: {}", r.as_ref().err().map_or("done", String::as_str));
+                out.push(Event::BackedUp(to, r));
+            }
             Job::ClearAll => match store.clear_all() {
                 Ok(ids) => {
                     dlog!("all {} clips deleted", ids.len());

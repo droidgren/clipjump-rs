@@ -11,6 +11,7 @@ build = "build.rs"
 windows = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Globalization",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
     "Win32_Networking_WinHttp",
@@ -35,8 +36,11 @@ windows = { version = "0.101.0", features = [
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# The `implement` macro (src/a11y.rs) names this crate; windows already uses it.
+windows-core = "0.101.0"
 # The settings file (PLAN.md §6): format-preserving, so saves keep comments.
 toml_edit = { version = "0.25.21", default-features = false, features = ["parse", "display"] }
 # Only with the bundled-sqlite feature (PLAN.md §6).

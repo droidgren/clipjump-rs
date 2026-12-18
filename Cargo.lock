@@ -27,6 +27,7 @@ dependencies = [
  "regex-lite",
  "toml_edit",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

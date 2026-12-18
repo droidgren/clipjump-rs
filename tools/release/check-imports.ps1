@@ -35,7 +35,8 @@ if (-not $Exe) {
 $allowed = @(
     'kernel32.dll', 'user32.dll', 'gdi32.dll', 'advapi32.dll', 'shell32.dll', 'comctl32.dll', 'wtsapi32.dll',
     'ntdll.dll', 'ole32.dll', 'oleaut32.dll', 'combase.dll', 'windowscodecs.dll', 'oleacc.dll',
-    'bcryptprimitives.dll', 'winhttp.dll', 'api-ms-win-core-synch-l1-*.dll', 'api-ms-win-shcore-scaling-l1-*.dll'
+    'bcryptprimitives.dll', 'winhttp.dll', 'dwmapi.dll', 'uxtheme.dll', 'api-ms-win-core-synch-l1-*.dll',
+    'api-ms-win-shcore-scaling-l1-*.dll'
 )
 
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'

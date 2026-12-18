@@ -10,8 +10,9 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    COLOR_WINDOW, CreateFontIndirectW, DeleteObject, GetDC, GetMonitorInfoW, GetTextMetricsW, HBRUSH, HFONT, HGDIOBJ,
-    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, ReleaseDC, SelectObject, TEXTMETRICW,
+    COLOR_WINDOW, CreateFontIndirectW, CreateSolidBrush, DeleteObject, FillRect, GetDC, GetMonitorInfoW,
+    GetTextMetricsW, HBRUSH, HDC, HFONT, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, ReleaseDC,
+    SelectObject, SetBkColor, SetTextColor, TEXTMETRICW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI, SystemParametersInfoForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -19,16 +20,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, ES_AUTOHSCROLL, GWLP_USERDATA, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, NONCLIENTMETRICSW, PostMessageW, RegisterClassExW, SPI_GETNONCLIENTMETRICS,
-    SW_HIDE, SW_SHOW, SendMessageW, SetWindowLongPtrW, ShowWindow, WINDOW_STYLE, WM_ACTIVATE, WM_CHAR, WM_COMMAND,
-    WM_KEYDOWN, WM_SETFOCUS, WM_SETFONT, WNDCLASSEXW, WS_BORDER, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-    WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, ES_AUTOHSCROLL, GWLP_USERDATA, GetClientRect, GetWindowLongPtrW,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, NONCLIENTMETRICSW, PostMessageW, RegisterClassExW,
+    SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_SHOW, SendMessageW, SetWindowLongPtrW, ShowWindow, WINDOW_STYLE, WM_ACTIVATE,
+    WM_CHAR, WM_COMMAND, WM_CTLCOLOREDIT, WM_ERASEBKGND, WM_KEYDOWN, WM_SETFOCUS, WM_SETFONT, WNDCLASSEXW, WS_BORDER,
+    WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::{PCWSTR, w};
 
 use crate::wide::to_wide;
-use crate::{foreground, strings};
+use crate::{foreground, strings, theme};
 
 /// The text changed.
 pub const SB_CHANGED: usize = 1;
@@ -248,8 +249,38 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
+        // Dark mode: the box and its edit in the popup's dark colors.
+        WM_CTLCOLOREDIT if theme::is_dark() => {
+            let p = theme::palette();
+            let dc = HDC(wparam.0 as *mut c_void);
+            unsafe {
+                SetTextColor(dc, theme::colorref(p.fg));
+                SetBkColor(dc, theme::colorref(p.bg));
+            }
+            LRESULT(dark_brush().0 as isize)
+        }
+        WM_ERASEBKGND if theme::is_dark() => {
+            let dc = HDC(wparam.0 as *mut c_void);
+            let mut r = RECT::default();
+            unsafe {
+                let _ = GetClientRect(hwnd, &mut r);
+                FillRect(dc, &r, dark_brush());
+            }
+            LRESULT(1)
+        }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
+}
+
+/// The dark background brush, made once and kept for the life of the process.
+fn dark_brush() -> HBRUSH {
+    static BRUSH: AtomicIsize = AtomicIsize::new(0);
+    let mut b = BRUSH.load(Ordering::Relaxed);
+    if b == 0 {
+        b = unsafe { CreateSolidBrush(theme::colorref(theme::DARK.bg)) }.0 as isize;
+        BRUSH.store(b, Ordering::Relaxed);
+    }
+    HBRUSH(b as *mut c_void)
 }
 
 /// The edit control: the keys that steer search-paste mode.

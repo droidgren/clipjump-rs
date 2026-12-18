@@ -107,6 +107,17 @@ pub fn request_exit() -> i32 {
     }
 }
 
+/// `--after <pid>`: waits up to 10 s for the copy that restarted us to end,
+/// so its database and single-instance mutex are free.
+pub fn wait_for(pid: u32) {
+    unsafe {
+        if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            let _ = WaitForSingleObject(h, 10_000);
+            let _ = CloseHandle(h);
+        }
+    }
+}
+
 /// Called in the second instance before it exits.
 pub fn notify_running() {
     unsafe {

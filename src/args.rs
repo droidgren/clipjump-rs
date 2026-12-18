@@ -20,6 +20,9 @@ pub struct Args {
     /// `--paste`, `--add`, `--channel`, `--clear` or `--clear-all`: a command
     /// for the running copy.
     pub remote: Option<Command>,
+    /// `--after <pid>`: wait for that process to end before starting (the
+    /// restart after Maintenance > Restore).
+    pub after: Option<u32>,
 }
 
 impl Args {
@@ -41,6 +44,10 @@ impl Args {
                     return Err("Give one command at a time.".into());
                 }
                 out.remote = Some(cmd);
+            } else if s == "--after" {
+                let pid = it.next().ok_or("--after needs a process id")?;
+                let pid = pid.to_string_lossy();
+                out.after = Some(pid.parse().map_err(|_| format!("--after: {pid:?} isn't a process id"))?);
             } else if s == "--data" {
                 let dir = it.next().ok_or("--data needs a folder")?;
                 out.data_dir = Some(non_empty(dir.into())?);
@@ -121,6 +128,9 @@ mod tests {
         assert_eq!(b.data_dir, Some(PathBuf::from("rel")));
         assert!(b.list && !b.debug && !b.exit);
         assert!(parse(&["--exit"]).unwrap().exit);
+        assert_eq!(parse(&["--after", "1234", "--debug"]).unwrap().after, Some(1234));
+        assert!(parse(&["--after", "x"]).is_err());
+        assert!(parse(&["--after"]).is_err());
         let v = parse(&["--version"]).unwrap();
         assert!(v.version && !v.list && !v.exit);
     }

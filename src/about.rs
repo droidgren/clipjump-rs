@@ -14,7 +14,7 @@ use crate::app::WM_APP_COMMAND;
 use crate::paths::{Install, Mode, Paths};
 use crate::tray::Command;
 use crate::wide::to_wide;
-use crate::{dlog, foreground, launch, res, strings};
+use crate::{dlog, foreground, launch, res, store, strings};
 
 /// The href of About's "Check for updates..." link (`strings::ABOUT_CHECK_UPDATES`).
 const UPDATE_LINK: &str = "clipjump-rs:check-updates";
@@ -49,10 +49,11 @@ pub fn show(hinst: HINSTANCE, paths: &Paths, app: HWND) {
         strings::ADMIN_PASSTHROUGH
     };
     let details = to_wide(&format!(
-        "{}\n{install}\nMode: {mode}\nSettings: {}\nData: {}\n\n{admin}",
+        "{}\n{install}\nMode: {mode}\nSettings: {}\nData: {}\n{}\n\n{admin}",
         strings::build_line(),
         paths.settings_file().display(),
-        paths.data_dir().display()
+        paths.data_dir().display(),
+        strings::database_line(store::upkeep::size_on_disk(&paths.db_file()))
     ));
     let show_details = to_wide(strings::ABOUT_DETAILS_SHOW);
     let hide_details = to_wide(strings::ABOUT_DETAILS_HIDE);

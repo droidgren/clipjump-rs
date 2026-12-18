@@ -177,6 +177,12 @@ fn api() -> Result<&'static Api> {
     r.as_ref().map_err(|e| Error::other(e.clone()))
 }
 
+/// The SQLite version number in use, such as 3053004.
+pub fn version_number() -> Result<c_int> {
+    let api = api()?;
+    Ok(unsafe { (api.libversion_number)() })
+}
+
 /// The SQLite version in use, such as "3.53.4".
 pub fn version() -> Result<String> {
     let api = api()?;

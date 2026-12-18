@@ -4,8 +4,10 @@
 
 #![windows_subsystem = "windows"]
 
+mod a11y;
 mod about;
 mod app;
+mod appearance_dlg;
 mod args;
 mod capture;
 mod caret;
@@ -15,6 +17,7 @@ mod cycle_dlg;
 mod dlg;
 mod edit;
 mod explorer;
+mod file_dlg;
 mod foreground;
 mod formats;
 mod formats_dlg;
@@ -46,6 +49,7 @@ mod startup;
 mod store;
 mod strings;
 mod tags_dlg;
+mod theme;
 mod tray;
 mod update;
 mod wide;
@@ -103,6 +107,11 @@ fn main() {
         std::process::exit(code);
     }
 
+    // The restart after a restore: the old copy is still ending.
+    if let Some(pid) = args.after {
+        instance::wait_for(pid);
+    }
+
     // Before touching the disk: a second instance only notifies and exits.
     let instance = match instance::acquire() {
         instance::Acquire::First(guard) => guard,
@@ -135,7 +144,7 @@ fn main() {
         paths.root.display()
     );
 
-    let store = match open_store(&paths) {
+    let (store, note) = match open_store(&paths) {
         Ok(s) => s,
         Err(e) => {
             dlog!("fatal: {e}");
@@ -144,7 +153,7 @@ fn main() {
         }
     };
 
-    let code = match app::run(paths, store) {
+    let code = match app::run(paths, store, note) {
         Ok(c) => c,
         Err(e) => {
             dlog!("fatal: {e}");
@@ -199,13 +208,26 @@ fn eprint_line(text: &str) {
     let _ = writeln!(std::io::stderr(), "{text}");
 }
 
-fn open_store(paths: &paths::Paths) -> Result<store::Store, String> {
+/// Opens the database, after putting a restored backup in place (Maintenance
+/// > Restore). The second value is a note about that restore, for a toast.
+fn open_store(paths: &paths::Paths) -> Result<(store::Store, Option<String>), String> {
     let db = paths.db_file();
     let fail = |e: &dyn std::fmt::Display| format!("Cannot open the clip database\n{}\n\n{e}", db.display());
     std::fs::create_dir_all(paths.data_dir()).map_err(|e| fail(&e))?;
+    let note = match store::upkeep::finish_restore(&db) {
+        Ok(false) => None,
+        Ok(true) => {
+            dlog!("restore: the backup is in place");
+            Some(strings::RESTORED_NOTE.to_string())
+        }
+        Err(e) => {
+            dlog!("restore: {e}");
+            Some(strings::restore_not_finished(&e))
+        }
+    };
     let s = store::Store::open(&db).map_err(|e| fail(&e))?;
     dlog!("database {} (SQLite {})", db.display(), store::sqlite::version().unwrap_or_default());
-    Ok(s)
+    Ok((s, note))
 }
 
 /// Release builds use panic=abort, so without this a panic would vanish

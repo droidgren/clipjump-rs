@@ -89,6 +89,7 @@ BEGIN
     PUSHBUTTON      "Formats for &Z...", 1035, 205, 294, 66, 14
 
     AUTOCHECKBOX    "R&un Clipjump Rust when you log on to Windows", 1012, 9, 324, 260, 10
+    PUSHBUTTON      "Appearance...", 1043, 286, 322, 70, 14
 
     GROUPBOX        "History", -1, 286, 4, 267, 76
     LTEXT           "Remem&ber copies for", -1, 294, 19, 72, 8
@@ -317,6 +318,27 @@ BEGIN
     LTEXT           "minutes (1 to 1440)", -1, 133, 194, 100, 8
     DEFPUSHBUTTON   "OK", IDOK, 189, 215, 50, 14
     PUSHBUTTON      "Cancel", IDCANCEL, 243, 215, 50, 14
+END
+
+// Appearance (the Settings dialog's Appearance..., src/appearance_dlg.rs).
+113 DIALOGEX 0, 0, 260, 126
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "Appearance - Clipjump Rust"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "&Colors", -1, 7, 9, 64, 8
+    COMBOBOX        2101, 74, 7, 100, 60, CBS_DROPDOWNLIST | WS_TABSTOP
+    LTEXT           "Preview text &size", -1, 7, 27, 64, 8
+    EDITTEXT        2102, 74, 25, 30, 12, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "points (6 to 36; 0 = Windows' size)", -1, 109, 27, 144, 8
+    LTEXT           "Preview &lines", -1, 7, 45, 64, 8
+    EDITTEXT        2103, 74, 43, 30, 12, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "at most, of a clip's text (1 to 40)", -1, 109, 45, 144, 8
+    AUTOCHECKBOX    "Show &where and when a clip was copied, under the preview", 2104, 7, 62, 246, 10
+    LTEXT           "Dark colors are used by the preview, the notes, title bars and lists; the other parts of the windows stay light.", -1, 7, 79, 246, 16
+    DEFPUSHBUTTON   "OK", IDOK, 149, 105, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 203, 105, 50, 14
 END
 
 // Several lines of text: the Channel Organizer's New clip (src/tags_dlg.rs

@@ -10,6 +10,10 @@ pub fn clip_count(n: usize) -> String {
     if n == 1 { "1 clip".into() } else { format!("{n} clips") }
 }
 
+pub fn channel_count(n: usize) -> String {
+    if n == 1 { "1 channel".into() } else { format!("{n} channels") }
+}
+
 /// The tray tooltip: "Clipjump Rust {Default} — 3 clips".
 pub fn tray_tip(channel: &str, n: usize) -> String {
     format!("{TRAY_TIP} {{{channel}}} \u{2014} {}", clip_count(n))
@@ -219,22 +223,44 @@ pub fn regex_error(err: &str) -> String {
     format!("The search text is not a valid regular expression: {err}")
 }
 
-/// Most lines of clip text a preview shows.
-pub const PREVIEW_LINES: usize = 12;
 /// Most characters of clip text a preview shows.
 pub const PREVIEW_CHARS: usize = 250;
 
-/// The clip text as the preview shows it: at most `PREVIEW_LINES` lines and
-/// `PREVIEW_CHARS` characters, with "…" if cut short. `more`: the stored
-/// preview is already a cut of a longer text.
-pub fn preview_body(preview: &str, more: bool) -> String {
+/// The preview's footer (`preview_footer`): where and when a clip was copied.
+pub fn pm_footer(source: Option<&str>, age_ms: i64) -> String {
+    match source.filter(|s| !s.is_empty()) {
+        Some(s) => format!("Copied in {s}, {}", ago(age_ms)),
+        None => format!("Copied {}", ago(age_ms)),
+    }
+}
+
+/// How long ago, roughly: "just now", "5 minutes ago", "3 hours ago",
+/// "2 days ago", "4 months ago", "2 years ago". A time in the future (the
+/// clock was set back) is "just now".
+pub fn ago(ms: i64) -> String {
+    let min = ms / 60_000;
+    let (n, unit) = match min {
+        ..1 => return "just now".into(),
+        1..60 => (min, "minute"),
+        60..1440 => (min / 60, "hour"),
+        1440..43_200 => (min / 1440, "day"),
+        43_200..525_600 => (min / 43_200, "month"),
+        _ => (min / 525_600, "year"),
+    };
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+}
+
+/// The clip text as the preview shows it: at most `lines` lines (the
+/// `preview_lines` setting) and `PREVIEW_CHARS` characters, with "…" if cut
+/// short. `more`: the stored preview is already a cut of a longer text.
+pub fn preview_body(preview: &str, more: bool, lines: usize) -> String {
     if preview.trim().is_empty() {
         return PM_BLANK.to_string();
     }
     let mut out = String::new();
     let mut cut = more;
     for (i, line) in preview.split('\n').enumerate() {
-        if i == PREVIEW_LINES {
+        if i == lines.max(1) {
             cut = true;
             break;
         }
@@ -413,6 +439,66 @@ pub const MENU_INCOGNITO: &str = "&Incognito";
 pub const MENU_ORGANIZER: &str = "Channel &Organizer...";
 pub const MENU_CLEAR_HISTORY: &str = "&Clear history...";
 pub const MENU_DELETE_ALL_CLIPS: &str = "Delete a&ll clips...";
+pub const MENU_MAINTENANCE: &str = "&Maintenance";
+pub const MENU_COMPACT: &str = "&Compact database";
+pub const MENU_BACKUP: &str = "&Back up...";
+pub const MENU_RESTORE: &str = "&Restore...";
+
+// Maintenance (tray menu): the database's upkeep.
+
+pub const BACKUP_TITLE: &str = "Back up the clips - Clipjump Rust";
+pub const RESTORE_TITLE: &str = "Restore the clips - Clipjump Rust";
+pub const TOAST_COMPACTING: &str = "Compacting the database...";
+pub fn compacted_toast(before: u64, after: u64) -> String {
+    format!("Database compacted: {} \u{2192} {}", crate::list::human_size(before), crate::list::human_size(after))
+}
+pub fn compact_failed_toast(e: &str) -> String {
+    format!("Cannot compact the database: {e}")
+}
+/// The file name a backup is offered under, with today's date.
+pub fn backup_name(date: &str) -> String {
+    format!("clipjump-rs-backup-{date}.db")
+}
+pub fn backed_up_toast(path: &str, size: u64) -> String {
+    format!("Backed up to {path} ({})", crate::list::human_size(size))
+}
+pub fn backup_failed(e: &str) -> String {
+    format!("The backup failed: {e}")
+}
+pub fn backup_needs(version: &str) -> String {
+    format!(
+        "Back up and Restore need SQLite 3.27 or later, and this Windows has {version}. Copy the data folder \
+         while Clipjump Rust isn't running instead."
+    )
+}
+/// The question before a restore. `info`: what the backup holds.
+pub fn confirm_restore(file: &str, info: crate::store::upkeep::BackupInfo) -> String {
+    format!(
+        "Restore {} in {} and {} from {file}?\n\nThe clips, channels and history you have now are replaced \
+         (the settings stay). Clipjump Rust restarts, and keeps the database it had as \
+         clipjump-rs.db.before-restore in the data folder.",
+        clip_count(info.clips as usize),
+        channel_count(info.channels as usize),
+        if info.history == 1 { "1 history entry".to_string() } else { format!("{} history entries", info.history) }
+    )
+}
+pub fn restore_refused(file: &str, e: &str) -> String {
+    format!("{file} can't be restored: {e}")
+}
+pub fn restore_failed(e: &str) -> String {
+    format!("The restore failed: {e}")
+}
+pub fn restart_failed(e: &str) -> String {
+    format!("Clipjump Rust couldn't restart itself ({e}). Exit it and start it again to finish the restore.")
+}
+pub const RESTORED_NOTE: &str =
+    "Restored from the backup. The database before it is kept as clipjump-rs.db.before-restore.";
+pub fn restore_not_finished(e: &str) -> String {
+    format!("The backup wasn't restored ({e}); the clips you had are still there.")
+}
+pub fn database_line(size: u64) -> String {
+    format!("Database: {}", crate::list::human_size(size))
+}
 
 // Clear history and Delete all clips (tray menu).
 
@@ -873,6 +959,8 @@ pub fn quick_paste_channel(c: u32) -> String {
     format!("channel {c}")
 }
 pub const FIELD_SENSITIVE_MINUTES: &str = "The minutes to keep copies from sensitive programs";
+pub const FIELD_PREVIEW_FONT: &str = "The preview's text size";
+pub const FIELD_PREVIEW_LINES: &str = "The preview's lines";
 pub const FIELD_TEXT_EDITOR: &str = "The text editor";
 pub const FIELD_IMAGE_EDITOR: &str = "The image editor";
 
@@ -909,6 +997,10 @@ pub fn ignore_summary(programs: usize, classes: usize) -> String {
 // Privacy (the Settings dialog's Privacy...).
 
 pub const PRIVACY_TITLE: &str = "Privacy - Clipjump Rust";
+pub const APPEARANCE_TITLE: &str = "Appearance - Clipjump Rust";
+pub const THEME_SYSTEM: &str = "Like Windows' apps";
+pub const THEME_LIGHT: &str = "Light";
+pub const THEME_DARK: &str = "Dark";
 /// The Settings dialog's line about the privacy settings.
 pub fn privacy_summary(keep_session: bool, patterns: usize, cards: bool, sensitive: usize) -> String {
     let mut parts = Vec::new();
@@ -1156,32 +1248,51 @@ mod tests {
 
     #[test]
     fn preview_body_short_text_is_unchanged() {
-        assert_eq!(preview_body("hello", false), "hello");
-        assert_eq!(preview_body("a\r\nb\r\n", false), "a\nb\n");
-        assert_eq!(preview_body("hello", true), "hello\u{2026}");
+        assert_eq!(preview_body("hello", false, 12), "hello");
+        assert_eq!(preview_body("a\r\nb\r\n", false, 12), "a\nb\n");
+        assert_eq!(preview_body("hello", true, 12), "hello\u{2026}");
+    }
+
+    #[test]
+    fn footer_and_ago() {
+        assert_eq!(ago(-5_000), "just now");
+        assert_eq!(ago(59_999), "just now");
+        assert_eq!(ago(60_000), "1 minute ago");
+        assert_eq!(ago(59 * 60_000), "59 minutes ago");
+        assert_eq!(ago(60 * 60_000), "1 hour ago");
+        assert_eq!(ago(47 * 3_600_000), "1 day ago");
+        assert_eq!(ago(48 * 3_600_000), "2 days ago");
+        assert_eq!(ago(31 * 86_400_000), "1 month ago");
+        assert_eq!(ago(800 * 86_400_000), "2 years ago");
+        assert_eq!(pm_footer(Some("notepad.exe"), 300_000), "Copied in notepad.exe, 5 minutes ago");
+        assert_eq!(pm_footer(None, 0), "Copied just now");
+        assert_eq!(pm_footer(Some(""), 0), "Copied just now");
     }
 
     #[test]
     fn preview_body_blank() {
-        assert_eq!(preview_body(" \r\n\t ", false), PM_BLANK);
-        assert_eq!(preview_body("", true), PM_BLANK);
+        assert_eq!(preview_body(" \r\n\t ", false, 12), PM_BLANK);
+        assert_eq!(preview_body("", true, 12), PM_BLANK);
     }
 
     #[test]
     fn preview_body_limits_lines_and_chars() {
         let many: String = (0..30).map(|i| format!("line {i}\n")).collect();
-        let b = preview_body(&many, false);
-        assert_eq!(b.lines().count(), PREVIEW_LINES);
+        let b = preview_body(&many, false, 12);
+        assert_eq!(b.lines().count(), 12);
         assert!(b.ends_with("line 11\u{2026}"), "{b}");
+        let b = preview_body(&many, false, 3);
+        assert_eq!(b, "line 0\nline 1\nline 2\u{2026}");
+        assert_eq!(preview_body(&many, false, 0), "line 0\u{2026}");
 
         let long = "\u{e9}".repeat(PREVIEW_CHARS + 10);
-        let b = preview_body(&long, false);
+        let b = preview_body(&long, false, 12);
         assert_eq!(b.chars().count(), PREVIEW_CHARS + 1);
         assert!(b.ends_with('\u{2026}'));
 
         // A cut right after spaces doesn't leave them before the ellipsis.
         let spaced = format!("{}{}", "x".repeat(PREVIEW_CHARS - 2), "     tail");
-        assert!(preview_body(&spaced, false).ends_with("x\u{2026}"));
+        assert!(preview_body(&spaced, false, 12).ends_with("x\u{2026}"));
     }
 
     #[test]
