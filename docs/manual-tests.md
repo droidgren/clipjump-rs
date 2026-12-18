@@ -666,7 +666,7 @@ Steps 1–3 run on this computer; the rest need the branch on GitHub. Set PATH a
 - [x] **1.** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (also with `--features bundled-sqlite` and `--features uiaccess`), `cargo test`, `cargo test --features bundled-sqlite`.\
   **Expected:** No output from fmt, no warnings, every test passes. (Checked 2026-12-18.)
 - [x] **2.** `powershell -ExecutionPolicy Bypass -File tools\release\check-imports.ps1 -Exe <release exe>`; then the same on `C:\Windows\System32\cmd.exe`.\
-  **Expected:** OK with the DLLs of the README's Size section, `winhttp.dll` among them; cmd.exe fails, listing the DLLs not allowed. (Checked 2026-12-18.)
+  **Expected:** OK with the DLLs on check-imports.ps1's allowlist, `winhttp.dll` among them; cmd.exe fails, listing the DLLs not allowed. (Checked 2026-12-18.)
 - [x] **3.** `tools\release\check.ps1 -Tag v0.7.0` (after `bump.ps1 0.7.0`), and `-Tag v9.9.9`.\
   **Expected:** OK and `target\release-notes.md` holds the 0.7.0 section; v9.9.9 fails, naming the version in `Cargo.toml`. (Checked 2026-12-18.)
 - [x] **4.** Push the branch and open a pull request.\

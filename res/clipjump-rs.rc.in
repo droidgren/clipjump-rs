@@ -110,7 +110,7 @@ BEGIN
     EDITTEXT        1024, 368, 139, 88, 12, ES_AUTOHSCROLL
     LTEXT           "Channel Organizer", -1, 294, 155, 72, 8
     EDITTEXT        1033, 368, 153, 88, 12, ES_AUTOHSCROLL
-    LTEXT           "Hold (copy, don't record)", -1, 294, 169, 72, 8
+    LTEXT           "Hold clip", -1, 294, 169, 72, 8
     EDITTEXT        1032, 368, 167, 88, 12, ES_AUTOHSCROLL
     LTEXT           "Copy file paths", -1, 294, 183, 72, 8
     EDITTEXT        1029, 368, 181, 88, 12, ES_AUTOHSCROLL

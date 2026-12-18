@@ -5,7 +5,6 @@ Checks that the release exes import only the system DLLs on the allowlist.
 .DESCRIPTION
 Runs dumpbin /dependents on each exe (M0 check 13: "system DLLs only") and
 fails on any DLL, normal or delay-loaded, that isn't on the allowlist below.
-The allowlist is the one in the README's Size section: change both together.
 dumpbin comes from the newest Visual Studio with the C++ tools, found with
 vswhere.
 

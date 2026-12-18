@@ -4,6 +4,12 @@ All notable changes to Clipjump Rust are listed here, newest first. The format f
 
 ## [Unreleased]
 
+### Fixed
+- **Settings dialog:** the label of the Hold clip key was cut off ("Hold (copy, don't"). It now reads "Hold clip".
+
+### Changed
+- README: rewritten and reorganized, with screenshots (`docs/screenshots`). The Size section is gone; the list of DLLs the exes may import is now only in `tools\release\check-imports.ps1`.
+
 ## [0.10.1] - 2026-12-18
 
 Fixes found by running M14's manual checks in Windows Sandbox, and a setting for copies marked private. The database stays as 0.10.0 left it; the settings file gets `skip_private` when the Settings dialog saves.
