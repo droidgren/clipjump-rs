@@ -14,7 +14,9 @@ sandbox (only one sandbox runs at a time). The sandbox runs the tests, writes
 In the sandbox (no -Prepare) it runs:
 - just for me, as a basic user (runas /trustlevel): install, start, update
   while running (--exit), --exit, uninstall with /DeleteData;
-- for all users, as administrator: install over a planted M9 certificate,
+- for all users, as administrator: install and uninstall on the fresh
+  computer (before anything has used LocalMachine\My), then install over a
+  planted M9 certificate,
   start, update while running, uninstall; a folder outside Program Files and
   /CurrentUser while elevated are refused.
 Clipjump Rust never touches the computer's clipboard there: clipboard
@@ -117,8 +119,13 @@ function Invoke-Elevated([string]$Exe, [string]$Arguments) {
     return $p.ExitCode
 }
 
+# Our certificates in a LocalMachine store ('Cert:\LocalMachine\My' or
+# '...\Root'), read with X509Store: the Cert: drive can miss a certificate
+# made since it was first used.
 function Get-Ours([string]$Store, [string]$Which) {
-    @(Get-ChildItem $Store | Where-Object { $_.Subject -eq $Which })
+    $s = New-Object System.Security.Cryptography.X509Certificates.X509Store -ArgumentList (Split-Path -Leaf $Store), 'LocalMachine'
+    $s.Open('ReadOnly')
+    try { @($s.Certificates | Where-Object { $_.Subject -eq $Which }) } finally { $s.Close() }
 }
 
 function Wait-Until([scriptblock]$Condition, [int]$TimeoutS = 20) {
@@ -193,6 +200,22 @@ try {
     if (-not $elevated) {
         Note 'SKIPPED: the sandbox session is not elevated.'
     } else {
+        # First, while nothing has used LocalMachine\My on this computer: up
+        # to 0.10.0 the signing failed exactly then (the Cert: drive didn't
+        # see the certificate it had just made), so a first install for all
+        # users failed and a second one worked.
+        $rc = Invoke-Elevated $Setup '/S /AllUsers'
+        Check 'fresh computer: install exit code 0' ($rc -eq 0) "$rc"
+        $sig = Get-AuthenticodeSignature (Join-Path $MachineDir 'clipjump-rs.exe')
+        Check 'fresh computer: signature Valid' ($sig.Status -eq 'Valid') "$($sig.Status)"
+        Check 'fresh computer: no key left' ((Get-Ours 'Cert:\LocalMachine\My' $Subject).Count -eq 0)
+        Check 'fresh computer: one trusted root' ((Get-Ours 'Cert:\LocalMachine\Root' $Subject).Count -eq 1)
+        $rc = Invoke-Elevated (Join-Path $MachineDir 'uninstall.exe') "/S _?=$MachineDir"
+        Check 'fresh computer: uninstall exit code 0' ($rc -eq 0) "$rc"
+        Check 'fresh computer: no trusted root after uninstall' ((Get-Ours 'Cert:\LocalMachine\Root' $Subject).Count -eq 0)
+        # In place (_?=), the uninstaller can't delete itself.
+        Remove-Item -Recurse -Force $MachineDir -ErrorAction SilentlyContinue
+
         $rc = Invoke-Elevated $Setup '/S /CurrentUser'
         Check 'elevated /CurrentUser refused (2)' ($rc -eq 2) "$rc"
         $rc = Invoke-Elevated $Setup '/S /AllUsers /D=C:\Elsewhere'

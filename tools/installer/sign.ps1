@@ -28,7 +28,13 @@ $Subject = 'CN=Clipjump Rust (this computer)'
 # The certificate M9's tools\uiaccess\install.ps1 trusted.
 $M9Subject = 'CN=Clipjump Rust local code signing'
 $My = 'Cert:\LocalMachine\My'
-$Root = 'Cert:\LocalMachine\Root'
+# The stores by name, for X509Store. The Cert: drive isn't used to find or
+# delete certificates: on a computer where nothing has used LocalMachine\My
+# before, it doesn't see the certificate New-SelfSignedCertificate has just
+# made there, so deleting it by its Cert: path fails (and a search by the
+# drive finds nothing, which would leave the key behind).
+$MyName = 'My'
+$RootName = 'Root'
 
 function Stop-WithError([string]$Why) {
     Write-Output "ERROR: $Why"
@@ -39,17 +45,50 @@ if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
     Stop-WithError "PowerShell runs in $($ExecutionContext.SessionState.LanguageMode) mode on this computer (application control), so the setup can't sign Clipjump Rust."
 }
 
-# Certificates of ours in a store; -DeleteKey also deletes a private key.
-function Remove-Certificates([string]$Store, [scriptblock]$Which, [switch]$DeleteKey) {
-    foreach ($c in @(Get-ChildItem $Store | Where-Object $Which)) {
-        if ($DeleteKey) { Remove-Item -LiteralPath $c.PSPath -DeleteKey } else { Remove-Item -LiteralPath $c.PSPath }
+function Open-Store([string]$Name, [string]$Mode) {
+    $store = New-Object System.Security.Cryptography.X509Certificates.X509Store -ArgumentList $Name, 'LocalMachine'
+    $store.Open($Mode)
+    $store
+}
+
+# How many certificates in a LocalMachine store match $Which.
+function Get-CertificateCount([string]$Name, [scriptblock]$Which) {
+    $store = Open-Store $Name 'ReadOnly'
+    try { @($store.Certificates | Where-Object $Which).Count } finally { $store.Close() }
+}
+
+# Deletes a certificate's private key: a CNG key (what
+# New-SelfSignedCertificate makes) or an older CryptoAPI one.
+function Remove-PrivateKey($Cert) {
+    if (-not $Cert.HasPrivateKey) { return }
+    $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($Cert)
+    if ($rsa -is [System.Security.Cryptography.RSACng]) {
+        $rsa.Key.Delete()
+    } elseif ($rsa -is [System.Security.Cryptography.RSACryptoServiceProvider]) {
+        $rsa.PersistKeyInCsp = $false
+        $rsa.Clear()
+    } else {
+        throw "The key of $($Cert.Subject) is of a kind this setup can't delete."
+    }
+}
+
+# Certificates of ours in a LocalMachine store; -DeleteKey also deletes a
+# private key.
+function Remove-Certificates([string]$Name, [scriptblock]$Which, [switch]$DeleteKey) {
+    $store = Open-Store $Name 'ReadWrite'
+    try {
+        foreach ($c in @($store.Certificates | Where-Object $Which)) {
+            if ($DeleteKey) { Remove-PrivateKey $c }
+            $store.Remove($c)
+        }
+    } finally {
+        $store.Close()
     }
 }
 
 function Add-TrustedRoot($Cert) {
     $public = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList (, $Cert.RawData)
-    $store = New-Object System.Security.Cryptography.X509Certificates.X509Store -ArgumentList 'Root', 'LocalMachine'
-    $store.Open('ReadWrite')
+    $store = Open-Store $RootName 'ReadWrite'
     try { $store.Add($public) } finally { $store.Close() }
 }
 
@@ -60,7 +99,7 @@ switch ($env:CJRS_PHASE) {
         $cert = $null
         try {
             # Left over from a run that was interrupted.
-            Remove-Certificates $My { $_.Subject -eq $Subject } -DeleteKey
+            Remove-Certificates $MyName { $_.Subject -eq $Subject } -DeleteKey
 
             # An end entity for code signing only (basic constraints CA=false,
             # critical), so trusting it can't make it a certificate authority.
@@ -79,9 +118,13 @@ switch ($env:CJRS_PHASE) {
             Add-TrustedRoot $cert
 
             # Destroy the key: nothing else can be signed with it.
-            Remove-Item -LiteralPath (Join-Path $My $cert.Thumbprint) -DeleteKey
-            if (@(Get-ChildItem $My | Where-Object { $_.Subject -eq $Subject }).Count -ne 0) {
+            $t = $cert.Thumbprint
+            Remove-Certificates $MyName { $_.Thumbprint -eq $t } -DeleteKey
+            if ((Get-CertificateCount $MyName { $_.Subject -eq $Subject }) -ne 0) {
                 throw "The signing certificate could not be deleted from $My."
+            }
+            if ((Get-CertificateCount $RootName { $_.Thumbprint -eq $t }) -ne 1) {
+                throw 'The certificate is not among the trusted roots.'
             }
 
             $status = (Get-AuthenticodeSignature -LiteralPath $exe).Status
@@ -93,8 +136,8 @@ switch ($env:CJRS_PHASE) {
             # Undo: no key and no new trust are left behind.
             if ($cert) {
                 $t = $cert.Thumbprint
-                try { Remove-Certificates $My { $_.Thumbprint -eq $t } -DeleteKey } catch {}
-                try { Remove-Certificates $Root { $_.Thumbprint -eq $t } } catch {}
+                try { Remove-Certificates $MyName { $_.Thumbprint -eq $t } -DeleteKey } catch {}
+                try { Remove-Certificates $RootName { $_.Thumbprint -eq $t } } catch {}
             }
             Stop-WithError $why
         }
@@ -102,7 +145,7 @@ switch ($env:CJRS_PHASE) {
     'cleanup' {
         $keep = $env:CJRS_KEEP
         try {
-            Remove-Certificates $Root { ($_.Subject -eq $Subject -and $_.Thumbprint -ne $keep) -or $_.Subject -eq $M9Subject }
+            Remove-Certificates $RootName { ($_.Subject -eq $Subject -and $_.Thumbprint -ne $keep) -or $_.Subject -eq $M9Subject }
         } catch {
             Stop-WithError $_.Exception.Message
         }
@@ -111,8 +154,8 @@ switch ($env:CJRS_PHASE) {
     }
     'remove' {
         try {
-            Remove-Certificates $My { $_.Subject -eq $Subject } -DeleteKey
-            Remove-Certificates $Root { $_.Subject -eq $Subject -or $_.Subject -eq $M9Subject }
+            Remove-Certificates $MyName { $_.Subject -eq $Subject } -DeleteKey
+            Remove-Certificates $RootName { $_.Subject -eq $Subject -or $_.Subject -eq $M9Subject }
         } catch {
             Stop-WithError $_.Exception.Message
         }

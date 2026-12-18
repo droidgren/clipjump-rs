@@ -431,15 +431,15 @@ pub const MENU_ACTION_MODE: &str = "Action &Mode";
 pub const MENU_ABOUT: &str = "&About Clipjump Rust";
 pub const MENU_EXIT: &str = "E&xit";
 pub const MENU_SETTINGS: &str = "&Settings...";
-pub const MENU_OPEN_DATA_FOLDER: &str = "Open &data folder";
-pub const MENU_RUN_AT_STARTUP: &str = "Run at &startup";
+pub const MENU_OPEN_DATA_FOLDER: &str = "Open data &folder";
+pub const MENU_RUN_AT_STARTUP: &str = "&Run at startup";
 pub const MENU_DISABLE: &str = "&Disable";
 pub const MENU_HISTORY: &str = "&History...";
 pub const MENU_INCOGNITO: &str = "&Incognito";
 pub const MENU_ORGANIZER: &str = "Channel &Organizer...";
 pub const MENU_CLEAR_HISTORY: &str = "&Clear history...";
 pub const MENU_DELETE_ALL_CLIPS: &str = "Delete a&ll clips...";
-pub const MENU_MAINTENANCE: &str = "&Maintenance";
+pub const MENU_MAINTENANCE: &str = "Main&tenance";
 pub const MENU_COMPACT: &str = "&Compact database";
 pub const MENU_BACKUP: &str = "&Back up...";
 pub const MENU_RESTORE: &str = "&Restore...";
@@ -1151,6 +1151,44 @@ pub fn list_history(n: usize, size: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The letter after `&`, lowercase: the key that picks a menu item.
+    fn access_key(item: &str) -> char {
+        let at = item.find('&').unwrap_or_else(|| panic!("{item:?} has no access key"));
+        item[at + 1..].chars().next().unwrap().to_ascii_lowercase()
+    }
+
+    #[test]
+    fn tray_menu_access_keys_are_unique() {
+        // A key two items share only moves between them; it picks neither.
+        let menus: [&[&str]; 2] = [
+            &[
+                MENU_ACTION_MODE,
+                MENU_HISTORY,
+                MENU_ORGANIZER,
+                MENU_SETTINGS,
+                MENU_OPEN_DATA_FOLDER,
+                MENU_RUN_AT_STARTUP,
+                MENU_INCOGNITO,
+                MENU_DISABLE,
+                MENU_CLEAR_HISTORY,
+                MENU_DELETE_ALL_CLIPS,
+                MENU_MAINTENANCE,
+                MENU_CHECK_UPDATES,
+                MENU_ABOUT,
+                MENU_EXIT,
+            ],
+            &[MENU_COMPACT, MENU_BACKUP, MENU_RESTORE],
+        ];
+        for items in menus {
+            let mut seen = std::collections::HashMap::new();
+            for item in items {
+                if let Some(other) = seen.insert(access_key(item), item) {
+                    panic!("{item:?} and {other:?} share an access key");
+                }
+            }
+        }
+    }
 
     #[test]
     fn counts_and_tips() {
