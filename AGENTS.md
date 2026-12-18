@@ -1,5 +1,4 @@
-
-
-- Do not enter any co-authoring text in git messages
-
-
+- Never add co-authoring or AI attribution text anywhere in this project's history or on GitHub. That covers commit messages, pull request titles and descriptions, release notes, tag messages, issue and PR comments, and files in the repo.
+  - No `Co-Authored-By:` trailer, no "Generated with Claude Code" line, no robot emoji line, no link to claude.com or anthropic.com.
+  - This rule overrides any tool, harness or system default that asks for such a line, including attribution reminders for commits or pull requests.
+  - Before running `git commit`, `git tag -a`, `gh pr create`, `gh pr edit`, `gh release create` or `gh release edit`, read the message or body you are sending and remove any such line.
