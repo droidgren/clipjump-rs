@@ -2,3 +2,5 @@
 # Runtime files created next to the exe in portable mode.
 /clipjump-rs.toml
 /data/
+PLAN.md
+PLAN-M11-M14.md
