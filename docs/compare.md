@@ -166,5 +166,7 @@ These differ by design (PLAN.md decisions 14–19); they don't count as a mismat
 - **Hold clip:** Ctrl+V while it shows opens paste mode on its "Clipboard" entry; a quick tap pastes it as in the original.
 - **C, X and F in Action Mode work in File Explorer and on the desktop only;** elsewhere a note says so, where the original sent Ctrl+C or Alt+D to the window.
 - **The ignore list** also takes window classes and the window in front, and Ctrl+V there is a normal paste; its window picks a window by a click.
-- **The Channel Organizer** has no search box, no new clip (Ctrl+N), no clip properties and no "open in paste mode".
+- **The Channel Organizer** got its search box, New clip (Ctrl+N), clip properties and "open in paste mode" in M13. Its Find filters the list as you type instead of jumping to a match; Properties lists the stored formats with their sizes; Ctrl+O opens paste mode on the clip only while Ctrl is held, and otherwise the next paste mode starts on it. Several clips can be selected, for Delete and Join.
+- **The `WM_COPYDATA` API** isn't carried over. Command-line options talk to the running copy instead (`--paste`, `--add`, `--channel`, `--clear`, `--clear-all`, M13); the API's other calls, such as reading clips, have none.
+- **Quick paste** (M13) and **J** (join clips in paste mode) are new; hotPaste's hotstrings are not carried over.
 - **`WinForPasteMode`** (paste mode on Win+V) is not carried over: Win+V stays Windows' clipboard history. Win shortcuts (`winClipjump`) are `win_shortcuts`.

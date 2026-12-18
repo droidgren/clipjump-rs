@@ -1,8 +1,33 @@
 # Changelog
 
-All notable changes to Clipjump Rust are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version 0.1.0 is the first; it covers milestones M0–M4. Version 0.2.0 adds M5, 0.3.0 adds M6, 0.4.0 adds M7, 0.5.0 adds M8, and 0.6.0 adds M9 and M10, 0.7.0 adds M11, 0.8.0 adds M12 (see [PLAN.md](PLAN.md) §9).
+All notable changes to Clipjump Rust are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version 0.1.0 is the first; it covers milestones M0–M4. Version 0.2.0 adds M5, 0.3.0 adds M6, 0.4.0 adds M7, 0.5.0 adds M8, and 0.6.0 adds M9 and M10, 0.7.0 adds M11, 0.8.0 adds M12, 0.9.0 adds M13 (see [PLAN.md](PLAN.md) §9).
 
 ## [Unreleased]
+
+## [0.9.0] - 2026-12-18
+
+Power-user paste: quick paste keys, commands for the running copy from the command line, joining clips, and finding, adding and inspecting clips in the Channel Organizer. Built in milestone M13. The database and the settings file stay as 0.8.0 left them.
+
+### M13: power-user paste (2026-12-18)
+
+#### Added
+- **Quick paste** (`quick_paste`, none by default): the modifiers you choose, such as Ctrl+Alt+Shift, with 1–9 (or the numpad's) paste that clip at once, without paste mode; 1 is the newest. `quick_paste_channel` (`"active"`) can name another channel. They need Ctrl or Alt, and can't be Ctrl+Alt alone (AltGr types characters with digits on many keyboards), use Win, or make a key another hotkey has. The keys are given back while Clipjump Rust is disabled. In the Settings dialog under Paste mode.
+- **Commands for the running copy:** `--paste <channel> <n>`, `--add <text>` (`--add -` reads the text from the input), `--channel <n>`, `--clear <channel>` (the clips that aren't fixed) and `--clear-all <channel>`, where `<channel>` is a number or `active`. They answer with an exit code (0 done, 1 not running, 2 a wrong command, 3 no such channel or clip, 4 not now, 5 failed) and print errors to the console. The log records each command and its numbers, never the text. The UI-access copy installed for all users takes them only from a program with UI access.
+- **J in paste mode** joins the next older clip to the one shown, and again the one after. The preview shows them one per line, oldest first; releasing Ctrl (or Enter) pastes them as one text and keeps it as a new clip. Only text clips join.
+- **Channel Organizer:**
+  - **Find** (Ctrl+F) filters the clips by their text, tags and program as you type.
+  - **New clip...** (Ctrl+N) adds a text you type.
+  - **Join** (Ctrl+J) adds the selected text clips as one new clip, oldest first.
+  - **Open in paste mode** (Ctrl+O) closes the Organizer and opens paste mode on the clip, in the program used before.
+  - **Properties** (Alt+Enter on a clip): when and where it was copied, its size and its stored formats with their sizes.
+  - Several clips can be selected (Ctrl+A, Shift, Ctrl); Delete and Join take them all.
+- README: a Command line section.
+
+#### Changed
+- The trigger can't be Ctrl+J any more, since J is a paste-mode key. A settings file with `trigger = "Ctrl+J"` is reported and Ctrl+V used.
+- The Organizer's Delete asks first when several clips are selected.
+- Argument errors are printed to the console when the command line holds one of the new commands, instead of shown in a window.
+- The exe grew by 42 KB, to 1,035.0 KB.
 
 ## [0.8.0] - 2026-12-18
 
