@@ -1,10 +1,10 @@
 # Clipjump Rust
 
-Clipjump Rust is an unofficial Rust port of Clipjump by Avi Aryan (https://github.com/aviaryan/Clipjump, http://clipjump.sourceforge.net). Not affiliated with or endorsed by the original author.
+Clipjump Rust is by [droidgren](https://github.com/droidgren). It is a Rust port of Clipjump, originally made by Avi Aryan in AutoHotkey (https://github.com/aviaryan/Clipjump, http://clipjump.sourceforge.net). It is unofficial: not affiliated with or endorsed by the original author.
 
 It is a clipboard manager for Windows 10 and 11: every copy is kept, and holding Ctrl while tapping V lets you pick which one to paste. It is one small exe with no runtime dependencies: run it from any folder, or install it with the setup, just for you or for all users. Installed for all users, it also works in programs running as administrator.
 
-> **Status: version 0.6.0 (milestones M0–M10).** Text, formatted text, images and files you copy are recorded and kept across restarts, and paste mode (hold Ctrl, tap V to pick a clip) pastes any of them, as copied or in a paste format. Clips can be fixed in place, tagged, moved to the top, exported and pasted several at a time, and kept apart in channels. Action Mode (Ctrl+Shift+A) switches channels and has PitSwap and one-time stop. F in paste mode searches every channel, and the History window keeps every copy of the last 30 days to search and paste again. M8 adds editing clips in Notepad or Paint, hold clip, copying paths and file contents from File Explorer, an ignore-list window and the Channel Organizer. M9 and M10 add a setup that installs it just for you or for all users; installed for all users, it is signed on your own computer and paste mode also works in programs running as administrator. A settings file, a Settings dialog and the tray menu control it. See [PLAN.md](PLAN.md) for the design and roadmap, and [CHANGELOG.md](CHANGELOG.md) for what changed in each milestone.
+> **Status: version 0.7.0 (milestones M0–M11).** Text, formatted text, images and files you copy are recorded and kept across restarts, and paste mode (hold Ctrl, tap V to pick a clip) pastes any of them, as copied or in a paste format. Clips can be fixed in place, tagged, moved to the top, exported and pasted several at a time, and kept apart in channels. Action Mode (Ctrl+Shift+A) switches channels and has PitSwap and one-time stop. F in paste mode searches every channel, and the History window keeps every copy of the last 30 days to search and paste again. M8 adds editing clips in Notepad or Paint, hold clip, copying paths and file contents from File Explorer, an ignore-list window and the Channel Organizer. M9 and M10 add a setup that installs it just for you or for all users; installed for all users, it is signed on your own computer and paste mode also works in programs running as administrator. M11 adds releases built on GitHub, the commit in About and `--version`, and a check for updates that runs only when you choose it. A settings file, a Settings dialog and the tray menu control it. See [PLAN.md](PLAN.md) for the design and roadmap, and [CHANGELOG.md](CHANGELOG.md) for what changed in each milestone.
 
 ## What it does so far
 
@@ -34,7 +34,7 @@ It is a clipboard manager for Windows 10 and 11: every copy is kept, and holding
   - **C, X and F copy from File Explorer** (or the desktop): C the paths of the selected files (a line each), X the path of the open folder, F the contents of the one selected file (an image file as an image, any other file as text).
 - **Channel Organizer** (Action Mode O, the tray menu): the channels on the left, the selected channel's clips on the right in paste-mode order. Add, rename, delete, reorder and activate channels; preview, paste, edit, reorder, move, copy and delete clips. Right-click for menus; the status line lists the keys.
 - **History.** Every recorded copy also goes into a history, kept for 30 days (`keep_days`); copies to the `pit` channel are never kept there. The History window (tray menu, Action Mode H, or a key of its own) lists them newest first with when they were copied, their size and the program they came from, and filters the list as you type. Space or a middle-click pastes the entry into the window you were in before, Enter or a double-click previews it (whole text with a Find box, or the picture), Ctrl+C copies it, Alt+C holds it, Ctrl+H edits it, Ctrl+E exports it, Del deletes it; selecting several and pasting joins their text. Column headers sort. Images are kept only with `store_images`.
-- **Tray menu:** Action Mode, History, Channel Organizer, Settings, Open data folder, Run at startup, Incognito, Disable, About and Exit. Disable stops recording and leaves Ctrl+V alone, and the icon turns grey, until you choose it again. Incognito keeps recording clips but adds nothing to the history, until you choose it again or exit.
+- **Tray menu:** Action Mode, History, Channel Organizer, Settings, Open data folder, Run at startup, Incognito, Disable, Check for updates, About and Exit. Disable stops recording and leaves Ctrl+V alone, and the icon turns grey, until you choose it again. Incognito keeps recording clips but adds nothing to the history, until you choose it again or exit. **Check for updates** (also a link in About) asks GitHub for the latest published release and offers to open its page if it is newer. It connects only when you choose it, never at startup or in the background, and sends nothing about you beyond the version in its User-Agent (`clipjump-rs/0.7.0`).
 
 ## Settings
 
@@ -100,8 +100,9 @@ Run `clipjump-rs.exe` (or Clipjump Rust from the Start menu). An icon appears in
 | `--data <folder>` | Keep settings and data in `<folder>` instead of the default location. |
 | `--list` | Print each channel's clips: their number, date, kind, size, source app, whether they are fixed and their tags (never their contents), and the number of history entries and their size, then exit. Works while the app is running. |
 | `--exit` | Ask the running Clipjump Rust to exit, as from its tray menu, and wait up to 5 seconds. The exit code is 0 if none was running or it exited, 1 if it is still running. The setup uses it. |
+| `--version` | Print the version and the commit it was built from, such as `Clipjump Rust 0.7.0 (abc1234)`, then exit. About > "Show details" shows the same. |
 
-`--list` prints to the console it was started from. Windows doesn't wait for a GUI program, so in cmd use `start /wait clipjump-rs --list`, and in PowerShell pipe it: `.\clipjump-rs --list | Out-Host`.
+`--list` and `--version` print to the console they were started from. Windows doesn't wait for a GUI program, so in cmd use `start /wait clipjump-rs --list`, and in PowerShell pipe it: `.\clipjump-rs --list | Out-Host`.
 
 **Where data goes.** If the exe's folder is writable, or already contains `clipjump-rs.toml`, settings and data are kept next to the exe (portable mode): clips and history in `data\clipjump-rs.db`. Otherwise they go to `%APPDATA%\clipjump-rs\`, as they always do for a copy installed by the setup (it puts a `clipjump-rs.installed` file next to the exe it installs just for you). About > "Show details" tells you how it was installed and where its data is.
 
@@ -129,7 +130,7 @@ Things to know:
 
 ## Building
 
-Requirements: Rust stable (`x86_64-pc-windows-msvc`) and the Visual Studio 2022 Build Tools with the C++ workload and a Windows 11 SDK.
+Requirements: Rust (`x86_64-pc-windows-msvc`; `rust-toolchain.toml` pins 1.100, which rustup installs on first use) and the Visual Studio 2022 Build Tools with the C++ workload and a Windows 11 SDK.
 
 ```
 cargo build --release
@@ -142,6 +143,14 @@ Clipboard tests that overwrite the real clipboard are `#[ignore]`d. Run them on 
 The `bundled-sqlite` feature compiles SQLite into the exe instead of using Windows' `winsqlite3.dll`. The `uiaccess` feature builds the copy installed for all users (see [Programs running as administrator](#programs-running-as-administrator)); Windows won't start that exe unless it is signed and in Program Files, so only the setup installs it.
 
 **The setup** needs NSIS (`winget install NSIS.NSIS`). `powershell -ExecutionPolicy Bypass -File tools\installer\build.ps1` builds both exes (the `uiaccess` one in its own target folder in `%TEMP%`, leaving `target\release` alone) and writes `target\installer\clipjump-rs-setup-<version>.exe`; `-SkipBuild` reuses the built exes. The setup script is `tools\installer\clipjump-rs.nsi`, and `tools\installer\sign.ps1` is the part that signs on install. `tools\sandbox\test-installer.ps1 -Prepare <folder on C:>` sets up a Windows Sandbox run of its silent install and uninstall checks.
+
+**Releases and CI.** GitHub Actions checks every push to `main` and every pull request (`.github/workflows/ci.yml`): `cargo fmt --check`, clippy with warnings as errors on the default, `bundled-sqlite` and `uiaccess` builds, the tests with and without bundled SQLite, the setup build, `tools\release\check-imports.ps1` (the exes import only the DLLs listed under [Size](#size)) and the sizes in the run's summary; the exes and the setup are kept 14 days as the run's artifacts. To release:
+
+1. `powershell -ExecutionPolicy Bypass -File tools\release\bump.ps1 X.Y.Z` sets the version in `Cargo.toml` and `Cargo.lock` and dates the CHANGELOG's Unreleased section. Commit, then tag `vX.Y.Z` and push the tag.
+2. `.github/workflows/release.yml` checks the tag against them (`tools\release\check.ps1`, which also runs locally), builds and tests again, packs `clipjump-rs-X.Y.Z-portable.zip` (the exe, LICENSE, NOTICE, README and CHANGELOG), `clipjump-rs-setup-X.Y.Z.exe` and `SHA256SUMS.txt` (`tools\release\package.ps1`), and makes a **draft** GitHub Release with the CHANGELOG section as its notes.
+3. Check the downloaded files (`Get-FileHash` against `SHA256SUMS.txt`, the setup in Windows Sandbox), then publish the draft by hand. Releases are not code-signed yet, so Windows SmartScreen warns about the setup.
+
+Run the release workflow by hand with `dry_run` to build the files without a tag or a release.
 
 The release exe is `target\release\clipjump-rs.exe`. The C runtime is linked statically (`.cargo/config.toml`), so no VC++ redistributable is needed.
 
@@ -166,6 +175,8 @@ Measured at M0 (2026-12-14) with Rust 1.100.1, MSVC 14.44 (VS 2022 Build Tools),
 | M9 with `--features uiaccess`, signed | 945.3 KB (968,024 B) |
 | `clipjump-rs.exe` at M10 (adds `--exit` and knowing how it was installed) | **945.0 KB** (967,680 B) |
 | `clipjump-rs-setup-0.5.0.exe` at M10 (NSIS, solid LZMA: both exes, unsigned, and the uninstaller) | **557.7 KB** (571,093 B) |
+| `clipjump-rs.exe` at M11 (adds Check for updates through WinHTTP, `--version` and the commit in About; Rust 1.100.1 from `rust-toolchain.toml`) | **959.0 KB** (982,016 B) |
+| `clipjump-rs-setup-0.7.0.exe` at M11 | **570.6 KB** (584,285 B) |
 | M1 with `--features bundled-sqlite` | 1,470.5 KB (1,505,792 B) |
 | Probe baseline: an empty program with std and the static CRT | 201.0 KB (205,824 B) |
 | Probe + SQLite through Windows' `winsqlite3.dll` (`LoadLibraryExW`, a 20-function table, a small insert/select workload) | +12.0 KB |
@@ -173,7 +184,7 @@ Measured at M0 (2026-12-14) with Rust 1.100.1, MSVC 14.44 (VS 2022 Build Tools),
 
 So the default build uses the system `winsqlite3.dll` (3.53.4 on Windows 11 24H2) and the bundled engine is an opt-in fallback (`bundled-sqlite` feature, from M1). Most of the baseline is the Rust standard library and the static C runtime.
 
-The release exe imports only system DLLs: `kernel32`, `user32`, `gdi32`, `advapi32`, `shell32`, `comctl32`, `wtsapi32`, `ntdll`, `ole32`, `oleaut32`, `combase` (freeing the Documents folder path for export), `windowscodecs` (WIC, for images), `oleacc` (the text cursor position), `bcryptprimitives` (random seeds for the standard library's hash maps) and the `api-ms-win-core-synch` and `api-ms-win-shcore-scaling` API sets (checked with `dumpbin /dependents` at M6). `winsqlite3.dll` is loaded at runtime from System32.
+The release exe imports only system DLLs: `kernel32`, `user32`, `gdi32`, `advapi32`, `shell32`, `comctl32`, `wtsapi32`, `ntdll`, `ole32`, `oleaut32`, `combase` (freeing the Documents folder path for export), `windowscodecs` (WIC, for images), `oleacc` (the text cursor position), `bcryptprimitives` (random seeds for the standard library's hash maps), `winhttp` (Check for updates, since M11) and the `api-ms-win-core-synch` and `api-ms-win-shcore-scaling` API sets. `tools\release\check-imports.ps1` checks this list with `dumpbin /dependents` in every CI run (by hand at M0 and M6). `winsqlite3.dll` is loaded at runtime from System32.
 
 ## License
 

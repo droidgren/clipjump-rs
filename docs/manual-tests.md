@@ -10,7 +10,7 @@ Build first: `cargo build --release`. The exe is `target\release\clipjump-rs.exe
 - [ ] **2.** Right-click the icon.\
   **Expected:** A menu with **About Clipjump Rust** (bold) and **Exit**. Clicking elsewhere closes it.
 - [ ] **3.** Choose About, or double-click the icon.\
-  **Expected:** A dialog with the version, the "unofficial Rust port of Clipjump by Avi Aryan" sentence, two working links, and "Show details" that lists the mode, settings path and data path, and what happens in programs running as administrator. Double-clicking again while it is open doesn't open a second one.
+  **Expected:** A dialog with the version, "Clipjump Rust by droidgren" and "Originally made by Avi Aryan in AutoHotkey" with four working links (since M11), "Check for updates...", and "Show details" that lists the build, the mode, settings path and data path, and what happens in programs running as administrator. Double-clicking again while it is open doesn't open a second one.
 - [ ] **4.** Run `clipjump-rs.exe` a second time.\
   **Expected:** A message "Clipjump Rust is already running." Only one icon in the tray; Task Manager shows one `clipjump-rs.exe`.
 - [ ] **5.** Restart Explorer (Task Manager > Windows Explorer > Restart).\
@@ -658,3 +658,38 @@ Get-Content C:\Temp\cjrs-sbx\out\results.txt
   **Expected:** The tray icon goes away and the exit code is 0. Running `--exit` again gives 0 too.
 - [x] **14.** (Only if you used M9's scripts.) In PowerShell, as yourself: `Get-ChildItem Cert:\CurrentUser\My | Where-Object Subject -eq 'CN=Clipjump Rust local code signing' | Remove-Item -DeleteKey`.\
   **Expected:** The M9 signing key is gone from your own store.
+
+## M11: release pipeline
+
+Steps 1–3 run on this computer; the rest need the branch on GitHub. Set PATH and `CARGO_TARGET_DIR` as for the other milestones (debug builds on C:).
+
+- [x] **1.** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (also with `--features bundled-sqlite` and `--features uiaccess`), `cargo test`, `cargo test --features bundled-sqlite`.\
+  **Expected:** No output from fmt, no warnings, every test passes. (Checked 2026-12-18.)
+- [x] **2.** `powershell -ExecutionPolicy Bypass -File tools\release\check-imports.ps1 -Exe <release exe>`; then the same on `C:\Windows\System32\cmd.exe`.\
+  **Expected:** OK with the DLLs of the README's Size section, `winhttp.dll` among them; cmd.exe fails, listing the DLLs not allowed. (Checked 2026-12-18.)
+- [x] **3.** `tools\release\check.ps1 -Tag v0.7.0` (after `bump.ps1 0.7.0`), and `-Tag v9.9.9`.\
+  **Expected:** OK and `target\release-notes.md` holds the 0.7.0 section; v9.9.9 fails, naming the version in `Cargo.toml`. (Checked 2026-12-18.)
+- [ ] **4.** Push the branch and open a pull request.\
+  **Expected:** The CI run is green. Its summary has the sizes of the exe, the exe with UI access, the setup and the zip; the artifact holds `dist\` (zip, setup, `SHA256SUMS.txt`) and `release\clipjump-rs.exe`.
+- [ ] **5.** Push a commit with a formatting error (an extra space in a `.rs` file) to the branch.\
+  **Expected:** CI goes red at "Format". Revert it; green again.
+- [ ] **6.** Actions > Release > Run workflow on the branch, with dry_run ticked.\
+  **Expected:** The run makes the `release-files` artifact and no release (the "release" job is skipped).
+- [ ] **7.** Merge, tag `v0.7.0` on `main` and push the tag.\
+  **Expected:** A draft release "Clipjump Rust 0.7.0" with the CHANGELOG's 0.7.0 section, `clipjump-rs-0.7.0-portable.zip`, `clipjump-rs-setup-0.7.0.exe` and `SHA256SUMS.txt`. After downloading them, `Get-FileHash` of each matches its line in `SHA256SUMS.txt`.
+- [ ] **8.** Copy the downloaded setup to C: and run `tools\sandbox\test-installer.ps1 -Prepare C:\Temp\cjrs-sbx` with it in `target\installer` (or copy it there first), then open `installer.wsb`.\
+  **Expected:** `results.txt` ends with "0 failed".
+- [ ] **9.** Install the downloaded setup just for you. About > "Show details"; then in PowerShell `& "$env:LOCALAPPDATA\Programs\Clipjump Rust\clipjump-rs.exe" --version | Out-Host`.\
+  **Expected:** The details start with `Build: 0.7.0 (<sha>)`, the first 7 characters of the tagged commit; `--version` prints `Clipjump Rust 0.7.0 (<sha>)`.
+- [ ] **10.** In About, click all four links (installed just for you, and again installed for all users).\
+  **Expected:** About reads "Clipjump Rust by droidgren" and "Originally made by Avi Aryan in AutoHotkey", with no "unofficial" line, and each link opens in the browser. The exe's Properties > Details shows droidgren as company and in the copyright. Settings > Apps shows the publisher droidgren.
+- [ ] **11.** Before publishing the draft: tray menu > Check for updates....\
+  **Expected:** A note "Checking for updates..." and, within seconds, "Could not check for updates: No release of Clipjump Rust has been published yet." (`cargo test -- --ignored live_check --nocapture` shows the same reply without the app.)
+- [ ] **12.** Publish the draft. In 0.7.0, Check for updates. Then exit it, build once with `version = "0.6.9"` in `Cargo.toml` (don't commit that), start that exe with `--data` in a scratch folder, and Check for updates.\
+  **Expected:** 0.7.0 says "You have the latest version". The 0.6.9 build says "Version 0.7.0 is available", and "Open the release page" opens the release on GitHub. (0.6.0 itself has no Check for updates.)
+- [x] **13.** With no network (Windows Sandbox where GitHub can't be reached, or the network adapter off): Check for updates.\
+  **Expected:** Within 10 seconds, "Could not check for updates: Could not connect to GitHub. Check the network connection." (Checked 2026-12-18 in Windows Sandbox.)
+- [ ] **14.** Start the app with `--debug` and look at the log.\
+  **Expected:** Nothing about an update check until you choose Check for updates; then one "update check:" line with the result.
+- [ ] **15.** The split of `src/app.rs`: rerun M2 1–5 (paste mode), M6's Action Mode checks, M7's search-paste checks and M8's Organizer checks.\
+  **Expected:** As before.

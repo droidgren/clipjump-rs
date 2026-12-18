@@ -1,8 +1,27 @@
 # Changelog
 
-All notable changes to Clipjump Rust are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version 0.1.0 is the first; it covers milestones M0–M4. Version 0.2.0 adds M5, 0.3.0 adds M6, 0.4.0 adds M7, 0.5.0 adds M8, and 0.6.0 adds M9 and M10 (see [PLAN.md](PLAN.md) §9).
+All notable changes to Clipjump Rust are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version 0.1.0 is the first; it covers milestones M0–M4. Version 0.2.0 adds M5, 0.3.0 adds M6, 0.4.0 adds M7, 0.5.0 adds M8, and 0.6.0 adds M9 and M10, 0.7.0 adds M11 (see [PLAN.md](PLAN.md) §9).
 
 ## [Unreleased]
+
+## [0.7.0] - 2026-12-18
+
+The first public release: built and checked on GitHub, with a draft release for each tag, the commit in About, About crediting both authors, and a check for updates that runs only when you choose it. Built in milestone M11.
+
+### M11: release pipeline (2026-12-18)
+
+#### Added
+- **Check for updates...** in the tray menu and in About. It asks GitHub for the latest published release only when you choose it (never at startup or in the background), sends nothing about you (the User-Agent is `clipjump-rs/<version>`), and gives up after 10 seconds. If there is a newer version, "Open the release page" opens it.
+- `--version` prints the version and the commit it was built from, such as `Clipjump Rust 0.7.0 (abc1234)`. About > "Show details" starts with the same `Build:` line.
+- **CI on GitHub Actions** for every push to `main` and every pull request: formatting, clippy on the three builds, the tests with and without bundled SQLite, the setup build, a check that the exes import only the allowed system DLLs (`tools\release\check-imports.ps1`), and the sizes in the run's summary.
+- **Releases from tags:** pushing `vX.Y.Z` checks it against `Cargo.toml`, `Cargo.lock` and this changelog (`tools\release\check.ps1`), builds and tests again, and makes a draft GitHub Release with `clipjump-rs-X.Y.Z-portable.zip`, `clipjump-rs-setup-X.Y.Z.exe` and `SHA256SUMS.txt` (`tools\release\package.ps1`). `tools\release\bump.ps1 X.Y.Z` sets a new version.
+- `rust-toolchain.toml` pins Rust 1.100, and Dependabot proposes updates to the actions and crates monthly.
+
+#### Changed
+- **About** now says "Clipjump Rust by droidgren", with links to github.com/droidgren and the project, and "Originally made by Avi Aryan in AutoHotkey", with the original's links. The README and NOTICE say the same and still say it is unofficial and not affiliated with the original author.
+- The exe's details name droidgren as company and in the copyright, and Settings > Apps shows droidgren as the publisher and links to the project.
+- Inside, `src/app.rs` is split into the modules of `src/app/`, with no change in behaviour.
+- The exe grew by 14 KB, to 959.0 KB, and imports `winhttp.dll` for the update check.
 
 ## [0.6.0] - 2026-12-17
 
