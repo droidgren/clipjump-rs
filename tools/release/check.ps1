@@ -6,7 +6,8 @@ Checks that a release tag matches the version, and writes its release notes.
 For tag vX.Y.Z (the release workflow, or by hand before tagging):
 1. the version in Cargo.toml must be X.Y.Z, and Cargo.lock must agree;
 2. CHANGELOG.md must have a "## [X.Y.Z] - YYYY-MM-DD" section;
-3. that section is written to target\release-notes.md, for the release.
+3. that section is written to target\release-notes.md, for the release,
+   with a line linking to the website at the end.
 
 .PARAMETER Tag
 The tag, such as v0.7.0.
@@ -48,6 +49,7 @@ for ($i = $start + 1; $i -lt $changelog.Count; $i++) {
 }
 $notes = ($changelog[($start + 1)..($end - 1)] -join "`n").Trim()
 if (-not $notes) { throw "CHANGELOG.md's section for $version is empty." }
+$notes += "`n`n**Website:** https://droidgren.github.io/clipjump-rs/"
 
 $outDir = Join-Path $repo 'target'
 New-Item -ItemType Directory -Force $outDir | Out-Null
