@@ -30,8 +30,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EVENT_SYSTEM_FOREGROUND, GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId, IsWindow,
-    SetForegroundWindow, WINEVENT_OUTOFCONTEXT,
+    BringWindowToTop, EVENT_SYSTEM_FOREGROUND, GW_OWNER, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowTextW,
+    GetWindowThreadProcessId, IsWindow, SetForegroundWindow, WINEVENT_OUTOFCONTEXT,
 };
 
 use crate::{dlog, hook};
@@ -152,6 +152,23 @@ pub fn class_name(hwnd: HWND) -> Option<String> {
     let mut buf = [0u16; 256];
     let n = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
     (n > 0).then(|| String::from_utf16_lossy(&buf[..n]))
+}
+
+/// A window's title, or None if it has none. For another program's window
+/// this reads the title Windows keeps and sends it no message, so a hung
+/// program can't block us.
+pub fn window_title(hwnd: HWND) -> Option<String> {
+    if hwnd.is_invalid() {
+        return None;
+    }
+    let mut buf = [0u16; 512];
+    let n = unsafe { GetWindowTextW(hwnd, &mut buf) }.max(0) as usize;
+    (n > 0).then(|| String::from_utf16_lossy(&buf[..n]))
+}
+
+/// True if `hwnd` has an owner window, as dialogs and popups do.
+pub fn has_owner(hwnd: HWND) -> bool {
+    !hwnd.is_invalid() && unsafe { GetWindow(hwnd, GW_OWNER) }.is_ok_and(|o| !o.is_invalid())
 }
 
 /// True for the taskbar and the windows that come with it.

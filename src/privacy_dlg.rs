@@ -1,6 +1,6 @@
 //! The Privacy dialog, from the Settings dialog's "Privacy..." button:
-//! `keep_session`, `skip_private`, `never_record`, `skip_card_numbers`, `sensitive_apps` and
-//! `sensitive_minutes`. Like "Programs to ignore...", it edits the Settings
+//! `keep_session`, `skip_private`, `never_record`, `skip_card_numbers`, `sensitive_apps`,
+//! `sensitive_titles`, `sensitive_browser_popups` and `sensitive_minutes`. Like "Programs to ignore...", it edits the Settings
 //! dialog's copy; the values are checked with the settings file's rules.
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
@@ -24,6 +24,8 @@ pub struct Privacy {
     pub never_record: Vec<String>,
     pub skip_card_numbers: bool,
     pub sensitive_apps: Vec<String>,
+    pub sensitive_titles: Vec<String>,
+    pub sensitive_browser_popups: bool,
     pub sensitive_minutes: u32,
 }
 
@@ -35,6 +37,8 @@ impl Privacy {
             never_record: s.never_record.clone(),
             skip_card_numbers: s.skip_card_numbers,
             sensitive_apps: s.sensitive_apps.clone(),
+            sensitive_titles: s.sensitive_titles.clone(),
+            sensitive_browser_popups: s.sensitive_browser_popups,
             sensitive_minutes: s.sensitive_minutes,
         }
     }
@@ -46,6 +50,8 @@ impl Privacy {
         s.never_record = self.never_record;
         s.skip_card_numbers = self.skip_card_numbers;
         s.sensitive_apps = self.sensitive_apps;
+        s.sensitive_titles = self.sensitive_titles;
+        s.sensitive_browser_popups = self.sensitive_browser_popups;
         s.sensitive_minutes = self.sensitive_minutes;
     }
 
@@ -57,6 +63,8 @@ impl Privacy {
             self.never_record.len(),
             self.skip_card_numbers,
             self.sensitive_apps.len(),
+            self.sensitive_titles.len(),
+            self.sensitive_browser_popups,
         )
     }
 }
@@ -122,12 +130,31 @@ pub fn parse_apps(field: &str) -> Result<Vec<String>, (usize, String)> {
     Ok(out)
 }
 
+/// The window titles in a multi-line field: one per line, trimmed, blank
+/// lines and repeats (case ignored) left out.
+pub fn parse_titles(field: &str) -> Result<Vec<String>, (usize, String)> {
+    let mut out: Vec<String> = Vec::new();
+    for (i, line) in field.lines().enumerate() {
+        let title = line.trim();
+        if title.is_empty() {
+            continue;
+        }
+        settings::check_title(title).map_err(|e| (i + 1, e))?;
+        if !out.iter().any(|t| t.to_lowercase() == title.to_lowercase()) {
+            out.push(title.to_string());
+        }
+    }
+    Ok(out)
+}
+
 fn fill(hwnd: HWND, p: &Privacy) {
     set_check(hwnd, IDC_PRV_KEEP_SESSION, p.keep_session);
     set_check(hwnd, IDC_PRV_PRIVATE, p.skip_private);
     set_text(hwnd, IDC_PRV_PATTERNS, &p.never_record.join("\r\n"));
     set_check(hwnd, IDC_PRV_CARDS, p.skip_card_numbers);
     set_text(hwnd, IDC_PRV_SENSITIVE, &p.sensitive_apps.join("\r\n"));
+    set_text(hwnd, IDC_PRV_SENSITIVE_TITLES, &p.sensitive_titles.join("\r\n"));
+    set_check(hwnd, IDC_PRV_POPUPS, p.sensitive_browser_popups);
     set_text(hwnd, IDC_PRV_MINUTES, &p.sensitive_minutes.to_string());
 }
 
@@ -137,6 +164,8 @@ fn read(hwnd: HWND) -> Result<Privacy, (i32, String)> {
         .map_err(|(line, e)| (IDC_PRV_PATTERNS, strings::invalid_pattern(line, &e)))?;
     let sensitive_apps = parse_apps(&raw_text(hwnd, IDC_PRV_SENSITIVE))
         .map_err(|(line, e)| (IDC_PRV_SENSITIVE, strings::invalid_sensitive(line, &e)))?;
+    let sensitive_titles = parse_titles(&raw_text(hwnd, IDC_PRV_SENSITIVE_TITLES))
+        .map_err(|(line, e)| (IDC_PRV_SENSITIVE_TITLES, strings::invalid_sensitive_title(line, &e)))?;
     let sensitive_minutes = text(hwnd, IDC_PRV_MINUTES)
         .parse::<u32>()
         .ok()
@@ -151,6 +180,8 @@ fn read(hwnd: HWND) -> Result<Privacy, (i32, String)> {
         never_record,
         skip_card_numbers: checked(hwnd, IDC_PRV_CARDS),
         sensitive_apps,
+        sensitive_titles,
+        sensitive_browser_popups: checked(hwnd, IDC_PRV_POPUPS),
         sensitive_minutes,
     })
 }
@@ -217,6 +248,11 @@ mod tests {
             Ok(vec!["KeePassXC.exe".to_string(), "Bitwarden.exe".to_string()])
         );
         assert_eq!(parse_apps("a.exe\nKeePass").map_err(|(l, _)| l), Err(2));
+        assert_eq!(
+            parse_titles(" Bitwarden \r\nBITWARDEN\r\n\r\nVault | 1Password"),
+            Ok(vec!["Bitwarden".to_string(), "Vault | 1Password".to_string()])
+        );
+        assert_eq!(parse_titles(""), Ok(vec![]));
     }
 
     /// The template is embedded and every field reads back what was set.
@@ -231,6 +267,8 @@ mod tests {
                 never_record: vec!["^secret".into(), "(?i)password: .+".into()],
                 skip_card_numbers: true,
                 sensitive_apps: vec!["KeePassXC.exe".into(), "1Password.exe".into()],
+                sensitive_titles: vec!["Bitwarden".into(), "Vault | 1Password".into()],
+                sensitive_browser_popups: true,
                 sensitive_minutes: 12,
             },
         ] {

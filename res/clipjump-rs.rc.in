@@ -301,7 +301,7 @@ BEGIN
 END
 
 // Privacy (the Settings dialog's Privacy..., src/privacy_dlg.rs).
-111 DIALOGEX 0, 0, 300, 258
+111 DIALOGEX 0, 0, 300, 324
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 EXSTYLE WS_EX_APPWINDOW
 CAPTION "Privacy - Clipjump Rust"
@@ -313,16 +313,19 @@ BEGIN
     EDITTEXT        2002, 7, 77, 286, 50, ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | ES_WANTRETURN | WS_VSCROLL | WS_HSCROLL
     AUTOCHECKBOX    "Never record a copy that is only a payment &card number", 2003, 7, 132, 286, 10
     LTEXT           "&Sensitive programs, one exe file name per line, such as KeePassXC.exe: their copies are deleted after a while and never kept in the history.", -1, 7, 149, 286, 16
-    EDITTEXT        2004, 7, 167, 286, 40, ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | ES_WANTRETURN | WS_VSCROLL
-    LTEXT           "&Delete their copies after", -1, 7, 216, 90, 8
-    EDITTEXT        2005, 98, 214, 30, 12, ES_NUMBER | ES_AUTOHSCROLL
-    LTEXT           "minutes (1 to 1440)", -1, 133, 216, 100, 8
-    DEFPUSHBUTTON   "OK", IDOK, 189, 237, 50, 14
-    PUSHBUTTON      "Cancel", IDCANCEL, 243, 237, 50, 14
+    EDITTEXT        2004, 7, 167, 286, 30, ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | ES_WANTRETURN | WS_VSCROLL
+    LTEXT           "Sensitive window &titles, one per line, such as Bitwarden: the same for copies made while a window whose title contains one is in front.", -1, 7, 203, 286, 16
+    EDITTEXT        2007, 7, 221, 286, 30, ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | ES_WANTRETURN | WS_VSCROLL
+    AUTOCHECKBOX    "The same for copies made in a browser's &extension popup, such as Bitwarden's in Chrome or Edge (other extensions' popups count too)", 2008, 7, 256, 286, 18, BS_MULTILINE | BS_TOP
+    LTEXT           "&Delete their copies after", -1, 7, 282, 90, 8
+    EDITTEXT        2005, 98, 280, 30, 12, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "minutes (1 to 1440)", -1, 133, 282, 100, 8
+    DEFPUSHBUTTON   "OK", IDOK, 189, 303, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 243, 303, 50, 14
 END
 
 // Appearance (the Settings dialog's Appearance..., src/appearance_dlg.rs).
-113 DIALOGEX 0, 0, 260, 126
+113 DIALOGEX 0, 0, 260, 152
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 EXSTYLE WS_EX_APPWINDOW
 CAPTION "Appearance - Clipjump Rust"
@@ -330,16 +333,18 @@ FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
     LTEXT           "&Colors", -1, 7, 9, 64, 8
     COMBOBOX        2101, 74, 7, 100, 60, CBS_DROPDOWNLIST | WS_TABSTOP
-    LTEXT           "Preview text &size", -1, 7, 27, 64, 8
-    EDITTEXT        2102, 74, 25, 30, 12, ES_NUMBER | ES_AUTOHSCROLL
-    LTEXT           "points (6 to 36; 0 = Windows' size)", -1, 109, 27, 144, 8
-    LTEXT           "Preview &lines", -1, 7, 45, 64, 8
-    EDITTEXT        2103, 74, 43, 30, 12, ES_NUMBER | ES_AUTOHSCROLL
-    LTEXT           "at most, of a clip's text (1 to 40)", -1, 109, 45, 144, 8
-    AUTOCHECKBOX    "Show &where and when a clip was copied, under the preview", 2104, 7, 62, 246, 10
-    LTEXT           "Dark colors are used by the preview, the notes, title bars and lists; the other parts of the windows stay light.", -1, 7, 79, 246, 16
-    DEFPUSHBUTTON   "OK", IDOK, 149, 105, 50, 14
-    PUSHBUTTON      "Cancel", IDCANCEL, 203, 105, 50, 14
+    LTEXT           "Pre&view colors", -1, 7, 27, 64, 8
+    COMBOBOX        2105, 74, 25, 100, 70, CBS_DROPDOWNLIST | WS_TABSTOP
+    LTEXT           "Preview text &size", -1, 7, 45, 64, 8
+    EDITTEXT        2102, 74, 43, 30, 12, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "points (6 to 36; 0 = Windows' size)", -1, 109, 45, 144, 8
+    LTEXT           "Preview &lines", -1, 7, 63, 64, 8
+    EDITTEXT        2103, 74, 61, 30, 12, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "at most, of a clip's text (1 to 40)", -1, 109, 63, 144, 8
+    AUTOCHECKBOX    "Show &where and when a clip was copied, under the preview", 2104, 7, 80, 246, 10
+    LTEXT           "Colors is for title bars and lists (the other parts of the windows stay light). Preview colors is for the preview, the notes by the mouse and the search box. Both apply at once.", -1, 7, 97, 246, 24
+    DEFPUSHBUTTON   "OK", IDOK, 149, 131, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 203, 131, 50, 14
 END
 
 // Several lines of text: the Channel Organizer's New clip (src/tags_dlg.rs

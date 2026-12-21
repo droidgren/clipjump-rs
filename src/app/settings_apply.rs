@@ -110,6 +110,8 @@ impl App {
             never_record: s.never_record.clone(),
             skip_card_numbers: s.skip_card_numbers,
             sensitive_apps: s.sensitive_apps.clone(),
+            sensitive_titles: s.sensitive_titles.clone(),
+            sensitive_browser_popups: s.sensitive_browser_popups,
             sensitive_minutes: s.sensitive_minutes,
             keep_days: s.keep_days,
             store_images: s.store_images,
@@ -122,7 +124,8 @@ impl App {
         // Every time: a key that another program had may be free now.
         notes.extend(self.register_hotkeys(hwnd));
         let s = &self.settings;
-        if crate::theme::set(s.theme) && !first {
+        // The popups take the new colors the next time they are drawn.
+        if crate::theme::set(s.theme, s.preview_theme) && !first {
             crate::theme::apply_open_dialogs();
         }
         if let Some(p) = self.preview.as_mut() {
@@ -139,9 +142,10 @@ impl App {
         let s = &self.settings;
         dlog!(
             "settings: trigger {}, max_clips {}, max_age_days {}, keep_session {}, skip private {}, duplicates {}, toast {}, beep {}, \
-             ignore {} / {}, win shortcuts {}, never_record {} patterns, cards {}, sensitive {} ({} min), preserve {}, \
+             ignore {} / {}, win shortcuts {}, never_record {} patterns, cards {}, sensitive {} and {} titles, popups {} ({} min), \
+             preserve {}, \
              anchor {}, delay {} ms, format {} (revert {}, Z: {}), hotkeys {}, history {} days (images {}, close after \
-             paste {}), run at login {}, editors {} / {}, theme {} (dark {}), preview font {} pt, {} lines, footer {}",
+             paste {}), run at login {}, editors {} / {}, theme {} (dark {}), preview colors {} (dark {}), preview font {} pt, {} lines, footer {}",
             s.trigger,
             s.max_clips,
             s.max_age_days,
@@ -157,6 +161,9 @@ impl App {
             s.never_record.len(),
             s.skip_card_numbers,
             s.sensitive_apps.join(","),
+            // Like the patterns, the titles may say what they hide.
+            s.sensitive_titles.len(),
+            s.sensitive_browser_popups,
             s.sensitive_minutes,
             s.preserve_position,
             s.preview_anchor.name(),
@@ -173,6 +180,8 @@ impl App {
             s.image_editor,
             s.theme.name(),
             crate::theme::is_dark(),
+            crate::theme::preview_name(s.preview_theme),
+            crate::theme::popups_dark(),
             s.preview_font_size,
             s.preview_lines,
             s.preview_footer

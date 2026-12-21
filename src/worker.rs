@@ -36,6 +36,11 @@ pub struct Config {
     /// Copies made in these programs are deleted after `sensitive_minutes`
     /// and never go into the history.
     pub sensitive_apps: Vec<String>,
+    /// The same for copies made while the window in front has a title
+    /// containing one of these.
+    pub sensitive_titles: Vec<String>,
+    /// And for copies made in a browser's extension popup.
+    pub sensitive_browser_popups: bool,
     pub sensitive_minutes: u32,
     /// Days history entries are kept; 0 = none (`[history]`).
     pub keep_days: u32,
@@ -54,6 +59,8 @@ impl Default for Config {
             never_record: Vec::new(),
             skip_card_numbers: false,
             sensitive_apps: Vec::new(),
+            sensitive_titles: Vec::new(),
+            sensitive_browser_popups: false,
             sensitive_minutes: 0,
             keep_days: 0,
             store_images: false,
@@ -824,6 +831,8 @@ fn capture(
         ignore_exes: &config.ignore_apps,
         ignore_classes: &config.ignore_classes,
         sensitive_exes: &config.sensitive_apps,
+        sensitive_titles: &config.sensitive_titles,
+        sensitive_browser_popups: config.sensitive_browser_popups,
     };
     let now = now_utc_ms();
     let (read, seq) = match clipboard::read(&ctx, now) {

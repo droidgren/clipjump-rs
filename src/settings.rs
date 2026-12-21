@@ -18,7 +18,7 @@ use toml_edit::{Array, Document, DocumentMut, Item, Table, Value};
 
 use crate::formats::{self, Format};
 use crate::hotkey::{self, Hotkey, Modifiers, Trigger};
-use crate::theme::Theme;
+use crate::theme::{self, Theme};
 use crate::{pastemode, popup};
 
 /// Where the paste-mode preview appears.
@@ -75,6 +75,13 @@ pub struct Settings {
     /// Exe file names whose copies are kept only `sensitive_minutes` and
     /// never go into the history (password managers that don't mark them).
     pub sensitive_apps: Vec<String>,
+    /// Texts: a copy made while the window in front has a title containing
+    /// one (case-insensitive) is handled as one from `sensitive_apps`. For
+    /// password managers in a browser, which can't mark their copies.
+    pub sensitive_titles: Vec<String>,
+    /// Copies made in a browser's extension popup (Bitwarden's toolbar
+    /// popup, which has no title) are handled as ones from `sensitive_apps`.
+    pub sensitive_browser_popups: bool,
     pub sensitive_minutes: u32,
     // [paste_mode]
     pub trigger: Trigger,
@@ -133,6 +140,9 @@ pub struct Settings {
     pub run_at_login: bool,
     // [appearance]
     pub theme: Theme,
+    /// The colors of what we draw ourselves (the preview, the notes, the
+    /// search box); None = as `theme`.
+    pub preview_theme: Option<Theme>,
     /// The preview's text size in points; 0 = Windows' message font size.
     pub preview_font_size: u32,
     /// The most lines of a clip the preview shows.
@@ -159,6 +169,8 @@ impl Default for Settings {
             never_record: Vec::new(),
             skip_card_numbers: false,
             sensitive_apps: Vec::new(),
+            sensitive_titles: Vec::new(),
+            sensitive_browser_popups: false,
             sensitive_minutes: 5,
             trigger: Trigger::DEFAULT,
             preserve_position: true,
@@ -193,6 +205,7 @@ impl Default for Settings {
             image_editor: "mspaint.exe".into(),
             run_at_login: false,
             theme: Theme::System,
+            preview_theme: None,
             preview_font_size: 0,
             preview_lines: 12,
             preview_footer: true,
@@ -284,6 +297,14 @@ skip_card_numbers = false
 # sensitive_minutes and never kept in the history: for password managers
 # that don't ask clipboard tools to skip their copies.
 sensitive_apps = []
+# The same for copies made while the window in front has a title that
+# contains one of these texts (case doesn't matter), such as "Bitwarden":
+# for password managers in a browser, which can't mark their copies.
+sensitive_titles = []
+# The same for copies made in an extension's popup in Chrome, Edge, Brave,
+# Vivaldi or Opera, such as Bitwarden's toolbar popup, which has no title.
+# Other extensions' popups count too.
+sensitive_browser_popups = false
 sensitive_minutes = 5
 
 [paste_mode]
@@ -370,6 +391,10 @@ run_at_login = false
 [appearance]
 # "system" (follow Windows' light or dark apps setting), "light" or "dark".
 theme = "system"
+# The colors of the preview, the notes by the mouse and the search box:
+# "same" (as theme), "system", "light" or "dark". "dark" with theme =
+# "light" gives light title bars and a dark preview.
+preview_theme = "same"
 # The preview's text size in points (6 to 36); 0 = Windows' text size.
 preview_font_size = 0
 # The most lines of a clip the preview shows (1 to 40).
@@ -528,6 +553,25 @@ const FIELDS: &[Field] = &[
             Ok(())
         },
         write: |s| Value::Array(s.sensitive_apps.iter().map(String::as_str).collect::<Array>()),
+    },
+    Field {
+        section: "capture",
+        key: "sensitive_titles",
+        read: |s, i| {
+            let list = string_list(i)?;
+            for title in &list {
+                check_title(title)?;
+            }
+            s.sensitive_titles = list;
+            Ok(())
+        },
+        write: |s| Value::Array(s.sensitive_titles.iter().map(String::as_str).collect::<Array>()),
+    },
+    Field {
+        section: "capture",
+        key: "sensitive_browser_popups",
+        read: |s, i| boolean(i).map(|v| s.sensitive_browser_popups = v),
+        write: |s| Value::from(s.sensitive_browser_popups),
     },
     Field {
         section: "capture",
@@ -746,6 +790,26 @@ const FIELDS: &[Field] = &[
     },
     Field {
         section: "appearance",
+        key: "preview_theme",
+        read: |s, i| {
+            let name = string(i)?;
+            let name = name.trim();
+            s.preview_theme = if name.eq_ignore_ascii_case(theme::SAME) {
+                None
+            } else {
+                Some(
+                    Theme::ALL
+                        .into_iter()
+                        .find(|t| t.name().eq_ignore_ascii_case(name))
+                        .ok_or("must be \"same\", \"system\", \"light\" or \"dark\"")?,
+                )
+            };
+            Ok(())
+        },
+        write: |s| Value::from(theme::preview_name(s.preview_theme)),
+    },
+    Field {
+        section: "appearance",
         key: "preview_font_size",
         read: |s, i| {
             let (lo, hi) = (popup::MIN_FONT_PT as i64, popup::MAX_FONT_PT as i64);
@@ -815,6 +879,15 @@ pub fn check_class_name(name: &str) -> Result<(), String> {
     let n = name.trim();
     if n.is_empty() || n.chars().count() > 255 || n.chars().any(char::is_control) {
         return Err(format!("must hold window class names, such as \"Notepad\", not {n:?}"));
+    }
+    Ok(())
+}
+
+/// A text for `sensitive_titles`: part of a window title.
+pub fn check_title(title: &str) -> Result<(), String> {
+    let t = title.trim();
+    if t.is_empty() || t.chars().count() > 255 || t.chars().any(char::is_control) {
+        return Err(format!("must hold parts of window titles, such as \"Bitwarden\", not {t:?}"));
     }
     Ok(())
 }
@@ -1161,6 +1234,8 @@ win_shortcuts = true
 never_record = ["^secret", "(?i)password:"]
 skip_card_numbers = true
 sensitive_apps = ["KeePassXC.exe"]
+sensitive_titles = [" Bitwarden ", "1Password"]
+sensitive_browser_popups = true
 sensitive_minutes = 2
 [paste_mode]
 trigger = "ctrl+b"
@@ -1197,6 +1272,7 @@ image_editor = "paint.net"
 run_at_login = true
 [appearance]
 theme = "Dark"
+preview_theme = " Light "
 preview_font_size = 14
 preview_lines = 4
 preview_footer = false
@@ -1220,6 +1296,8 @@ preview_footer = false
                 never_record: vec!["^secret".into(), "(?i)password:".into()],
                 skip_card_numbers: true,
                 sensitive_apps: vec!["KeePassXC.exe".into()],
+                sensitive_titles: vec!["Bitwarden".into(), "1Password".into()],
+                sensitive_browser_popups: true,
                 sensitive_minutes: 2,
                 trigger: Trigger { vk: 0x42 },
                 preserve_position: false,
@@ -1250,6 +1328,7 @@ preview_footer = false
                 image_editor: "paint.net".into(),
                 run_at_login: true,
                 theme: Theme::Dark,
+                preview_theme: Some(Theme::Light),
                 preview_font_size: 14,
                 preview_lines: 4,
                 preview_footer: false,
@@ -1295,8 +1374,13 @@ preview_footer = false
             assert!(err(&format!("[paste_mode]\ntrigger = \"Ctrl+{k}\"")).contains("paste-mode key"), "{k}");
         }
         assert!(err("[paste_mode]\npreview_anchor = \"top\"").contains("\"mouse\""));
+        assert!(err("[appearance]\npreview_theme = \"blue\"").contains("\"same\""));
+        let l = load("[appearance]\ntheme = \"light\"\npreview_theme = \"SAME\"\n");
+        assert_eq!((l.errors.len(), l.settings.preview_theme), (0, None));
         assert!(err("[capture]\nignore_classes = [\"\"]").contains("window class names"));
         assert!(err("[capture]\nignore_classes = \"Notepad\"").contains("list"));
+        assert!(err("[capture]\nsensitive_titles = [\" \"]").contains("window titles"));
+        assert!(err("[capture]\nsensitive_titles = \"Bitwarden\"").contains("list"));
         assert!(err("[edit]\ntext_editor = \"\"").contains("program name"));
         assert!(err("[edit]\nimage_editor = \"\\\"a b\\\" c\"").contains("without quotes"));
         assert!(err("[history]\nkeep_days = -1").contains("0 to 36500"));

@@ -4,11 +4,21 @@ All notable changes to Clipjump Rust are listed here, newest first. The format f
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-21
+
+Settings for password managers in the browser, and colors for the preview of their own. The database stays as 0.10.0 left it; the settings file gets `sensitive_titles`, `sensitive_browser_popups` and `preview_theme` when the Settings dialog saves.
+
+### Added
+- **`sensitive_titles`** and **`sensitive_browser_popups`** (`[capture]`, in Settings > Privacy...), for password managers in the browser, such as Bitwarden's extension, which can't mark their copies as private. A copy made while the window in front has a title containing one of the `sensitive_titles` (case doesn't matter), or, with `sensitive_browser_popups`, made in an extension's popup in Chrome, Edge, Brave, Vivaldi or Opera, is handled like one from `sensitive_apps`: deleted after `sensitive_minutes` and never kept in the history. For Bitwarden: `sensitive_titles = ["Bitwarden"]` covers its pop-out window and the web vault, and `sensitive_browser_popups = true` its toolbar popup, which has no title. The log gives only the number of titles, never a title.
+- **`preview_theme`** (`[appearance]`, in Settings > Appearance... as "Preview colors"): the colors of the preview, the notes by the mouse and the search box, apart from the title bars and lists. `"same"` (the default) follows `theme` as before; `"system"`, `"light"` or `"dark"` choose. `theme = "light"` with `preview_theme = "dark"` gives light title bars and a dark preview. It applies as soon as the settings are saved.
+
 ### Fixed
 - **Settings dialog:** the label of the Hold clip key was cut off ("Hold (copy, don't"). It now reads "Hold clip".
 
 ### Changed
 - README: rewritten and reorganized, with screenshots (`docs/screenshots`). The Size section is gone; the list of DLLs the exes may import is now only in `tools\release\check-imports.ps1`.
+- A website, https://droidgren.github.io/clipjump-rs/, published from `site/` with GitHub Pages; the release notes link to it.
+- **Appearance dialog:** "Colors" now sets the title bars and lists; the preview follows it unless "Preview colors" says otherwise.
 
 ## [0.10.1] - 2026-12-18
 

@@ -1,6 +1,6 @@
 //! The Appearance dialog, from the Settings dialog's "Appearance..." button:
-//! the `[appearance]` section (`theme`, `preview_font_size`, `preview_lines`,
-//! `preview_footer`). Like "Privacy...", it edits the Settings dialog's copy;
+//! the `[appearance]` section (`theme`, `preview_theme`, `preview_font_size`,
+//! `preview_lines`, `preview_footer`). Like "Privacy...", it edits the Settings dialog's copy;
 //! the values are checked with the settings file's rules.
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
@@ -22,6 +22,7 @@ use crate::{dlog, strings};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Appearance {
     pub theme: Theme,
+    pub preview_theme: Option<Theme>,
     pub preview_font_size: u32,
     pub preview_lines: u32,
     pub preview_footer: bool,
@@ -31,6 +32,7 @@ impl Appearance {
     pub fn of(s: &Settings) -> Appearance {
         Appearance {
             theme: s.theme,
+            preview_theme: s.preview_theme,
             preview_font_size: s.preview_font_size,
             preview_lines: s.preview_lines,
             preview_footer: s.preview_footer,
@@ -40,6 +42,7 @@ impl Appearance {
     /// Puts these values into `s`.
     pub fn apply(self, s: &mut Settings) {
         s.theme = self.theme;
+        s.preview_theme = self.preview_theme;
         s.preview_font_size = self.preview_font_size;
         s.preview_lines = self.preview_lines;
         s.preview_footer = self.preview_footer;
@@ -89,6 +92,15 @@ fn fill(hwnd: HWND, a: &Appearance) {
             combo_select(hwnd, IDC_APP_THEME, i);
         }
     }
+    // Item data: 0 = "same", else 1 + the index in Theme::ALL.
+    let i = combo_add(hwnd, IDC_APP_PREVIEW_THEME, strings::PREVIEW_THEME_SAME, 0);
+    combo_select(hwnd, IDC_APP_PREVIEW_THEME, i);
+    for (n, t) in Theme::ALL.into_iter().enumerate() {
+        let i = combo_add(hwnd, IDC_APP_PREVIEW_THEME, theme_label(t), n + 1);
+        if a.preview_theme == Some(t) {
+            combo_select(hwnd, IDC_APP_PREVIEW_THEME, i);
+        }
+    }
     set_text(hwnd, IDC_APP_FONT, &a.preview_font_size.to_string());
     set_text(hwnd, IDC_APP_LINES, &a.preview_lines.to_string());
     set_check(hwnd, IDC_APP_FOOTER, a.preview_footer);
@@ -97,6 +109,9 @@ fn fill(hwnd: HWND, a: &Appearance) {
 /// The values as the dialog shows them, or the field that is wrong and why.
 fn read(hwnd: HWND) -> Result<Appearance, (i32, String)> {
     let theme = combo_value(hwnd, IDC_APP_THEME).and_then(|i| Theme::ALL.get(i).copied()).unwrap_or_default();
+    let preview_theme = combo_value(hwnd, IDC_APP_PREVIEW_THEME)
+        .and_then(|i| i.checked_sub(1))
+        .and_then(|i| Theme::ALL.get(i).copied());
     let preview_font_size = text(hwnd, IDC_APP_FONT)
         .parse::<u32>()
         .ok()
@@ -112,7 +127,13 @@ fn read(hwnd: HWND) -> Result<Appearance, (i32, String)> {
                 (IDC_APP_LINES, strings::invalid_field(strings::FIELD_PREVIEW_LINES, &e))
             },
         )?;
-    Ok(Appearance { theme, preview_font_size, preview_lines, preview_footer: checked(hwnd, IDC_APP_FOOTER) })
+    Ok(Appearance {
+        theme,
+        preview_theme,
+        preview_font_size,
+        preview_lines,
+        preview_footer: checked(hwnd, IDC_APP_FOOTER),
+    })
 }
 
 unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> isize {
@@ -171,8 +192,27 @@ mod tests {
         let hinst = HINSTANCE(unsafe { GetModuleHandleW(PCWSTR::null()) }.unwrap().0);
         for a in [
             Appearance::of(&Settings::default()),
-            Appearance { theme: Theme::Dark, preview_font_size: 14, preview_lines: 3, preview_footer: false },
-            Appearance { theme: Theme::Light, preview_font_size: 36, preview_lines: 40, preview_footer: true },
+            Appearance {
+                theme: Theme::Dark,
+                preview_theme: None,
+                preview_font_size: 14,
+                preview_lines: 3,
+                preview_footer: false,
+            },
+            Appearance {
+                theme: Theme::Light,
+                preview_theme: Some(Theme::Dark),
+                preview_font_size: 36,
+                preview_lines: 40,
+                preview_footer: true,
+            },
+            Appearance {
+                theme: Theme::Dark,
+                preview_theme: Some(Theme::System),
+                preview_font_size: 0,
+                preview_lines: 1,
+                preview_footer: true,
+            },
         ] {
             let mut ctx = Ctx { hinst, appearance: a, ok: false, icons: Vec::new() };
             let hwnd = unsafe {

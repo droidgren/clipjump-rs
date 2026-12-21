@@ -135,11 +135,21 @@ pub fn read(ctx: &Ctx, now_utc_ms: i64) -> Result<(Read, u32), String> {
             }
         }
     }
-    // Only needed for the ignore list and the sensitive programs.
-    if !ctx.ignore_exes.is_empty() || !ctx.ignore_classes.is_empty() || !ctx.sensitive_exes.is_empty() {
-        let (exe, class) = crate::foreground::window_program(unsafe { GetForegroundWindow() });
+    // Only needed for the ignore list and the sensitive programs, titles and
+    // browser popups.
+    let popups = ctx.sensitive_browser_popups;
+    let titles = popups || !ctx.sensitive_titles.is_empty();
+    if !ctx.ignore_exes.is_empty() || !ctx.ignore_classes.is_empty() || !ctx.sensitive_exes.is_empty() || titles {
+        let front = unsafe { GetForegroundWindow() };
+        let (exe, class) = crate::foreground::window_program(front);
         h.window_exe = exe;
         h.window_class = class;
+        if titles {
+            h.window_title = crate::foreground::window_title(front);
+        }
+        if popups {
+            h.window_owned = crate::foreground::has_owner(front);
+        }
     }
     let mut f = 0;
     loop {
@@ -414,6 +424,8 @@ mod tests {
             ignore_exes: default_ignore(),
             ignore_classes: &[],
             sensitive_exes: &[],
+            sensitive_titles: &[],
+            sensitive_browser_popups: false,
         }
     }
 

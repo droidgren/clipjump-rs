@@ -57,6 +57,12 @@ pub struct Header {
     /// name and its window class (the ignore list, PLAN.md §1.11).
     pub window_exe: Option<String>,
     pub window_class: Option<String>,
+    /// The title of the window in front, read only when `sensitive_titles`
+    /// has entries. Never logged: it may hold private text.
+    pub window_title: Option<String>,
+    /// The window in front has an owner window, as a browser's extension
+    /// popup does. Read only with `sensitive_browser_popups`.
+    pub window_owned: bool,
     /// All formats on the clipboard, in clipboard order.
     pub formats: Vec<u32>,
     /// `ExcludeClipboardContentFromMonitorProcessing` or `Clipboard Viewer Ignore` is present.
@@ -64,7 +70,9 @@ pub struct Header {
     /// The DWORD in `CanIncludeInClipboardHistory`, if that format is present.
     pub can_include_in_history: Option<u32>,
     pub reg: Registered,
-    /// The clipboard owner or the window in front is on `sensitive_apps`.
+    /// The clipboard owner or the window in front is on `sensitive_apps`, or
+    /// the window in front has a title from `sensitive_titles` or is a
+    /// browser popup (`sensitive_browser_popups`).
     pub sensitive: bool,
 }
 
@@ -90,12 +98,51 @@ pub struct Ctx<'a> {
     /// history (case-insensitive): the `sensitive_apps` setting. Matched as
     /// `ignore_exes` is.
     pub sensitive_exes: &'a [String],
+    /// Parts of window titles: a copy made while the window in front has a
+    /// title containing one (case-insensitive) is handled as one from
+    /// `sensitive_exes`. The `sensitive_titles` setting.
+    pub sensitive_titles: &'a [String],
+    /// Copies made in a browser's extension popup are handled as ones from
+    /// `sensitive_exes`: the `sensitive_browser_popups` setting.
+    pub sensitive_browser_popups: bool,
 }
 
-/// Whether the copy was made in a program on `sensitive_apps`: the clipboard
-/// owner or the window in front.
+/// Chromium-based browsers, by exe file name, whose extension popups
+/// `sensitive_browser_popups` covers.
+pub const BROWSERS: &[&str] = &["chrome.exe", "msedge.exe", "brave.exe", "vivaldi.exe", "opera.exe"];
+
+/// The window class of every Chromium window.
+const CHROMIUM_CLASS: &str = "Chrome_WidgetWin_1";
+
+/// Whether the window in front is a Chromium browser's extension popup, such
+/// as Bitwarden's toolbar popup: a browser window without a title that has an
+/// owner (the browser window). Browser windows and pop-out windows have
+/// titles.
+pub fn is_browser_popup(h: &Header) -> bool {
+    h.window_owned
+        && h.window_title.as_deref().is_none_or(str::is_empty)
+        && h.window_class.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(CHROMIUM_CLASS))
+        && h.window_exe.as_deref().is_some_and(|e| BROWSERS.iter().any(|b| b.eq_ignore_ascii_case(e)))
+}
+
+/// Whether the copy was made in a program on `sensitive_apps` (the clipboard
+/// owner or the window in front), while the window in front had a title from
+/// `sensitive_titles`, or in a browser popup with `sensitive_browser_popups`.
 pub fn is_sensitive(h: &Header, ctx: &Ctx) -> bool {
-    h.owner_exe.iter().chain(&h.window_exe).any(|exe| ctx.sensitive_exes.iter().any(|s| s.eq_ignore_ascii_case(exe)))
+    let app = || {
+        h.owner_exe
+            .iter()
+            .chain(&h.window_exe)
+            .any(|exe| ctx.sensitive_exes.iter().any(|s| s.eq_ignore_ascii_case(exe)))
+    };
+    let title = || {
+        h.window_title.as_deref().is_some_and(|t| {
+            let t = t.to_lowercase();
+            // An empty entry would match every window; the settings refuse one.
+            ctx.sensitive_titles.iter().any(|s| !s.is_empty() && t.contains(&s.to_lowercase()))
+        })
+    };
+    app() || title() || (ctx.sensitive_browser_popups && is_browser_popup(h))
 }
 
 /// Why a text copy isn't recorded (`never_record`, `skip_card_numbers`).
@@ -575,6 +622,8 @@ pub(crate) mod tests {
             ignore_exes: default_ignore(),
             ignore_classes: &[],
             sensitive_exes: &[],
+            sensitive_titles: &[],
+            sensitive_browser_popups: false,
         }
     }
 
@@ -937,6 +986,55 @@ pub(crate) mod tests {
         h.window_exe = Some("KeePassXC.exe".into());
         assert!(is_sensitive(&h, &c));
         assert!(!is_sensitive(&h, &ctx()));
+    }
+
+    #[test]
+    fn sensitive_titles() {
+        let titles = vec!["Bitwarden".to_string()];
+        let c = Ctx { sensitive_titles: &titles, ..ctx() };
+        let mut h = header(&[CF_UNICODETEXT]);
+        h.window_exe = Some("chrome.exe".into());
+        // No title read, or another title.
+        assert!(!is_sensitive(&h, &c));
+        h.window_title = Some("Inbox - Google Chrome".into());
+        assert!(!is_sensitive(&h, &c));
+        // Part of the title, case ignored.
+        h.window_title = Some("My vault | BITWARDEN Web vault - Google Chrome".into());
+        assert!(is_sensitive(&h, &c));
+        h.window_title = Some("Bitwarden".into());
+        assert!(is_sensitive(&h, &c));
+        assert!(!is_sensitive(&h, &ctx()));
+        // An empty entry matches nothing.
+        let empty = vec![String::new()];
+        assert!(!is_sensitive(&h, &Ctx { sensitive_titles: &empty, ..ctx() }));
+    }
+
+    #[test]
+    fn sensitive_browser_popups() {
+        let c = Ctx { sensitive_browser_popups: true, ..ctx() };
+        // Bitwarden's toolbar popup in Chrome, as Windows reports it.
+        let popup = Header {
+            window_exe: Some("chrome.exe".into()),
+            window_class: Some("Chrome_WidgetWin_1".into()),
+            window_title: None,
+            window_owned: true,
+            ..header(&[CF_UNICODETEXT])
+        };
+        assert!(is_browser_popup(&popup));
+        assert!(is_sensitive(&popup, &c));
+        assert!(!is_sensitive(&popup, &ctx()));
+        assert!(is_sensitive(&Header { window_exe: Some("MSEdge.EXE".into()), ..popup.clone() }, &c));
+        // A browser window has a title and no owner.
+        let window =
+            Header { window_title: Some("Inbox - Google Chrome".into()), window_owned: false, ..popup.clone() };
+        assert!(!is_sensitive(&window, &c));
+        // A titled owned window (a dialog), another program's untitled
+        // popup, an Electron app (same class): not browser popups.
+        assert!(!is_browser_popup(&Header { window_title: Some("Print".into()), ..popup.clone() }));
+        assert!(!is_browser_popup(&Header { window_exe: Some("Code.exe".into()), ..popup.clone() }));
+        assert!(!is_browser_popup(&Header { window_class: Some("#32770".into()), ..popup.clone() }));
+        assert!(!is_browser_popup(&Header { window_owned: false, ..popup.clone() }));
+        assert!(is_browser_popup(&Header { window_title: Some(String::new()), ..popup }));
     }
 
     #[test]

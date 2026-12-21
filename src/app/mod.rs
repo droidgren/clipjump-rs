@@ -790,6 +790,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_COPYDATA => LRESULT(on_copy_data(hwnd, lparam)),
         // Windows' light or dark apps setting changed: "system" follows it.
         WM_SETTINGCHANGE if crate::theme::is_color_change(lparam) => {
+            // The popups follow in their next drawing; open dialogs now.
             if crate::theme::refresh() {
                 dlog!("Windows' app mode changed: dark {}", crate::theme::is_dark());
                 crate::theme::apply_open_dialogs();

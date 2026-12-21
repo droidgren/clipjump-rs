@@ -10,7 +10,7 @@ Clipjump Rust is a Rust port of [Clipjump](https://github.com/aviaryan/Clipjump)
 
 **Website: [droidgren.github.io/clipjump-rs](https://droidgren.github.io/clipjump-rs/)**, with a demo of paste mode you can try in the browser.
 
-**Version 0.10.1.** See [CHANGELOG.md](CHANGELOG.md) for what changed in each version, and [PLAN.md](PLAN.md) for the design and roadmap.
+**Version 0.11.0.** See [CHANGELOG.md](CHANGELOG.md) for what changed in each version, and [PLAN.md](PLAN.md) for the design and roadmap.
 
 - [Features](#features)
 - [Privacy](#privacy)
@@ -153,7 +153,7 @@ Action Mode, History, Channel Organizer, Settings, Open data folder, Run at star
 - **Disable** stops recording and leaves Ctrl+V alone, and the icon turns grey, until you choose it again.
 - **Incognito** keeps recording clips but adds nothing to the history, until you choose it again or exit.
 - **Clear history...** and **Delete all clips...** (every channel, fixed clips too; the channels stay) say how many first and ask.
-- **Check for updates** (also a link in About) asks GitHub for the latest published release and offers to open its page if it is newer. It connects only when you choose it, never at startup or in the background, and sends nothing about you beyond the version in its User-Agent (`clipjump-rs/0.10.1`).
+- **Check for updates** (also a link in About) asks GitHub for the latest published release and offers to open its page if it is newer. It connects only when you choose it, never at startup or in the background, and sends nothing about you beyond the version in its User-Agent (`clipjump-rs/0.11.0`).
 
 **Maintenance** looks after the database, `data\clipjump-rs.db` (About > "Show details" gives its size):
 
@@ -166,7 +166,7 @@ Action Mode, History, Channel Organizer, Settings, Open data folder, Run at star
 
 ![Paste mode in dark mode](docs/screenshots/paste-mode-dark.png)
 
-- **Dark mode** (`theme`, in Settings > Appearance...): `"system"` follows Windows' light or dark setting for apps (Settings > Personalization > Colors) and changes with it; `"light"` and `"dark"` choose. The preview, the notes by the mouse, paste mode's questions and the search box take light or dark colors. Dialogs get a dark title bar and dark lists; their other parts, menus, message boxes and About stay light, because Windows offers no documented way to darken them.
+- **Dark mode** (`theme`, in Settings > Appearance...): `"system"` follows Windows' light or dark setting for apps (Settings > Personalization > Colors) and changes with it; `"light"` and `"dark"` choose. The preview, the notes by the mouse, paste mode's questions and the search box take light or dark colors. Dialogs get a dark title bar and dark lists; their other parts, menus, message boxes and About stay light, because Windows offers no documented way to darken them. `preview_theme` ("Preview colors") chooses the colors of the preview, the notes and the search box on their own: `"same"` follows `theme`, or `"system"`, `"light"` or `"dark"`. For light title bars with a dark preview, set `theme = "light"` and `preview_theme = "dark"`. Both apply as soon as you save; no restart is needed.
 - **The preview** can be larger or smaller (`preview_font_size`), show fewer or more lines of a clip (`preview_lines`), and has a last line with the program a clip was copied in and how long ago, such as "Copied in notepad.exe, 5 minutes ago" (`preview_footer`).
 - **Screen readers** (Narrator, NVDA, JAWS) read the preview and the notes by the mouse as they appear, although the focus stays in the program you paste into: the popup raises a UI Automation notification. Windows' UI Automation library is loaded only once a screen reader is running.
 
@@ -181,7 +181,7 @@ Everything stays on your computer. The only connection Clipjump Rust makes is Ch
   - with `skip_card_numbers`, a copy that is only a payment card number (13 to 19 digits that pass the card checksum, perhaps in groups).
 
   These don't go into the history either. One-time stop and Disable skip copies too.
-- **Deleted after a few minutes:** copies made in a program on the `sensitive_apps` list (for a password manager that doesn't mark its copies) are deleted after `sensitive_minutes` (5) and never kept in the history. Paste mode shows "Deleted in N min" for them. Fixing such a clip keeps it. The Windows clipboard itself is left as it is.
+- **Deleted after a few minutes:** copies made in a program on the `sensitive_apps` list (for a password manager that doesn't mark its copies) are deleted after `sensitive_minutes` (5) and never kept in the history. So are copies made while the window in front has a title that contains one of the `sensitive_titles`, and, with `sensitive_browser_popups`, copies made in a browser extension's popup. A password manager in the browser, such as Bitwarden's extension, can't mark its copies as private. For it, add `"Bitwarden"` to `sensitive_titles` (for its pop-out window and the web vault) and turn on `sensitive_browser_popups` (for its toolbar popup, which has no title; other extensions' popups count too). Paste mode shows "Deleted in N min" for them. Fixing such a clip keeps it. The Windows clipboard itself is left as it is.
 - **Deleted when you say:** limits per channel, `keep_session = false` (channel 0 starts with only its fixed clips), Incognito (nothing is added to the history), `keep_days` for the history, and Clear history and Delete all clips in the tray menu.
 - **Wiped:** deleted clips are overwritten with zeros in the database (SQLite's `secure_delete`), and its log is emptied after each delete, so their text doesn't stay in `clipjump-rs.db` or `clipjump-rs.db-wal`. Clips deleted before version 0.8.0 may still be in the file's free space until you compact it (Maintenance > Compact database). Copies of the file made by Windows, a backup program or Maintenance > Back up are beyond reach: a backup holds your clips, so keep it as safe as the data folder.
 - **The log** (`--debug`) never holds what you copied or your patterns: only sizes, formats, program names and the number of the pattern a copy matched.
@@ -213,6 +213,8 @@ You can edit the file by hand: Clipjump Rust reloads it a few seconds after you 
 | `never_record` | `[]` | Text copies that match one of these regular expressions are never recorded, nor kept in the history. Case matters unless a pattern starts with `(?i)`. |
 | `skip_card_numbers` | `false` | Never record a copy that is only a payment card number. A number inside other text is recorded. |
 | `sensitive_apps` | `[]` | Programs, by exe name, whose copies are deleted after `sensitive_minutes` and never kept in the history. |
+| `sensitive_titles` | `[]` | The same for copies made while the window in front has a title that contains one of these texts (case doesn't matter), such as `"Bitwarden"`. |
+| `sensitive_browser_popups` | `false` | The same for copies made in an extension's popup in Chrome, Edge, Brave, Vivaldi or Opera, such as Bitwarden's toolbar popup. Other extensions' popups count too. |
 | `sensitive_minutes` | `5` | Minutes to keep a copy from a sensitive program, 1–1440. |
 
 ### `[paste_mode]`
@@ -258,6 +260,7 @@ Hotkeys are Ctrl, Alt, Shift or Win (at least one of Ctrl, Alt and Win) and a le
 | `image_editor` | `"mspaint.exe"` | The program H opens an image clip in. |
 | `[startup]` `run_at_login` | `false` | Start Clipjump Rust when you log on to Windows (the tray menu's Run at startup). |
 | `[appearance]` `theme` | `"system"` | `"system"` (follow Windows' light or dark setting for apps), `"light"` or `"dark"`. |
+| `[appearance]` `preview_theme` | `"same"` | The colors of the preview, the notes and the search box: `"same"` (as `theme`), `"system"`, `"light"` or `"dark"`. |
 | `preview_font_size` | `0` | The preview's text size in points, 6–36; 0 = Windows' text size. |
 | `preview_lines` | `12` | The most lines of a clip's text the preview shows, 1–40 (and at most 250 characters). |
 | `preview_footer` | `true` | A last line in the preview: the program the clip was copied in, and how long ago. |
@@ -289,7 +292,7 @@ Run `clipjump-rs.exe` (or Clipjump Rust from the Start menu). An icon appears in
 | `--data <folder>` | Keep settings and data in `<folder>` instead of the default location. |
 | `--list` | Print each channel's limits and clips (their number, date, kind, size, source program, whether they are fixed, when a sensitive one is deleted, and their tags, never their contents) and the number and size of history entries, then exit. Works while the app is running. |
 | `--exit` | Ask the running Clipjump Rust to exit, as from its tray menu, and wait up to 5 seconds. Exit code 0 if none was running or it exited, 1 if it is still running. The setup uses it. |
-| `--version` | Print the version and the commit it was built from, such as `Clipjump Rust 0.10.1 (abc1234)`, then exit. About > "Show details" shows the same. |
+| `--version` | Print the version and the commit it was built from, such as `Clipjump Rust 0.11.0 (abc1234)`, then exit. About > "Show details" shows the same. |
 | `--after <pid>` | Wait up to 10 seconds for that process to end, then start. Restore uses it to restart Clipjump Rust. |
 
 `--list` and `--version` print to the console they were started from. Windows doesn't wait for a GUI program, so in cmd use `start /wait clipjump-rs --list`, and in PowerShell pipe it: `.\clipjump-rs --list | Out-Host`.

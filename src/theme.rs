@@ -5,14 +5,16 @@
 //! (`WM_SETTINGCHANGE` "ImmersiveColorSet").
 //!
 //! What we draw ourselves (the preview, the toasts, the prompts and the
-//! search box) has a palette for each. Dialogs get a dark title bar
+//! search box) has a palette for each. `[appearance] preview_theme` chooses
+//! it apart from the dialogs: "same" (follow `theme`), "system", "light" or
+//! "dark", so a light desktop can have a dark preview. Dialogs get a dark title bar
 //! (`DWMWA_USE_IMMERSIVE_DARK_MODE`) and dark list views
 //! (`SetWindowTheme(L"DarkMode_Explorer")` and dark colors); their other
 //! controls stay light, because the calls that would darken them aren't
 //! documented. Menus, message boxes and About stay light for the same reason.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWINDOWATTRIBUTE, DwmSetWindowAttribute};
@@ -42,6 +44,30 @@ impl Theme {
             Theme::Dark => "dark",
         }
     }
+
+    /// Whether this is dark, given whether Windows' apps are.
+    fn dark(self, system_dark: bool) -> bool {
+        match self {
+            Theme::System => system_dark,
+            Theme::Light => false,
+            Theme::Dark => true,
+        }
+    }
+}
+
+/// The `preview_theme` value that follows `theme` (None).
+pub const SAME: &str = "same";
+
+/// The name of a `preview_theme` value: "same" for None.
+pub fn preview_name(t: Option<Theme>) -> &'static str {
+    t.map_or(SAME, Theme::name)
+}
+
+/// Whether the dialogs and the popups are dark, for `theme` and
+/// `preview_theme` (None = as `theme`).
+fn resolve(theme: Theme, preview: Option<Theme>, system_dark: bool) -> (bool, bool) {
+    let dialogs = theme.dark(system_dark);
+    (dialogs, preview.map_or(dialogs, |p| p.dark(system_dark)))
 }
 
 /// Colors as 0xRRGGBB.
@@ -82,31 +108,52 @@ pub const LIGHT: Palette = Palette {
 const LIST_BG: u32 = 0x202020;
 const LIST_FG: u32 = 0xF0F0F0;
 
-static SETTING_DARK: AtomicBool = AtomicBool::new(false);
-static SETTING_SYSTEM: AtomicBool = AtomicBool::new(true);
+/// `theme`: its index in `Theme::ALL`.
+static SETTING: AtomicU8 = AtomicU8::new(0);
+/// `preview_theme`: 0 = as `theme`, else 1 + its index in `Theme::ALL`.
+static SETTING_PREVIEW: AtomicU8 = AtomicU8::new(0);
 static DARK_NOW: AtomicBool = AtomicBool::new(false);
+static POPUPS_DARK_NOW: AtomicBool = AtomicBool::new(false);
 
-/// Sets the theme; returns whether light or dark changed.
-pub fn set(theme: Theme) -> bool {
-    SETTING_SYSTEM.store(theme == Theme::System, Ordering::Relaxed);
-    SETTING_DARK.store(theme == Theme::Dark, Ordering::Relaxed);
+fn index(t: Theme) -> u8 {
+    Theme::ALL.iter().position(|&x| x == t).unwrap_or(0) as u8
+}
+
+/// Sets `theme` and `preview_theme`; returns whether the dialogs' light or
+/// dark changed. The popups take theirs the next time they are drawn.
+pub fn set(theme: Theme, preview: Option<Theme>) -> bool {
+    SETTING.store(index(theme), Ordering::Relaxed);
+    SETTING_PREVIEW.store(preview.map_or(0, |p| 1 + index(p)), Ordering::Relaxed);
     refresh()
 }
 
-/// Reads Windows' app mode again for "system"; returns whether light or
-/// dark changed.
+/// Reads Windows' app mode again for "system"; returns whether the dialogs'
+/// light or dark changed.
 pub fn refresh() -> bool {
-    let dark =
-        if SETTING_SYSTEM.load(Ordering::Relaxed) { system_dark() } else { SETTING_DARK.load(Ordering::Relaxed) };
-    DARK_NOW.swap(dark, Ordering::Relaxed) != dark
+    let theme = Theme::ALL[SETTING.load(Ordering::Relaxed) as usize % Theme::ALL.len()];
+    let preview = match SETTING_PREVIEW.load(Ordering::Relaxed) {
+        0 => None,
+        i => Theme::ALL.get(i as usize - 1).copied(),
+    };
+    let (dialogs, popups) = resolve(theme, preview, system_dark());
+    POPUPS_DARK_NOW.store(popups, Ordering::Relaxed);
+    DARK_NOW.swap(dialogs, Ordering::Relaxed) != dialogs
 }
 
+/// Whether the dialogs (title bars and lists) are dark.
 pub fn is_dark() -> bool {
     DARK_NOW.load(Ordering::Relaxed)
 }
 
+/// Whether what we draw ourselves (the preview, the notes, the search box)
+/// is dark.
+pub fn popups_dark() -> bool {
+    POPUPS_DARK_NOW.load(Ordering::Relaxed)
+}
+
+/// The popups' colors.
 pub fn palette() -> &'static Palette {
-    if is_dark() { &DARK } else { &LIGHT }
+    if popups_dark() { &DARK } else { &LIGHT }
 }
 
 /// Whether Windows' apps are dark (Settings > Personalization > Colors).
@@ -246,13 +293,35 @@ mod tests {
 
     #[test]
     fn setting_decides_unless_system() {
-        set(Theme::Dark);
+        set(Theme::Dark, None);
         assert!(is_dark());
+        assert!(popups_dark());
         assert_eq!(palette(), &DARK);
-        assert!(set(Theme::Light));
+        assert!(set(Theme::Light, None));
         assert!(!is_dark());
-        assert!(!set(Theme::Light));
-        set(Theme::System); // whatever this PC uses
+        assert!(!set(Theme::Light, None));
+        // Light dialogs, dark popups: the dialogs didn't change.
+        assert!(!set(Theme::Light, Some(Theme::Dark)));
+        assert!(!is_dark() && popups_dark());
+        assert_eq!(palette(), &DARK);
+        assert!(set(Theme::Dark, Some(Theme::Light)));
+        assert!(is_dark() && !popups_dark());
+        set(Theme::System, None); // whatever this PC uses
+    }
+
+    #[test]
+    fn preview_theme_resolves() {
+        for system in [false, true] {
+            // "same" follows the theme.
+            assert_eq!(resolve(Theme::System, None, system), (system, system));
+            assert_eq!(resolve(Theme::Light, None, system), (false, false));
+            assert_eq!(resolve(Theme::Dark, None, system), (true, true));
+            assert_eq!(resolve(Theme::Light, Some(Theme::Dark), system), (false, true));
+            assert_eq!(resolve(Theme::Dark, Some(Theme::Light), system), (true, false));
+            assert_eq!(resolve(Theme::Light, Some(Theme::System), system), (false, system));
+        }
+        assert_eq!(preview_name(None), "same");
+        assert_eq!(preview_name(Some(Theme::Dark)), "dark");
     }
 
     #[test]

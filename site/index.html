@@ -236,6 +236,8 @@ quick_paste = "Ctrl+Alt+Shift"</pre>
 never_record = ["^sk-[A-Za-z0-9]{20,}"]   <span class="c"># API keys</span>
 skip_card_numbers = true
 sensitive_apps = ["MyVault.exe"]          <span class="c"># deleted after 5 min</span>
+sensitive_titles = ["Bitwarden"]          <span class="c"># a password manager in the browser</span>
+sensitive_browser_popups = true           <span class="c"># and its toolbar popup</span>
 ignore_apps = ["Clipjump.exe", "Clipjump_x64.exe", "mstsc.exe"]</pre>
           <p>Or, for a single copy: Action Mode <span class="key">T</span> skips the next copy.</p>
         </div>
@@ -321,6 +323,7 @@ clipjump-rs --channel 2        <span class="c"># make channel 2 active</span></p
         <h3>Deleted after a few minutes<span class="tag">sensitive_apps</span></h3>
         <ul>
           <li>Copies from programs you list as sensitive are deleted after 5 minutes (<code>sensitive_minutes</code>) and never kept in the history. Paste mode shows "Deleted in 4 min" on them.</li>
+          <li>So are copies made while a window whose title you list is in front (<code>sensitive_titles</code>), and, if you turn on <code>sensitive_browser_popups</code>, copies made in a browser extension's popup. Together they cover a password manager in the browser, such as Bitwarden's extension, which can't mark its copies as private.</li>
         </ul>
       </div>
       <div>
@@ -401,7 +404,7 @@ clipjump-rs --channel 2        <span class="c"># make channel 2 active</span></p
         <div>
           <span class="open">Settings &gt; Appearance...</span>
           <h3>Dark mode, bigger text, screen readers</h3>
-          <p>The preview and notes follow Windows' light or dark setting, or the one you choose. The preview's text size and number of lines can change.</p>
+          <p>The preview and notes follow Windows' light or dark setting, or the one you choose, which can differ from the title bars' (light title bars with a dark preview, say). The preview's text size and number of lines can change.</p>
           <p>Narrator, NVDA and JAWS read the preview aloud while the focus stays in the program you paste into.</p>
         </div>
       </div>
@@ -451,6 +454,8 @@ clipjump-rs --channel 2        <span class="c"># make channel 2 active</span></p
         <div class="srow" data-sec="capture"><span class="ln"></span><span class="line"><span class="k">never_record</span> = <span class="v">[]</span></span><span class="note">Text matching one of these regular expressions is never recorded. Add <code>(?i)</code> at the start to ignore case.<span class="eg">e.g. <code>["^sk-[A-Za-z0-9]{20,}"]</code> for API keys</span></span></div>
         <div class="srow" data-sec="capture"><span class="ln"></span><span class="line"><span class="k">skip_card_numbers</span> = <span class="v">false</span></span><span class="note">Never record a copy that is only a payment card number. A number inside other text is still recorded.</span></div>
         <div class="srow" data-sec="capture"><span class="ln"></span><span class="line"><span class="k">sensitive_apps</span> = <span class="v">[]</span></span><span class="note">Programs whose copies are deleted after a few minutes and never kept in the history: for a password manager that doesn't mark its copies private.</span></div>
+        <div class="srow" data-sec="capture"><span class="ln"></span><span class="line"><span class="k">sensitive_titles</span> = <span class="v">[]</span></span><span class="note">The same for copies made while the window in front has a title containing one of these texts (case doesn't matter).<span class="eg">e.g. <code>["Bitwarden"]</code> for its pop-out window and web vault</span></span></div>
+        <div class="srow" data-sec="capture"><span class="ln"></span><span class="line"><span class="k">sensitive_browser_popups</span> = <span class="v">false</span></span><span class="note">The same for copies made in an extension's popup in Chrome, Edge, Brave, Vivaldi or Opera, such as Bitwarden's toolbar popup. Other extensions' popups count too.</span></div>
         <div class="srow" data-sec="capture"><span class="ln"></span><span class="line"><span class="k">sensitive_minutes</span> = <span class="v">5</span></span><span class="note">How many minutes those copies are kept, 1 to 1440.</span></div>
 
         <div class="srow head" data-sec="paste_mode"><span class="ln"></span><span class="line">[paste_mode]</span><span class="note"><strong>How paste mode opens and looks.</strong></span></div>
@@ -488,6 +493,7 @@ clipjump-rs --channel 2        <span class="c"># make channel 2 active</span></p
         <div class="srow" data-sec="more"><span class="ln"></span><span class="line"><span class="k">run_at_login</span> = <span class="v">false</span></span><span class="note">Start when you log on (the tray menu's Run at startup).</span></div>
         <div class="srow head" data-sec="more"><span class="ln"></span><span class="line">[appearance]</span><span class="note"><strong>How the preview looks.</strong></span></div>
         <div class="srow" data-sec="more"><span class="ln"></span><span class="line"><span class="k">theme</span> = <span class="v">"system"</span></span><span class="note">Follow Windows' light or dark setting, or choose <code>"light"</code> or <code>"dark"</code>.</span></div>
+        <div class="srow" data-sec="more"><span class="ln"></span><span class="line"><span class="k">preview_theme</span> = <span class="v">"same"</span></span><span class="note">The colors of the preview, the notes and the search box: <code>"same"</code> as <code>theme</code>, or <code>"system"</code>, <code>"light"</code> or <code>"dark"</code>.<span class="eg">e.g. <code>theme = "light"</code> with <code>preview_theme = "dark"</code></span></span></div>
         <div class="srow" data-sec="more"><span class="ln"></span><span class="line"><span class="k">preview_font_size</span> = <span class="v">0</span></span><span class="note">The preview's text size in points, 6 to 36. 0 = Windows' size.</span></div>
         <div class="srow" data-sec="more"><span class="ln"></span><span class="line"><span class="k">preview_lines</span> = <span class="v">12</span></span><span class="note">How many lines of a clip the preview shows, 1 to 40.</span></div>
         <div class="srow" data-sec="more"><span class="ln"></span><span class="line"><span class="k">preview_footer</span> = <span class="v">true</span></span><span class="note">A last line such as "Copied in notepad.exe, 5 minutes ago".</span></div>

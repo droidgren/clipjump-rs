@@ -157,6 +157,8 @@ pub const IDC_PRV_CARDS: i32 = 2003;
 pub const IDC_PRV_SENSITIVE: i32 = 2004;
 pub const IDC_PRV_MINUTES: i32 = 2005;
 pub const IDC_PRV_PRIVATE: i32 = 2006;
+pub const IDC_PRV_SENSITIVE_TITLES: i32 = 2007;
+pub const IDC_PRV_POPUPS: i32 = 2008;
 
 /// The Appearance dialog (from Settings).
 pub const IDD_APPEARANCE: u16 = 113;
@@ -164,3 +166,4 @@ pub const IDC_APP_THEME: i32 = 2101;
 pub const IDC_APP_FONT: i32 = 2102;
 pub const IDC_APP_LINES: i32 = 2103;
 pub const IDC_APP_FOOTER: i32 = 2104;
+pub const IDC_APP_PREVIEW_THEME: i32 = 2105;

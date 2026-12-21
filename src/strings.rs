@@ -1001,6 +1001,8 @@ pub const APPEARANCE_TITLE: &str = "Appearance - Clipjump Rust";
 pub const THEME_SYSTEM: &str = "Like Windows' apps";
 pub const THEME_LIGHT: &str = "Light";
 pub const THEME_DARK: &str = "Dark";
+/// `preview_theme = "same"`.
+pub const PREVIEW_THEME_SAME: &str = "Same as Colors";
 /// The Settings dialog's line about the privacy settings.
 pub fn privacy_summary(
     keep_session: bool,
@@ -1008,6 +1010,8 @@ pub fn privacy_summary(
     patterns: usize,
     cards: bool,
     sensitive: usize,
+    titles: usize,
+    popups: bool,
 ) -> String {
     let mut parts = Vec::new();
     if !keep_session {
@@ -1029,6 +1033,14 @@ pub fn privacy_summary(
         1 => parts.push("1 sensitive program".into()),
         n => parts.push(format!("{n} sensitive programs")),
     }
+    match titles {
+        0 => {}
+        1 => parts.push("1 sensitive window title".into()),
+        n => parts.push(format!("{n} sensitive window titles")),
+    }
+    if popups {
+        parts.push("browser popups sensitive".into());
+    }
     if parts.is_empty() {
         return "Clips are kept across restarts; copies marked private are skipped.".into();
     }
@@ -1046,6 +1058,10 @@ pub fn invalid_pattern(line: usize, err: &str) -> String {
 /// A sensitive program line that isn't an exe name.
 pub fn invalid_sensitive(line: usize, err: &str) -> String {
     format!("Line {line} of the sensitive programs {err}.")
+}
+/// A `sensitive_titles` line that isn't a valid title.
+pub fn invalid_sensitive_title(line: usize, err: &str) -> String {
+    format!("Line {line} of the sensitive window titles {err}.")
 }
 
 /// The dialog asks before fewer days delete history entries.
@@ -1345,15 +1361,21 @@ mod tests {
     #[test]
     fn m12_strings() {
         assert_eq!(
-            privacy_summary(true, true, 0, false, 0),
+            privacy_summary(true, true, 0, false, 0, 0, false),
             "Clips are kept across restarts; copies marked private are skipped."
         );
         assert_eq!(
-            privacy_summary(false, true, 2, true, 1),
+            privacy_summary(false, true, 2, true, 1, 0, false),
             "Channel 0 starts empty; 2 patterns never recorded; card numbers skipped; 1 sensitive program."
         );
-        assert_eq!(privacy_summary(true, true, 1, false, 0), "1 pattern never recorded.");
-        assert_eq!(privacy_summary(true, false, 0, false, 0), "Copies marked private recorded.");
+        assert_eq!(privacy_summary(true, true, 1, false, 0, 0, false), "1 pattern never recorded.");
+        assert_eq!(privacy_summary(true, false, 0, false, 0, 0, false), "Copies marked private recorded.");
+        assert_eq!(privacy_summary(true, true, 0, false, 0, 1, false), "1 sensitive window title.");
+        assert_eq!(
+            privacy_summary(true, true, 0, false, 2, 3, true),
+            "2 sensitive programs; 3 sensitive window titles; browser popups sensitive."
+        );
+        assert_eq!(privacy_summary(true, true, 0, false, 0, 0, true), "Browser popups sensitive.");
         assert_eq!(
             confirm_delete_all(3, 1, 0),
             "Delete all 3 clips in the channel?\n\nThe channels stay. This can't be undone."

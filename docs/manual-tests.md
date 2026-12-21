@@ -819,3 +819,24 @@ A scripted run in Windows Sandbox (2026-12-18, the released 0.10.0) covered what
   **Expected:** No note, no new clip; the log says `skipped (Excluded)`.
 - [ ] **4.** Uncheck it, OK, OK; copy the password again. Then check it again and delete the clip.\
   **Expected:** The Settings dialog's privacy line says "Copies marked private recorded." The password is recorded and shown like any clip; `clipjump-rs.toml` has `skip_private = false`, and the log's settings line says `skip private false`. (Sandbox, 2026-12-18, without KeePass: text copied from PowerShell with each of the three markers was skipped by default, recorded after `skip_private = false` was saved in the file, and skipped again after `true`; the Settings dialog's line and the Privacy dialog's checkbox followed the file.)
+
+## 0.11.0: password managers in the browser, preview colors
+
+Use a scratch data folder (`--data`) and `--debug`, with `sensitive_minutes = 1`.
+
+- [x] **1.** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.\
+  **Expected:** No output from fmt, no warnings, every test passes. (Checked 2026-12-21.)
+- [ ] **2.** Settings > Privacy...: type `Bitwarden` and `bitwarden` on two lines under "Sensitive window titles", check "The same for copies made in a browser's extension popup", OK, OK.\
+  **Expected:** The dialog has room for every control. The Settings dialog's privacy line ends with "1 sensitive window title; browser popups sensitive." `clipjump-rs.toml` has `sensitive_titles = ["Bitwarden"]` and `sensitive_browser_popups = true`, with its comments kept. The log's settings line says `and 1 titles, popups true` and never the title.
+- [ ] **3.** In Chrome, copy a password from Bitwarden's toolbar popup, then from its web vault tab, then from Bitwarden's pop-out window. Hold Ctrl, V.\
+  **Expected:** Each one's details say "Deleted in 1 min"; none of them is in History; after the minute (within 30 s more) they are gone.
+- [ ] **4.** Copy text from an ordinary page in Chrome, and from Notepad.\
+  **Expected:** Recorded as usual, and in History.
+- [ ] **5.** Uncheck the popup box, OK, OK; copy from Bitwarden's toolbar popup again.\
+  **Expected:** Recorded like any clip: the toolbar popup has no title, so `sensitive_titles` alone doesn't cover it.
+- [ ] **6.** Settings > Appearance...: Colors "Light", Preview colors "Dark"; OK, OK. Open paste mode, copy something (the note), and open the search box (F in paste mode).\
+  **Expected:** Without a restart, the preview, the note and the search box are dark, and the Settings dialog's title bar is light. `clipjump-rs.toml` has `theme = "light"` and `preview_theme = "dark"`, with its comments kept. (Scripted 2026-12-21 with the settings file: a reload's note was light, then dark after `theme = "dark"`, and dark with `theme = "light"`, `preview_theme = "dark"`, without a restart.)
+- [ ] **7.** Preview colors "Like Windows' apps", then switch Windows between light and dark apps (Settings > Personalization > Colors) while Clipjump Rust runs.\
+  **Expected:** The next preview follows Windows; the title bars stay light.
+- [ ] **8.** Preview colors "Same as Colors".\
+  **Expected:** As before 0.11.0: the preview follows Colors.

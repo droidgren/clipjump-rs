@@ -250,7 +250,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         // Dark mode: the box and its edit in the popup's dark colors.
-        WM_CTLCOLOREDIT if theme::is_dark() => {
+        WM_CTLCOLOREDIT if theme::popups_dark() => {
             let p = theme::palette();
             let dc = HDC(wparam.0 as *mut c_void);
             unsafe {
@@ -259,7 +259,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(dark_brush().0 as isize)
         }
-        WM_ERASEBKGND if theme::is_dark() => {
+        WM_ERASEBKGND if theme::popups_dark() => {
             let dc = HDC(wparam.0 as *mut c_void);
             let mut r = RECT::default();
             unsafe {
