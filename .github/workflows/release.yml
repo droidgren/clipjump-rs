@@ -1,7 +1,10 @@
 # Builds a release from a pushed tag vX.Y.Z and makes a draft GitHub Release
 # with the portable zip, the setup and SHA256SUMS.txt (PLAN-M11-M14.md, M11).
-# The draft is published by hand after the manual checks. Releases are
-# unsigned for now (PLAN.md §7).
+# The draft is published by hand after the manual checks.
+#
+# The exe and the setup are signed by SignPath if the repository variable
+# SIGNPATH_ORGANIZATION_ID is set (with the secret SIGNPATH_API_TOKEN), else
+# they stay unsigned. A dry run signs with SignPath's test certificate.
 #
 # Run by hand (workflow_dispatch) with dry_run, it builds and uploads the
 # same files as an artifact, without the tag check and without a release.
@@ -24,6 +27,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   IS_RELEASE: ${{ github.ref_type == 'tag' && (github.event_name == 'push' || !inputs.dry_run) }}
+  SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
 
 jobs:
   build:
@@ -66,6 +70,84 @@ jobs:
       - name: Check imports
         shell: powershell
         run: '& .\tools\release\check-imports.ps1'
+
+      # Signing, by SignPath (README.md, CI and releases). The exe is signed
+      # first, then the setup is made again with the signed exe in it and signed
+      # too. A release waits for a manual approval at SignPath each time.
+
+      - name: Version for signing
+        if: env.SIGN == 'true'
+        id: version
+        run: |
+          version=$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the exe for signing
+        if: env.SIGN == 'true'
+        id: unsigned-exe
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-exe
+          path: target/release/clipjump-rs.exe
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Sign the exe
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: clipjump-rs
+          signing-policy-slug: ${{ env.IS_RELEASE == 'true' && 'release-signing' || 'test-signing' }}
+          artifact-configuration-slug: exe
+          github-artifact-id: ${{ steps.unsigned-exe.outputs.artifact-id }}
+          # Time to approve the request by hand.
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: target/signed/exe
+          parameters: |
+            version: "${{ steps.version.outputs.version }}"
+
+      - name: Make the setup again with the signed exe
+        if: env.SIGN == 'true'
+        shell: powershell
+        run: |
+          Copy-Item -Force target\signed\exe\clipjump-rs.exe target\release\clipjump-rs.exe -ErrorAction Stop
+          & .\tools\installer\build.ps1 -SkipBuild
+
+      - name: Upload the setup for signing
+        if: env.SIGN == 'true'
+        id: unsigned-setup
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-setup
+          path: target/installer/clipjump-rs-setup-${{ steps.version.outputs.version }}.exe
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Sign the setup
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: clipjump-rs
+          signing-policy-slug: ${{ env.IS_RELEASE == 'true' && 'release-signing' || 'test-signing' }}
+          artifact-configuration-slug: setup
+          github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
+          # Time to approve the request by hand.
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: target/signed/setup
+          parameters: |
+            version: "${{ steps.version.outputs.version }}"
+
+      - name: Check the signatures
+        if: env.SIGN == 'true'
+        shell: powershell
+        run: |
+          Copy-Item -Force target\signed\setup\clipjump-rs-setup-*.exe target\installer\ -ErrorAction Stop
+          & .\tools\release\check-signatures.ps1 -Test:($env:IS_RELEASE -ne 'true')
 
       - name: Pack and list sizes
         shell: powershell

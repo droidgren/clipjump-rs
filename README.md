@@ -19,6 +19,7 @@ Clipjump Rust is a Rust port of [Clipjump](https://github.com/aviaryan/Clipjump)
 - [Running](#running)
 - [Programs running as administrator](#programs-running-as-administrator)
 - [Building](#building)
+- [Code signing policy](#code-signing-policy)
 - [License](#license)
 
 ## Features
@@ -374,6 +375,18 @@ To release:
 3. Check the downloaded files (`Get-FileHash` against `SHA256SUMS.txt`, the setup in Windows Sandbox), then publish the draft by hand. Releases are not code-signed yet, so Windows SmartScreen warns about the setup.
 
 Run the release workflow by hand with `dry_run` to build the files without a tag or a release.
+
+**Signing** is built into the release workflow but off until the repository has the Actions variable `SIGNPATH_ORGANIZATION_ID` and the secret `SIGNPATH_API_TOKEN`. SignPath then signs the exe, the setup is made again with the signed exe in it, SignPath signs the setup, and `tools\release\check-signatures.ps1` checks both. For a release, approve both requests at SignPath, each within 2 hours; a dry run uses the test certificate. The SignPath project is `clipjump-rs`, with the signing policies `release-signing` and `test-signing` and the artifact configurations `exe` and `setup` (`tools\release\signpath`).
+
+## Code signing policy
+
+Releases aren't signed yet. This is the policy planned for when they are, if SignPath Foundation accepts the project:
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **What is signed:** the portable `clipjump-rs.exe` and the setup, built by GitHub Actions from this repository's source. The copy installed for all users is signed on your own computer instead (see [Programs running as administrator](#programs-running-as-administrator)).
+- **Roles:** [droidgren](https://github.com/droidgren) is the author, reviews changes from others, and approves each signing request by hand.
+- **Privacy:** this program will not transfer any information to other networked systems unless specifically requested by the user. The only connection it makes is Check for updates, when you choose it (see [Privacy](#privacy)).
 
 ## License
 
